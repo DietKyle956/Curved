@@ -369,8 +369,8 @@ SQL invariants preserved literally:
 | Meta batching: at most two statements, one for labels and one for relations | `IssueMetaRepository.loadForIds` in `src/adapters/postgres/repositories/issue-meta.ts` |
 | Listing budget: one row query plus those two meta statements for a non-empty page | `listIssues` in `src/application/issues.ts`; the empty-project existence check is a separate fallback, not part of the hot path |
 | Append-only events: trigger `issue_events_append_only` rejects UPDATE with SQLSTATE 23001, and DELETE unless the transaction sets `curved.purge_issue_history` to `on` | `migrations/0002_issues.sql`, widened in `0010_project_delete.sql`; only `ProjectRepository.delete` sets the flag, transaction-locally, from `deleteProject` |
-| Project delete cascade: `projects` owns `issues`, `labels`, events, label links, and relations through `on delete cascade` | `migrations/0010_project_delete.sql`; one `delete from projects where key = $1` in `src/adapters/postgres/repositories/projects.ts` |
-| Change notifications: `pg_notify('issues_changed', project_id)` from triggers on issue insert/update and event insert | `migrations/0005_issue_notifications.sql`; consumed by `src/adapters/postgres/event-hub.ts` (`ISSUES_CHANGED_CHANNEL`, one lazily opened `pg.Client` per hub, reconnect once after 1s while subscribers remain) |
+| Project delete cascade: `projects` owns `issues`, `labels`, events, label links, relations, and features through `on delete cascade` | `migrations/0010_project_delete.sql`, plus the feature foreign key declared in `migrations/0012_project_features.sql`; one `delete from projects where key = $1` in `src/adapters/postgres/repositories/projects.ts` |
+| Change notifications: `pg_notify('issues_changed', project_id)` from triggers on issue insert/update, event insert, and feature insert/update | `migrations/0005_issue_notifications.sql` for issues and `migrations/0012_project_features.sql` for features; consumed by `src/adapters/postgres/event-hub.ts` (`ISSUES_CHANGED_CHANNEL`, one lazily opened `pg.Client` per hub, reconnect once after 1s while subscribers remain) |
 
 ## 5. Error translation policy
 
@@ -455,7 +455,7 @@ became `web/src/application/workspace.ts` (orchestration) plus
 | Domain | `Issue`, `Project`, `ProjectFeature`, `IssueEvent`, `ReadyQueue`, `Actor`, `IssueTimeline`, `ProjectList`, `NewIssueInput`, `NewFeatureInput`, `ToastKind`, and `ToastItem` types; status/priority/event label and tone maps; feature status label/tone maps; `STATUS_ORDER`; formatting and filtering rules (`initials`, `matchesQuery`, `sortForColumn`, `countByStatus`, `relativeTime`, `absoluteTime`, `eventDetail`); pure route parsing and path builders; imports the backend status and feature status contracts | React, network APIs (`fetch`, `EventSource`), `history`/`window`, adapters, application, UI, browser storage, any backend module except `src/domain/status.ts` and `src/domain/features.ts` | `web/src/domain/` (`types.ts`, `presentation.ts`, `routes.ts`) |
 | Application | `ApiPort`, `RealtimePort`, `NavigationPort`, and `IssuesChangedOptions`; `ApplicationError` and its guards; `useWorkspace` orchestration: auth and session state, project selection, issue/ready/timeline loading, refresh and tick handling, action execution with error mapping, the Ctrl/Cmd+K listener | Adapters, UI, JSX or components, `fetch`, `EventSource`, history writes, backend modules. It may import React hooks (`react` state, effect, memo, callback) but renders nothing | `web/src/application/` (`ports.ts`, `errors.ts`, `workspace.ts`) |
 | Adapters | `createApiClient(): ApiPort` over `fetch`; `useIssuesChanged` and `realtime: RealtimePort` over one `EventSource`; `useHistoryRouter(): NavigationPort` over `pushState`/`replaceState`/`popstate` | UI, domain I/O; application modules other than `ports.ts` and `errors.ts` | `web/src/adapters/` (`api-client.ts`, `realtime.ts`, `history.ts`) |
-| UI | React components and styles only; receives data and callbacks | `fetch`, `EventSource`, `history`, adapters, domain I/O | `web/src/ui/` (`AppView.tsx`, `Boot.tsx`, `Board.tsx`, `CommandPalette.tsx`, `Dialog.tsx`, `IssueDetail.tsx`, `Modal.tsx`, `NewIssueDialog.tsx`, `ProjectSetup.tsx`, `Queue.tsx`, `Shell.tsx`, `SignIn.tsx`, `Toasts.tsx`, `ui.tsx`, `styles.css`) |
+| UI | React components and styles only; receives data and callbacks; `ProjectOverview.tsx` renders the project overview, including the numbered Features section, and `FeatureDialog.tsx` creates a feature | `fetch`, `EventSource`, `history`, adapters, domain I/O | `web/src/ui/` (`AppView.tsx`, `Board.tsx`, `Boot.tsx`, `CommandPalette.tsx`, `DeleteProjectDialog.tsx`, `Dialog.tsx`, `FeatureDialog.tsx`, `IssueDetail.tsx`, `Modal.tsx`, `NewIssueDialog.tsx`, `PasskeysDialog.tsx`, `ProjectDialog.tsx`, `ProjectOverview.tsx`, `ProjectSetup.tsx`, `ProjectsPage.tsx`, `Queue.tsx`, `RelationSelect.tsx`, `RelationsDialog.tsx`, `Shell.tsx`, `SignIn.tsx`, `Toasts.tsx`, `ui.tsx`, `styles.css`) |
 | Composition | Mount the app: wire the adapters, call the history and realtime hooks, inject the three ports into `useWorkspace`, render `AppView` | Business rules, transport, domain I/O | `web/src/main.tsx` |
 
 Adapters translate transport into the application vocabulary: `api-client.ts`
@@ -487,10 +487,13 @@ web/src/
   domain/       types.ts  presentation.ts  routes.ts
   application/  ports.ts  errors.ts  workspace.ts
   adapters/     api-client.ts  realtime.ts  history.ts
-  ui/           AppView.tsx  Boot.tsx  Board.tsx  CommandPalette.tsx
-                Dialog.tsx  IssueDetail.tsx  Modal.tsx  NewIssueDialog.tsx
-                ProjectSetup.tsx  Queue.tsx  Shell.tsx  SignIn.tsx
-                Toasts.tsx  ui.tsx  styles.css
+  ui/           AppView.tsx  Board.tsx  Boot.tsx  CommandPalette.tsx
+                DeleteProjectDialog.tsx  Dialog.tsx  FeatureDialog.tsx
+                IssueDetail.tsx  Modal.tsx  NewIssueDialog.tsx
+                PasskeysDialog.tsx  ProjectDialog.tsx  ProjectOverview.tsx
+                ProjectSetup.tsx  ProjectsPage.tsx  Queue.tsx
+                RelationSelect.tsx  RelationsDialog.tsx  Shell.tsx
+                SignIn.tsx  Toasts.tsx  ui.tsx  styles.css
   main.tsx      composition entrypoint: only module importing both application and ui
 ```
 
@@ -518,8 +521,8 @@ the repository has no dependency on it.
 Tests prove exterior behavior. They call the seam an end user or agent hits, not
 a private function, not SQL text, not the module graph.
 
-The existing suites are the regression contract: 195 tests in 17 files under
-`test/` (189 behavior, 6 architecture), run by `npm test`
+The existing suites are the regression contract: 342 tests in 26 files under
+`test/`, run by `npm test`
 (`node --test --test-concurrency=1 test/*.test.ts`).
 They need the Postgres from `docker compose` on port 55432: `bash scripts/db.sh`
 bootstraps it, and `test/helpers/db.ts` refuses any database whose name does not
@@ -531,9 +534,10 @@ with it and keeps asserting the same code, message, or state.
 
 | Seam | Files | What it proves |
 |---|---|---|
-| Application use cases against a real Postgres test database | `test/transitions.test.ts`, `test/issues.test.ts`, `test/agents.test.ts` (claim and queue cases), `test/blocking.test.ts`, `test/comments.test.ts`, `test/labels.test.ts`, `test/relations.test.ts`, `test/events.test.ts`, `test/specs.test.ts`, `test/projects.test.ts` (use cases, plus the transaction-scoped ports commit/rollback and repository find-by-key cases); setup via `openTestDatabase` in `test/helpers/db.ts` | Transition graph and actor authority, spec creation/marking/guards and queue exclusion, claim fence, claim-column transitions, event appends, error codes and messages |
-| HTTP routes against the built app | `test/http.test.ts` constructs `createApp` with ports and a real `createEventHub` instance (closed in teardown) and calls `app.handle` with real `Request` objects; its SPA fallback cases construct their own `createApp` with a fixture `webDistDir`. `test/github.test.ts` also belongs here: it creates a hub and drives webhook cases through `createApp`; only its three pure-helper cases and the use case guard case that bypasses HTTP do not | Status codes, auth (UI bearer, session cookie, `crv_` agent bearer), payload shapes, no-CORS and JSON rules, SPA serving and 503, webhook signature and event mapping |
-| SSE and the event hub | `test/sse.test.ts`, `test/event-hub.test.ts` with a real hub against Postgres | `ready`/`issues_changed`/`ping` frames, cookie-only stream auth, one LISTEN client shared by subscribers, subscription release on cancel |
+| Feature domain contract in isolation | `test/feature-domain.test.ts` imports the domain modules directly (`features.ts`, `validation.ts`, `types.ts`, `errors.ts`), with no database and no app | The three status names and the `planned` default, every legal edge and every other edge illegal, `isFeatureStatus` and `validateFeatureStatus`, title/description/number validation boundaries, and the record's contract fields |
+| Application use cases against a real Postgres test database | `test/transitions.test.ts`, `test/issues.test.ts`, `test/agents.test.ts` (claim and queue cases), `test/blocking.test.ts`, `test/comments.test.ts`, `test/labels.test.ts`, `test/relations.test.ts`, `test/events.test.ts`, `test/specs.test.ts`, `test/projects.test.ts` (use cases, plus the transaction-scoped ports commit/rollback and repository find-by-key cases), `test/feature-use-cases.test.ts` and `test/feature-persistence.test.ts` (feature use cases and their repository, notification, and cascade proofs); setup via `openTestDatabase` in `test/helpers/db.ts` | Transition graph and actor authority, spec creation/marking/guards and queue exclusion, claim fence, claim-column transitions, event appends, error codes and messages, per-project feature numbering (including concurrent creates), listing order and status filter, the feature status graph with human-only moves, and feature rows dying with their project |
+| HTTP routes against the built app | `test/http.test.ts` constructs `createApp` with ports and a real `createEventHub` instance (closed in teardown) and calls `app.handle` with real `Request` objects; its SPA fallback cases construct their own `createApp` with a fixture `webDistDir`. `test/feature-http.test.ts` drives the feature routes through `createApp` the same way. `test/github.test.ts` also belongs here: it creates a hub and drives webhook cases through `createApp`; only its three pure-helper cases and the use case guard case that bypasses HTTP do not | Status codes, auth (UI bearer, session cookie, `crv_` agent bearer), payload shapes, no-CORS and JSON rules, SPA serving and 503, webhook signature and event mapping, feature create/list/move with the human/agent split and the 404/409 rules |
+| SSE and the event hub | `test/sse.test.ts`, `test/event-hub.test.ts` with a real hub against Postgres | `ready`/`issues_changed`/`ping` frames, cookie-only stream auth, one LISTEN client shared by subscribers, subscription release on cancel, and feature insert/update notifications reaching the same channel (proven by `test/feature-persistence.test.ts`) |
 | Spawned CLI | `test/cli.test.ts` runs `node src/composition/cli.ts` as a child process | argv parsing, output, exit codes, agent token handling |
 | Spawned MCP stdio process | `test/mcp.test.ts` runs `src/composition/mcp.ts` through `StdioClientTransport` | Tool schemas, agent resolution from `CURVED_AGENT_TOKEN`, results and error results |
 | Raw-SQL invariant proofs | `test/events.test.ts` and `test/comments.test.ts` assert SQLSTATE `23001` on UPDATE and DELETE of `issue_events`; `test/projects.test.ts` proves the same DELETE still fails outside the project-delete path; `test/migrate.test.ts` proves concurrent migration runs apply each file once | Database-enforced invariants that no TypeScript test can prove |
@@ -556,7 +560,7 @@ Additional rules:
 
 Web testing today: there is no unit test framework for the SPA (no web test
 script, no DOM test runner). Current evidence, re-run by LAS-176 from a clean
-state, is `npm run check` (typecheck, architecture check, and 195 tests),
+state, is `npm run check` (typecheck, architecture check, and the tests),
 `npm run build` (`npm run typecheck` then `npm run build:web`, a `vite build`),
 and a browser pass at 390x844 and desktop, which LAS-175 performed and LAS-176
 repeated: both viewports, sign-out and sign-in with rejected and accepted
@@ -600,7 +604,7 @@ For a new module or a moved one:
 ## 9. Enforcement
 
 `npm run check` is the normal gate. It runs `npm run typecheck` (server and web
-configs), `npm run check:arch`, and `npm test` (195 tests). `./scripts/init.sh`
+configs), `npm run check:arch`, and `npm test` (342 tests). `./scripts/init.sh`
 runs install, database (`bash scripts/db.sh`), check, then build;
 `--no-install` skips only install. `./scripts/clean-state.sh` is the
 end-of-session gate.

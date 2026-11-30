@@ -9,7 +9,6 @@ import {
 import type { ReactNode } from "react";
 import { useState } from "react";
 
-import type { FeatureStatus } from "../../../src/domain/features.ts";
 import {
   STATUS_LABEL,
   STATUS_ORDER,
@@ -18,7 +17,12 @@ import {
   projectPriorityLabel,
   projectProgressPercent,
 } from "../domain/presentation.ts";
-import type { NewFeatureInput, Project, ProjectFeature } from "../domain/types.ts";
+import type {
+  FeatureStatus,
+  NewFeatureInput,
+  Project,
+  ProjectFeature,
+} from "../domain/types.ts";
 import { FeatureDialog } from "./FeatureDialog.tsx";
 import { WorkspaceHeading } from "./Shell.tsx";
 import {

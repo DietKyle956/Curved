@@ -1,4 +1,3 @@
-import { FEATURE_STATUSES } from "../../../src/domain/features.ts";
 import type { FeatureStatus } from "../../../src/domain/features.ts";
 import { PROJECT_STATUSES, STATUSES } from "../../../src/domain/status.ts";
 import type {
@@ -59,8 +58,6 @@ export const STATUS_TONE: Record<Status, Tone> = {
     mark: "bg-oasis",
   },
 };
-
-export const FEATURE_STATUS_ORDER: readonly FeatureStatus[] = FEATURE_STATUSES;
 
 export const FEATURE_STATUS_LABEL: Record<FeatureStatus, string> = {
   planned: "Planned",

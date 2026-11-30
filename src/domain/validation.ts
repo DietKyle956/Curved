@@ -251,18 +251,39 @@ export function validatePasskeyNickname(raw: string): string {
 export const FEATURE_TITLE_MAX_LENGTH = 200;
 export const FEATURE_DESCRIPTION_MAX_LENGTH = 20000;
 
-export function validateFeatureTitle(raw: string): string {
-  const title = raw.trim();
-  if (title.length === 0) {
-    throw new ServiceError("validation", "feature title must not be empty");
+/**
+ * Shared shape for the feature text fields: one upper bound, optional
+ * trimming, and whether the empty string is accepted. The returned value is
+ * what callers persist, so a trimming caller gets the normalized text back.
+ */
+function boundedText(
+  raw: string,
+  {
+    label,
+    max,
+    trim = false,
+    allowEmpty = false,
+  }: { label: string; max: number; trim?: boolean; allowEmpty?: boolean },
+): string {
+  const value = trim ? raw.trim() : raw;
+  if (!allowEmpty && value.length === 0) {
+    throw new ServiceError("validation", `${label} must not be empty`);
   }
-  if (title.length > FEATURE_TITLE_MAX_LENGTH) {
+  if (value.length > max) {
     throw new ServiceError(
       "validation",
-      `feature title must be at most ${FEATURE_TITLE_MAX_LENGTH} characters, got ${title.length}`,
+      `${label} must be at most ${max} characters, got ${value.length}`,
     );
   }
-  return title;
+  return value;
+}
+
+export function validateFeatureTitle(raw: string): string {
+  return boundedText(raw, {
+    label: "feature title",
+    max: FEATURE_TITLE_MAX_LENGTH,
+    trim: true,
+  });
 }
 
 /**
@@ -270,13 +291,11 @@ export function validateFeatureTitle(raw: string): string {
  * empty is allowed and only the length is bounded.
  */
 export function validateFeatureDescription(raw: string): string {
-  if (raw.length > FEATURE_DESCRIPTION_MAX_LENGTH) {
-    throw new ServiceError(
-      "validation",
-      `feature description must be at most ${FEATURE_DESCRIPTION_MAX_LENGTH} characters, got ${raw.length}`,
-    );
-  }
-  return raw;
+  return boundedText(raw, {
+    label: "feature description",
+    max: FEATURE_DESCRIPTION_MAX_LENGTH,
+    allowEmpty: true,
+  });
 }
 
 export function validateFeatureStatus(raw: string): FeatureStatus {

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ServiceError } from "../src/domain/errors.ts";
 import {
-  DEFAULT_FEATURE_STATUS,
   FEATURE_STATUSES,
   FEATURE_TRANSITIONS,
   allowedFeatureTransitions,
@@ -44,7 +43,7 @@ function rejectsValidation(
 
 test("feature statuses are exactly planned, in_progress, done with planned as the default", () => {
   assert.deepEqual(FEATURE_STATUSES, ["planned", "in_progress", "done"]);
-  assert.equal(DEFAULT_FEATURE_STATUS, "planned");
+  assert.equal(FEATURE_STATUSES[0], "planned");
   assert.deepEqual(Object.keys(FEATURE_TRANSITIONS).sort(), [
     "done",
     "in_progress",
@@ -210,5 +209,5 @@ test("Feature carries the contract fields for every status", () => {
     FEATURE_STATUSES.map((status) => byStatus[status].allowedTransitions),
     [LEGAL.planned, LEGAL.in_progress, LEGAL.done],
   );
-  assert.equal(byStatus.planned.status, DEFAULT_FEATURE_STATUS);
+  assert.equal(byStatus.planned.status, "planned");
 });

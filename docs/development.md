@@ -67,15 +67,27 @@ runs every leg against it:
   line, `claim`, a second claim returning `agent_busy`, `review`, a human
   `issue move` to done, and the `no_ready_issue` exit code; then `issue add
   --spec` with a child, the child-key error when moving the spec to Done early,
-  the child's normal completion, and the spec's Done move.
+  the child's normal completion, and the spec's Done move. A dedicated `FEA`
+  project carries the feature plan: `feature add` with `--description`, without
+  it, and `--as-agent` under an agent token; `feature list` plain, with
+  `--status`, and with `--json`; and `feature move` through `planned ->
+  in_progress -> done`, with the illegal `planned -> done` move exiting 1 on
+  `illegal_transition:` and a non-numeric or zero number exiting 2.
 - `mcp` - the ten tools over NDJSON stdio, checked against the expected
-  `tools/list` names.
+  `tools/list` names, including `create_feature` and `list_features`.
 - `server` - `npm start` on a free port until it prints its listening line, with
   fresh `CURVED_UI_TOKEN` and `GITHUB_WEBHOOK_SECRET` values.
 - `http+sse` - the UI bearer and the session cookie, the `ready` frame, an
-  `issues_changed` frame for the acceptance project, and the project assertions:
-  list with `includeArchived`, detail, `PATCH` with progress, create, archive,
-  and `DELETE` with the key confirmed, plus the built SPA.
+  `issues_changed` frame for the acceptance project, the feature routes on
+  their own `HFE` project (create as a human, list with and without `?status=`,
+  `PATCH` to `in_progress`, an agent create, an agent `PATCH` answered
+  `403 forbidden_transition`, a malformed number answered `404`, and
+  `planned -> done` answered `409 illegal_transition`), the `issues_changed`
+  frame a feature insert and a feature status move each publish, and the
+  project assertions: list with `includeArchived`, detail, `PATCH` with
+  progress, create, archive, and `DELETE` with the key confirmed, where the
+  deleted `TMP` project also drops a feature so `GET /api/projects/TMP/features`
+  answers `404`, plus the built SPA.
 - `webhook` - a signed `pull_request` delivery moves an issue to `in_review`, and
   the replay answers `ignored` without adding a second event.
 - `palette-seed` - creates 24 Backlog fillers plus a spec with one open child
@@ -94,7 +106,14 @@ runs every leg against it:
   browser: project created WEB at /p/WEB/overview with "0%" progress ...`), and
   edits its status to In progress through the dialog; the status chip renders
   uppercase and the assertion is case-insensitive. It archives `WEB` and deletes
-  it from its archived card by typing the key into the confirmation dialog.
+  it from its archived card by typing the key into the confirmation dialog. It
+  then opens the seeded project's overview and drives its Features section:
+  the `0/0 done` count and the empty state, a feature added through the dialog,
+  Start -> In progress, Mark done -> Done with the `1/1 done` count, Reopen ->
+  In progress with `0/1 done`, and no horizontal overflow at 390px. It creates a
+  throwaway project with one feature, archives it, deletes it through the same
+  typed confirmation, and asserts the feature row is gone and
+  `GET /api/projects/<key>/features` answers `404`.
 
 Prerequisites: Docker with Postgres from `docker compose up -d`, and Chromium
 found on `PATH` as `chromium`, `chromium-browser`, `google-chrome`, or
@@ -108,7 +127,8 @@ Two flags reach `node scripts/acceptance.mjs` through
   it.
 
 The browser leg writes run-scoped screenshots to the system temp directory
-(`curved-acceptance-<run id>-board.png`, `-detail.png`, `-second-tab.png`) and
+(`curved-acceptance-<run id>-board.png`, `-detail.png`, `-second-tab.png`,
+`-project-features.png`) and
 prints each path on its `PASS browser:` line.
 
 Exit codes: `0` when every check passes, `1` on a failed check, a failed leg, or a

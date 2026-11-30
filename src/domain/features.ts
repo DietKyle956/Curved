@@ -5,8 +5,6 @@
 export const FEATURE_STATUSES = ["planned", "in_progress", "done"] as const;
 export type FeatureStatus = (typeof FEATURE_STATUSES)[number];
 
-export const DEFAULT_FEATURE_STATUS: FeatureStatus = "planned";
-
 export function isFeatureStatus(value: string): value is FeatureStatus {
   return (FEATURE_STATUSES as readonly string[]).includes(value);
 }

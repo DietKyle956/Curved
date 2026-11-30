@@ -5,7 +5,7 @@
 // auth + body | issueContext, requireHuman, requireAgent, readJsonBody | L229-300
 // createApp setup | createApp | L301-314
 // api routes: identity | line:"if (resource === "events")"@335, line:"if (resource === "session")"@350, line:"if (resource === "passkeys")"@422, line:"if (resource === "me")"@468 | L315-475
-// api routes: work | line:"if (resource === "projects")"@476, line:"if (action === "features")"@547, line:"if (resource === "issues")"@605, line:"if (resource === "ready")"@757, line:"if (resource === "claims")"@770 | L476-780
+// api routes: work | line:"if (resource === "projects")"@476, line:"if (action === "features")"@504, line:"if (resource === "issues")"@605, line:"if (resource === "ready")"@757, line:"if (resource === "claims")"@770 | L476-780
 // webhook + spa + errors | handle | L781-815
 
 import { resolve } from "node:path";
@@ -501,49 +501,6 @@ export function createApp(options: CreateAppOptions): App {
         return json(NOT_FOUND_BODY, 404);
       }
 
-      if (action === undefined) {
-        const authContext = await auth();
-        if (method === "GET") {
-          return json({ project: await getProject(ports, key) });
-        }
-        if (method === "PATCH") {
-          requireHuman(authContext);
-          const body = await requestBody();
-          if (body.key !== undefined) {
-            throw new ServiceError(
-              "validation",
-              "a project key cannot change",
-            );
-          }
-          const project = await updateProject(ports, {
-            key,
-            name: optionalStringField(body, "name"),
-            summary: optionalStringField(body, "summary"),
-            description: optionalStringField(body, "description"),
-            status: optionalStringField(body, "status"),
-            priority: nullableNumberField(body, "priority"),
-            startDate: nullableStringField(body, "startDate"),
-            targetDate: nullableStringField(body, "targetDate"),
-            archived: optionalBooleanField(body, "archived"),
-            actor: authContext.serviceActor,
-            agent: authContext.agentName ?? undefined,
-          });
-          return json({ project });
-        }
-        if (method === "DELETE") {
-          requireHuman(authContext);
-          const body = await requestBody();
-          await deleteProject(ports, {
-            key,
-            confirmKey: stringField(body, "confirmKey"),
-            actor: authContext.serviceActor,
-            agent: authContext.agentName ?? undefined,
-          });
-          return new Response(null, { status: 204 });
-        }
-        return json(NOT_FOUND_BODY, 404);
-      }
-
       if (action === "features") {
         if (key === undefined) {
           return json(NOT_FOUND_BODY, 404);
@@ -596,6 +553,49 @@ export function createApp(options: CreateAppOptions): App {
           }
         }
 
+        return json(NOT_FOUND_BODY, 404);
+      }
+
+      if (action === undefined) {
+        const authContext = await auth();
+        if (method === "GET") {
+          return json({ project: await getProject(ports, key) });
+        }
+        if (method === "PATCH") {
+          requireHuman(authContext);
+          const body = await requestBody();
+          if (body.key !== undefined) {
+            throw new ServiceError(
+              "validation",
+              "a project key cannot change",
+            );
+          }
+          const project = await updateProject(ports, {
+            key,
+            name: optionalStringField(body, "name"),
+            summary: optionalStringField(body, "summary"),
+            description: optionalStringField(body, "description"),
+            status: optionalStringField(body, "status"),
+            priority: nullableNumberField(body, "priority"),
+            startDate: nullableStringField(body, "startDate"),
+            targetDate: nullableStringField(body, "targetDate"),
+            archived: optionalBooleanField(body, "archived"),
+            actor: authContext.serviceActor,
+            agent: authContext.agentName ?? undefined,
+          });
+          return json({ project });
+        }
+        if (method === "DELETE") {
+          requireHuman(authContext);
+          const body = await requestBody();
+          await deleteProject(ports, {
+            key,
+            confirmKey: stringField(body, "confirmKey"),
+            actor: authContext.serviceActor,
+            agent: authContext.agentName ?? undefined,
+          });
+          return new Response(null, { status: 204 });
+        }
         return json(NOT_FOUND_BODY, 404);
       }
 

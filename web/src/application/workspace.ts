@@ -5,19 +5,19 @@
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols | L<start>-<end>
 // contract | AuthState, WorkspaceDeps, Workspace | L60-170
-// hook + state | useWorkspace, navigate, auth, projects, timeline | L172-228
-// toasts + session | notify, onUnauthorized, checkSession | L229-315
-// boot + projects | project, projectKeyFromRoute | L316-385
-// board + ready | refresh, load, onFocus | L387-448
-// detail + realtime | issueKey, onEventsChange | L450-510
-// navigation + create | run, openIssue, openNewIssue, createIssue | L512-642
-// project dialogs + delete | upsertProject, saveProject, archiveProject, restoreProject, deleteProject | L644-789
-// search + keyboard | selectProject, setQuery, setLabelFilter | L791-833
-// auth + passkeys | signIn, signInWithPasskey, loadPasskeys, addPasskey, removePasskey | L836-945
-// retries + palette | retrySession, retryProjects, retryDetail, togglePalette | L947-977
-// features | retryFeatures, createFeature, moveFeature | L979-1082
-// issue mutations | move, unblock, comment, updateIssue, setRelations | L1084-1177
-// exports | dismissToast, allLabels | L1179-1280
+// hook + state | useWorkspace, navigate, auth, projects, timeline, featuresLoadedKey | L172-231
+// toasts + session | notify, onUnauthorized, checkSession | L232-318
+// boot + projects | project, projectKeyFromRoute | L319-389
+// board + ready | refresh, load, onFocus | L391-452
+// detail + realtime | issueKey, onEventsChange | L454-514
+// navigation + create | run, openIssue, openNewIssue, createIssue | L516-646
+// project dialogs + delete | upsertProject, saveProject, archiveProject, restoreProject, deleteProject | L648-793
+// search + keyboard | selectProject, setQuery, setLabelFilter | L795-837
+// auth + passkeys | signIn, signInWithPasskey, loadPasskeys, addPasskey, removePasskey | L840-949
+// retries + palette | retrySession, retryProjects, retryDetail, togglePalette | L951-981
+// features | retryFeatures, createFeature, moveFeature | L983-1088
+// issue mutations | move, unblock, comment, updateIssue, setRelations | L1090-1183
+// exports | dismissToast, allLabels | L1185-1289
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -206,6 +206,9 @@ export function useWorkspace({
   const [features, setFeatures] = useState<ProjectFeature[]>([]);
   const [featuresLoading, setFeaturesLoading] = useState(false);
   const [featuresError, setFeaturesError] = useState<string | null>(null);
+  const [featuresLoadedKey, setFeaturesLoadedKey] = useState<string | null>(
+    null,
+  );
 
   const [query, setQueryState] = useState("");
   const [labelFilter, setLabelFilterState] = useState<string | null>(null);
@@ -379,6 +382,7 @@ export function useWorkspace({
     setIssuesError(null);
     setFeatures([]);
     setFeaturesError(null);
+    setFeaturesLoadedKey(null);
     setTimeline(null);
     setDetailError(null);
     setIssuesLoading(true);
@@ -999,6 +1003,7 @@ export function useWorkspace({
         }
         setFeatures(result.features);
         setFeaturesError(null);
+        setFeaturesLoadedKey(key);
       })
       .catch((error: unknown) => {
         if (!alive) {
@@ -1009,6 +1014,7 @@ export function useWorkspace({
           return;
         }
         setFeaturesError(messageOf(error));
+        setFeaturesLoadedKey(key);
       })
       .finally(() => {
         if (alive) {
@@ -1196,7 +1202,10 @@ export function useWorkspace({
     issuesLoading,
     issuesError,
     features,
-    featuresLoading,
+    featuresLoading:
+      featuresLoading ||
+      (projectKeyFromRoute !== null &&
+        featuresLoadedKey !== projectKeyFromRoute),
     featuresError,
     refreshing,
     timeline,

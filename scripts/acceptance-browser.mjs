@@ -12,10 +12,10 @@
 // polling assertions | waitForBodyMatch, assertStatusTabs, waitForStableBox, readPaletteOptions, runPaletteAction, goToBoardFor | L1071-1447
 // sign-in only | signinOnlyFlow | L1461-1504
 // main: setup + projects | main, phase:"validate environment"@1507, phase:"sign in"@1557, phase:"check mobile board"@1563, phase:"archived project hidden from switcher"@1592, phase:"create project"@1687, phase:"edit project status"@1723, phase:"archive project for delete"@1816, phase:"delete project"@1824 | L1506-1839
-// main: project features | phase:"open seeded project overview"@1851, phase:"create throwaway project for feature cascade"@1974, phase:"delete project with feature"@2004, phase:"return to board"@2050 | L1840-2050
-// main: palette + issue | phase:"palette key search"@2058, phase:"create issue"@2187, phase:"add block through relations dialog"@2273, phase:"remove blocker through relations dialog"@2323 | L2051-2364
-// main: realtime + passkeys | phase:"comment propagation"@2394, phase:"open parent from hierarchy"@2417, phase:"check spec detail"@2436, phase:"register passkey"@2494, phase:"passkey sign-in"@2554 | L2365-2602
-// entry point | line:"hard timeout after"@2607, line:"main().catch"@2610 | L2603-2612
+// main: project features | phase:"open seeded project overview"@1851, phase:"create throwaway project for feature cascade"@1975, phase:"delete project with feature"@2005, phase:"return to board"@2051 | L1840-2053
+// main: palette + issue | phase:"palette key search"@2059, phase:"create issue"@2188, phase:"add block through relations dialog"@2274, phase:"remove blocker through relations dialog"@2324 | L2054-2366
+// main: realtime + passkeys | phase:"comment propagation"@2395, phase:"open parent from hierarchy"@2418, phase:"check spec detail"@2437, phase:"register passkey"@2495, phase:"passkey sign-in"@2555 | L2367-2604
+// entry point | line:"hard timeout after"@2608, line:"main().catch"@2611 | L2605-2612
 // Browser leg of the LAS-155 acceptance gate.
 //
 // A dependency-free Chromium driver over the DevTools Protocol. It signs in,

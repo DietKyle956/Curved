@@ -2,7 +2,6 @@ import { CircleNotch, X } from "@phosphor-icons/react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { useId } from "react";
 
-import type { FeatureStatus } from "../../../src/domain/features.ts";
 import {
   FEATURE_STATUS_LABEL,
   FEATURE_STATUS_TONE,
@@ -14,7 +13,12 @@ import {
   STATUS_TONE,
   initials,
 } from "../domain/presentation.ts";
-import type { Priority, ProjectStatus, Status } from "../domain/types.ts";
+import type {
+  FeatureStatus,
+  Priority,
+  ProjectStatus,
+  Status,
+} from "../domain/types.ts";
 
 export function LogoMark({ className = "size-6" }: { className?: string }) {
   return (
