@@ -2,6 +2,7 @@ import type { Database, Db } from "./pool.ts";
 import type { Ports, TransactionPorts } from "../../application/ports.ts";
 import { createAgentRepository } from "./repositories/agents.ts";
 import { createAuthSessionRepository } from "./repositories/auth-sessions.ts";
+import { createFeatureRepository } from "./repositories/features.ts";
 import { createEventRepository } from "./repositories/issue-events.ts";
 import { createIssueMetaRepository } from "./repositories/issue-meta.ts";
 import { createIssueRepository } from "./repositories/issues.ts";
@@ -17,6 +18,7 @@ export function bindPorts(db: Db): TransactionPorts {
   return {
     projects: createProjectRepository(db),
     issues: createIssueRepository(db),
+    features: createFeatureRepository(db),
     events: createEventRepository(db),
     meta: createIssueMetaRepository(db),
     agents: createAgentRepository(db),

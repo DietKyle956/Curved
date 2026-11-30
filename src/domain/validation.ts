@@ -1,4 +1,6 @@
 import { ServiceError } from "./errors.ts";
+import { FEATURE_STATUSES, isFeatureStatus } from "./features.ts";
+import type { FeatureStatus } from "./features.ts";
 import { PROJECT_KEY_PATTERN } from "./keys.ts";
 import {
   PROJECT_STATUSES,
@@ -245,3 +247,55 @@ export function validatePasskeyNickname(raw: string): string {
   }
   return nickname;
 }
+
+export const FEATURE_TITLE_MAX_LENGTH = 200;
+export const FEATURE_DESCRIPTION_MAX_LENGTH = 20000;
+
+export function validateFeatureTitle(raw: string): string {
+  const title = raw.trim();
+  if (title.length === 0) {
+    throw new ServiceError("validation", "feature title must not be empty");
+  }
+  if (title.length > FEATURE_TITLE_MAX_LENGTH) {
+    throw new ServiceError(
+      "validation",
+      `feature title must be at most ${FEATURE_TITLE_MAX_LENGTH} characters, got ${title.length}`,
+    );
+  }
+  return title;
+}
+
+/**
+ * Feature descriptions are plain text, so whitespace is preserved as written;
+ * empty is allowed and only the length is bounded.
+ */
+export function validateFeatureDescription(raw: string): string {
+  if (raw.length > FEATURE_DESCRIPTION_MAX_LENGTH) {
+    throw new ServiceError(
+      "validation",
+      `feature description must be at most ${FEATURE_DESCRIPTION_MAX_LENGTH} characters, got ${raw.length}`,
+    );
+  }
+  return raw;
+}
+
+export function validateFeatureStatus(raw: string): FeatureStatus {
+  if (!isFeatureStatus(raw)) {
+    throw new ServiceError(
+      "validation",
+      `feature status "${raw}" must be one of: ${FEATURE_STATUSES.join(", ")}`,
+    );
+  }
+  return raw;
+}
+
+export function validateFeatureNumber(raw: number): number {
+  if (!Number.isSafeInteger(raw) || raw <= 0) {
+    throw new ServiceError(
+      "validation",
+      `feature number must be a positive integer, got "${raw}"`,
+    );
+  }
+  return raw;
+}
+

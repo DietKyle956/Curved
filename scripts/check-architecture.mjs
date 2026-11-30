@@ -88,7 +88,9 @@ const RULES = [
     name: "web-backend-import",
     applies: (file) => under(file, "web/src/"),
     forbids: (file, target) =>
-      under(target, "src/") && target !== "src/domain/status.ts",
+      under(target, "src/") &&
+      target !== "src/domain/status.ts" &&
+      target !== "src/domain/features.ts",
   },
   {
     name: "web-domain-layer",

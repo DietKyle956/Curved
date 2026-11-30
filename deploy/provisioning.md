@@ -2387,10 +2387,10 @@ npm run mcp
 ```
 
 `npm run cli -- ready` lists the ready queue plus the agent's busy issue.
-`npm run mcp` serves the eight tools over stdio (`claim_next`, `comment`,
-`create_issue`, `get_issue`, `list_ready`, `mark_blocked`, `release_claim`,
-`submit_for_review`) and resolves the agent from `CURVED_AGENT_TOKEN` on every
-call. A client config that starts it, with the same tunnel and token:
+`npm run mcp` serves the ten tools over stdio (`claim_next`, `comment`,
+`create_feature`, `create_issue`, `get_issue`, `list_features`, `list_ready`,
+`mark_blocked`, `release_claim`, `submit_for_review`) and resolves the agent
+from `CURVED_AGENT_TOKEN` on every call. A client config that starts it, with the same tunnel and token:
 
 ```json
 {
@@ -2532,7 +2532,7 @@ to a mode-600 handover file rather than printed. From a checkout at that
 commit, the CLI created projects `PRFTEINIO` and `OTHTEINIO` plus issues
 `PRFTEINIO-1`, `PRFTEINIO-2`, `PRFTEINIO-3`, and `OTHTEINIO-1` over the
 tunnel, and the human HTTP API recorded that `PRFTEINIO-2` is blocked by
-`PRFTEINIO-1`. MCP listed the eight expected tools. `list_ready` returned
+`PRFTEINIO-1`. MCP listed the expected tools. `list_ready` returned
 `PRFTEINIO-1` and `PRFTEINIO-3` but omitted blocked `PRFTEINIO-2`;
 `claim_next` claimed `PRFTEINIO-1`; a second `claim_next` filtered to
 `OTHTEINIO` still failed with `agent_busy` naming `PRFTEINIO-1`, proving the

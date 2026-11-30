@@ -22,8 +22,8 @@ nobody can say who did what when. Curved moves those rules out of the prompt.
   relation is an `issue_events` row. Nothing updates one, and the only rows ever
   deleted are those belonging to a project someone deleted.
 - **An agent interface with no SQL.** MCP over stdio, the CLI, and the HTTP API
-  share one service layer; agents claim, comment, submit for review, block, and
-  release.
+  share one service layer; agents claim, comment, submit for review, block,
+  release, and plan project features.
 - **Per-project keys, allocated atomically.** Issues are `TAC-14`, never a global
   counter.
 - **A human board.** A responsive SPA with five lanes, a ready queue, issue detail
@@ -33,8 +33,12 @@ nobody can say who did what when. Curved moves those rules out of the prompt.
   the board and an open issue refresh without polling.
 - **Projects and their details.** Summary, description, six statuses, priority,
   dates, per-status progress, archive, and a human-only delete that takes the
-  project and its history with it. Sub-issues, per-project labels, and blocking
-  relations round out the model.
+  project and its history with it. Sub-issues, per-project labels, blocking
+  relations, and a numbered feature plan (`F1`, `F2`, ...) round out the model.
+- **A numbered feature plan per project.** Features carry `planned`,
+  `in_progress`, and `done` with only legal edges, sit independently of issues
+  and claims, and are refreshed over the same realtime tick. Humans and agents
+  may add one; only a human may move it.
 - **GitHub automation.** A pull request that opens, reopens, or becomes ready
   moves its issue to In Review; a merge moves it to Done. `git-branch <KEY>`
   prints the canonical branch name.
@@ -128,6 +132,10 @@ node src/composition/cli.ts ready
 node src/composition/cli.ts claim
 node src/composition/cli.ts review <KEY> "what changed"
 ```
+
+A project's numbered plan is available to the same clients: MCP
+`create_feature` / `list_features`, CLI `feature add|list|move`, and the three
+`/api/projects/:key/features` routes. Only a human may move a feature.
 
 The same loop is available over MCP over stdio and over the HTTP API:
 [docs/clients.md](docs/clients.md), [docs/cli.md](docs/cli.md), and

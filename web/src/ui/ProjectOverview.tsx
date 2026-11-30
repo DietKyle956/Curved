@@ -1,22 +1,34 @@
 import {
   Archive,
   Kanban,
+  ListChecks,
   PencilSimple,
   Plus,
   Trash,
 } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
+import { useState } from "react";
 
+import type { FeatureStatus } from "../../../src/domain/features.ts";
 import {
   STATUS_LABEL,
   STATUS_ORDER,
   absoluteTime,
+  featureActionLabel,
   projectPriorityLabel,
   projectProgressPercent,
 } from "../domain/presentation.ts";
-import type { Project } from "../domain/types.ts";
+import type { NewFeatureInput, Project, ProjectFeature } from "../domain/types.ts";
+import { FeatureDialog } from "./FeatureDialog.tsx";
 import { WorkspaceHeading } from "./Shell.tsx";
-import { Button, ProjectStatusChip, StatusChip } from "./ui.tsx";
+import {
+  Button,
+  EmptyState,
+  FeatureStatusChip,
+  ProjectStatusChip,
+  Spinner,
+  StatusChip,
+} from "./ui.tsx";
 
 function MetaItem({
   label,
@@ -39,24 +51,38 @@ function MetaItem({
 
 export function ProjectOverview({
   project,
+  features,
+  featuresLoading,
+  featuresError,
   onOpenBoard,
   onNewIssue,
   onEdit,
   onArchive,
   onRestore,
   onDelete,
+  onCreateFeature,
+  onMoveFeature,
+  onRetryFeatures,
 }: {
   project: Project;
+  features: ProjectFeature[];
+  featuresLoading: boolean;
+  featuresError: string | null;
   onOpenBoard: () => void;
   onNewIssue: () => void;
   onEdit: () => void;
   onArchive: () => void;
   onRestore: () => void;
   onDelete: () => void;
+  onCreateFeature: (input: NewFeatureInput) => Promise<boolean>;
+  onMoveFeature: (number: number, status: FeatureStatus) => Promise<boolean>;
+  onRetryFeatures: () => void;
 }) {
+  const [featureDialogOpen, setFeatureDialogOpen] = useState(false);
   const archived = project.archivedAt !== null;
   const percent = projectProgressPercent(project.progress);
   const byStatus = project.progress.byStatus;
+  const featuresDone = features.filter((feature) => feature.status === "done").length;
 
   return (
     <div
@@ -194,6 +220,101 @@ export function ProjectOverview({
           </div>
         </div>
 
+        <section className="mt-6 min-w-0" data-testid="project-features">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <h2 className="text-[12px] font-medium text-fg">Features</h2>
+            <span
+              data-testid="feature-count"
+              className="font-mono text-[10px] text-fg-muted"
+            >
+              {featuresDone}/{features.length} done
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="ml-auto"
+              data-testid="feature-add"
+              aria-label="Add feature"
+              onClick={() => {
+                setFeatureDialogOpen(true);
+              }}
+              icon={<Plus className="size-3.5" aria-hidden="true" />}
+            >
+              Add feature
+            </Button>
+          </div>
+
+          {featuresLoading && features.length === 0 ? (
+            <div className="mt-3 flex items-center gap-2 rounded-ui border border-line bg-panel px-4 py-3">
+              <Spinner className="size-3.5 text-fg-muted" />
+              <p className="font-mono text-[10px] text-fg-muted">
+                Loading features
+              </p>
+            </div>
+          ) : featuresError !== null ? (
+            <div className="mt-3 rounded-ui border border-storm/35 bg-storm/10 px-4 py-3">
+              <p className="text-[11.5px] leading-snug text-storm">
+                {featuresError}
+              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="mt-2"
+                onClick={onRetryFeatures}
+              >
+                Retry
+              </Button>
+            </div>
+          ) : features.length === 0 ? (
+            <EmptyState
+              className="mt-3 rounded-ui border border-line bg-panel"
+              icon={<ListChecks className="size-4" aria-hidden="true" />}
+              title="No features yet"
+              body="Plan the work as a numbered list. Features become F1, F2, and so on."
+            />
+          ) : (
+            <div className="mt-3 overflow-hidden rounded-ui border border-line bg-panel">
+              {features.map((feature) => (
+                <div
+                  key={feature.id}
+                  data-testid={`feature-${feature.number}`}
+                  className="flex flex-wrap items-start gap-x-3 gap-y-2 border-t border-line px-4 py-3 [&:first-child]:border-t-0"
+                >
+                  <span className="mt-0.5 shrink-0 rounded-ui border border-line bg-elevated px-1.5 py-1 font-mono text-[10px] leading-none text-fg-secondary">
+                    F{feature.number}
+                  </span>
+                  <div className="min-w-0 flex-1 basis-40">
+                    <p className="text-[12.5px] leading-snug font-medium break-words text-fg">
+                      {feature.title}
+                    </p>
+                    {feature.description.trim().length === 0 ? null : (
+                      <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed break-words whitespace-pre-wrap text-fg-muted">
+                        {feature.description}
+                      </p>
+                    )}
+                  </div>
+                  <FeatureStatusChip status={feature.status} className="mt-0.5" />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {feature.allowedTransitions.map((to) => (
+                      <Button
+                        key={to}
+                        variant="secondary"
+                        size="sm"
+                        data-testid={`feature-${feature.number}-${to}`}
+                        onClick={() => {
+                          void onMoveFeature(feature.number, to);
+                        }}
+                      >
+                        {featureActionLabel(feature.status, to)}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
         <section className="mt-6 min-w-0">
           <h2 className="text-[12px] font-medium text-fg">Description</h2>
           <p
@@ -228,6 +349,13 @@ export function ProjectOverview({
           </section>
         )}
       </div>
+      <FeatureDialog
+        open={featureDialogOpen}
+        onClose={() => {
+          setFeatureDialogOpen(false);
+        }}
+        onSave={onCreateFeature}
+      />
     </div>
   );
 }

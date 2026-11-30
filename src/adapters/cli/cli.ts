@@ -7,6 +7,11 @@ import { authenticateAgent, createAgent } from "../../application/agents.ts";
 import { blockIssue, unblockIssue } from "../../application/blocking.ts";
 import { commentOnIssue } from "../../application/comments.ts";
 import {
+  createFeature,
+  listFeatures,
+  moveFeature,
+} from "../../application/features.ts";
+import {
   createIssue,
   getIssue,
   getIssueTimeline,
@@ -390,6 +395,91 @@ async function runProjectCommand(
       ? `project requires a subcommand (${supported})`
       : `unknown project subcommand "${subcommand}" (supported: ${supported})`,
   );
+}
+
+interface FeatureAddFlags {
+  description: string | undefined;
+  asAgent: boolean;
+}
+
+function parseFeatureAddArgs(rest: readonly string[]): {
+  positionals: string[];
+  flags: FeatureAddFlags;
+} {
+  const positionals: string[] = [];
+  const flags: FeatureAddFlags = {
+    description: undefined,
+    asAgent: false,
+  };
+
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+    if (arg === undefined) {
+      continue;
+    }
+    if (arg === "--as-agent") {
+      flags.asAgent = true;
+      continue;
+    }
+    if (arg === "--description") {
+      const value = rest[index + 1];
+      if (value === undefined) {
+        throw new UsageError("--description requires a value");
+      }
+      index += 1;
+      flags.description = value;
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      throw new UsageError(`unknown option "${arg}"`);
+    }
+    positionals.push(arg);
+  }
+
+  return { positionals, flags };
+}
+
+function parseFeatureListArgs(rest: readonly string[]): {
+  positionals: string[];
+  status: string | undefined;
+} {
+  const positionals: string[] = [];
+  let status: string | undefined;
+
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+    if (arg === undefined) {
+      continue;
+    }
+    if (arg === "--status") {
+      const value = rest[index + 1];
+      if (value === undefined) {
+        throw new UsageError("--status requires a value");
+      }
+      index += 1;
+      status = value;
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      throw new UsageError(`unknown option "${arg}"`);
+    }
+    positionals.push(arg);
+  }
+
+  return { positionals, status };
+}
+
+/** Rejects anything that is not a positive integer before the service does,
+ * so a junk number is a usage error rather than a validation error. */
+function parseFeatureNumber(raw: string): number {
+  if (!/^[1-9][0-9]*$/.test(raw)) {
+    throw new UsageError("feature number must be a positive integer");
+  }
+  const number = Number(raw);
+  if (!Number.isSafeInteger(number)) {
+    throw new UsageError("feature number must be a positive integer");
+  }
+  return number;
 }
 
 interface IssueAddFlags {
@@ -837,6 +927,107 @@ async function runIssueCommand(
   );
 }
 
+async function runFeatureCommand(
+  subcommand: string | undefined,
+  rest: readonly string[],
+  json: boolean,
+  deps: CliDeps,
+): Promise<void> {
+  if (subcommand === "add") {
+    const { positionals, flags } = parseFeatureAddArgs(rest);
+    const [project, ...words] = positionals;
+    if (project === undefined || words.length === 0) {
+      throw new UsageError("feature add requires <PROJECT> <title...>");
+    }
+    const title = words.join(" ");
+    const feature = await deps.withPorts((ports) =>
+      flags.asAgent
+        ? withAgent(ports, deps, (agent) =>
+            createFeature(ports, {
+              project,
+              title,
+              description: flags.description,
+              actor: "agent",
+              agent,
+            }),
+          )
+        : createFeature(ports, {
+            project,
+            title,
+            description: flags.description,
+          }),
+    );
+    if (json) {
+      printJson(feature);
+    } else {
+      process.stdout.write(`created feature F${feature.number} (${feature.title})\n`);
+    }
+    return;
+  }
+
+  if (subcommand === "list") {
+    const { positionals, status } = parseFeatureListArgs(rest);
+    const [project, ...extra] = positionals;
+    if (project === undefined) {
+      throw new UsageError("feature list requires <PROJECT>");
+    }
+    if (extra.length > 0) {
+      throw new UsageError("feature list accepts exactly one PROJECT argument");
+    }
+    const features = await deps.withPorts((ports) =>
+      listFeatures(ports, { project, status }),
+    );
+    if (json) {
+      printJson(features);
+    } else {
+      process.stdout.write(
+        features
+          .map(
+            (feature) =>
+              `F${feature.number}\t${feature.status}\t${feature.title}\n`,
+          )
+          .join(""),
+      );
+    }
+    return;
+  }
+
+  if (subcommand === "move") {
+    const positionals: string[] = [];
+    for (const arg of rest) {
+      if (arg.startsWith("--")) {
+        throw new UsageError(`unknown option "${arg}"`);
+      }
+      positionals.push(arg);
+    }
+    const [project, rawNumber, status, ...extra] = positionals;
+    if (project === undefined || rawNumber === undefined || status === undefined) {
+      throw new UsageError("feature move requires <PROJECT> <number> <status>");
+    }
+    if (extra.length > 0) {
+      throw new UsageError(
+        "feature move requires exactly <PROJECT> <number> <status>",
+      );
+    }
+    const number = parseFeatureNumber(rawNumber);
+    const feature = await deps.withPorts((ports) =>
+      moveFeature(ports, { project, number, status }),
+    );
+    if (json) {
+      printJson(feature);
+    } else {
+      process.stdout.write(`moved F${feature.number} to ${feature.status}\n`);
+    }
+    return;
+  }
+
+  throw new UsageError(
+    subcommand === undefined
+      ? "feature requires a subcommand (add, list, move)"
+      : `unknown feature subcommand "${subcommand}"`,
+  );
+}
+
 async function runAgentCommand(
   subcommand: string | undefined,
   rest: readonly string[],
@@ -1104,6 +1295,11 @@ async function main(argv: readonly string[], deps: CliDeps): Promise<void> {
 
   if (command === "issue") {
     await runIssueCommand(subcommand, rest, json, deps);
+    return;
+  }
+
+  if (command === "feature") {
+    await runFeatureCommand(subcommand, rest, json, deps);
     return;
   }
 

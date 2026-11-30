@@ -7,6 +7,7 @@ import { after, before, beforeEach, test } from "node:test";
 import { Client, type CallToolResult } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { createAgent } from "../src/application/agents.ts";
+import { moveFeature } from "../src/application/features.ts";
 import { createIssue } from "../src/application/issues.ts";
 import type { Issue } from "../src/domain/types.ts";
 import { createProject } from "../src/application/projects.ts";
@@ -19,8 +20,10 @@ const AGENT_NAME = "alice";
 const TOOL_NAMES = [
   "claim_next",
   "comment",
+  "create_feature",
   "create_issue",
   "get_issue",
+  "list_features",
   "list_ready",
   "mark_blocked",
   "release_claim",
@@ -86,6 +89,23 @@ interface TimelinePayload {
 interface ReadyPayload {
   ready: IssuePayload[];
   busy: string | null;
+}
+
+interface FeaturePayload {
+  id: number;
+  projectId: number;
+  projectKey: string;
+  number: number;
+  title: string;
+  description: string;
+  status: string;
+  allowedTransitions: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface FeaturesPayload {
+  features: FeaturePayload[];
 }
 
 interface McpSession {
@@ -369,7 +389,7 @@ function startRawServer(token: string): RawServer {
 }
 
 test(
-  "the stdio server speaks JSON-RPC and lists exactly the eight tools",
+  "the stdio server speaks JSON-RPC and lists exactly the ten tools",
   { timeout: 30_000 },
   async () => {
     const token = await seedAgentToken();
@@ -393,6 +413,10 @@ test(
       assert.deepEqual(
         listResult.tools.map((tool) => tool.name).sort(),
         [...TOOL_NAMES].sort(),
+      );
+      assert.ok(
+        !listResult.tools.some((tool) => tool.name === "move_feature"),
+        "move_feature must not be exposed: feature moves are human-only",
       );
       const agentSkill = await readFile(
         resolve(REPO_ROOT, "skills", "curved-agent", "SKILL.md"),
@@ -795,6 +819,142 @@ test(
         { key: child.key },
       );
       assert.equal(childTimeline.issue.parentKey, created.key);
+    } finally {
+      await closeMcp(session);
+    }
+  },
+);
+
+test(
+  "create_feature creates a planned feature while the agent holds a claim",
+  { timeout: 30_000 },
+  async () => {
+    await seedProject();
+    const token = await seedAgentToken();
+    await seedIssue("claim target");
+
+    const session = await connectMcp(token);
+    try {
+      const claimed = await claimFirst(session.client);
+      assert.equal(claimed.issue.status, "in_progress");
+
+      const created = await callOk<FeaturePayload>(
+        session.client,
+        "create_feature",
+        {
+          project: "TAC",
+          title: "Track project features",
+          description: "A numbered plan list per project",
+        },
+      );
+      assert.equal(created.number, 1);
+      assert.equal(created.projectKey, "TAC");
+      assert.equal(created.title, "Track project features");
+      assert.equal(created.description, "A numbered plan list per project");
+      assert.equal(created.status, "planned");
+      assert.deepEqual(created.allowedTransitions, ["in_progress"]);
+
+      const next = await callOk<FeaturePayload>(
+        session.client,
+        "create_feature",
+        { project: "TAC", title: "Second feature" },
+      );
+      assert.equal(next.number, 2);
+      assert.equal(next.status, "planned");
+
+      const queue = await callOk<ReadyPayload>(
+        session.client,
+        "list_ready",
+        {},
+      );
+      assert.equal(queue.busy, claimed.issue.key);
+
+      const error = await callError(session.client, "create_feature", {
+        project: "ZZZ",
+        title: "orphan feature",
+      });
+      assert.ok(error.startsWith("not_found: "), error);
+      assert.ok(error.includes('project "ZZZ" not found'), error);
+    } finally {
+      await closeMcp(session);
+    }
+  },
+);
+
+test(
+  "list_features returns features in number order, filters by status, and rejects an unknown project",
+  { timeout: 30_000 },
+  async () => {
+    await seedProject();
+    const token = await seedAgentToken();
+
+    const session = await connectMcp(token);
+    try {
+      for (const title of ["First", "Second", "Third"]) {
+        await callOk<FeaturePayload>(session.client, "create_feature", {
+          project: "TAC",
+          title,
+        });
+      }
+      await moveFeature(testDb.ports, {
+        project: "TAC",
+        number: 2,
+        status: "in_progress",
+        actor: "human",
+      });
+
+      const listed = await callOk<FeaturesPayload>(
+        session.client,
+        "list_features",
+        { project: "TAC" },
+      );
+      assert.deepEqual(
+        listed.features.map((feature) => feature.number),
+        [1, 2, 3],
+      );
+      assert.deepEqual(
+        listed.features.map((feature) => feature.status),
+        ["planned", "in_progress", "planned"],
+      );
+
+      const filtered = await callOk<FeaturesPayload>(
+        session.client,
+        "list_features",
+        { project: "TAC", status: "in_progress" },
+      );
+      assert.deepEqual(
+        filtered.features.map((feature) => feature.number),
+        [2],
+      );
+
+      const unknown = await callError(session.client, "list_features", {
+        project: "ZZZ",
+      });
+      assert.ok(unknown.startsWith("not_found: "), unknown);
+      assert.ok(unknown.includes('project "ZZZ" not found'), unknown);
+
+      await assertInputValidationError(
+        session.client.callTool({
+          name: "list_features",
+          arguments: { project: "TAC", status: "shipped" },
+        }),
+      );
+    } finally {
+      await closeMcp(session);
+    }
+  },
+);
+
+test(
+  "list_features requires a valid agent token",
+  { timeout: 30_000 },
+  async () => {
+    const session = await connectMcp("");
+    try {
+      const error = await callError(session.client, "list_features", {
+        project: "TAC",
+      });
+      assert.ok(error.startsWith("not_authenticated: "), error);
     } finally {
       await closeMcp(session);
     }

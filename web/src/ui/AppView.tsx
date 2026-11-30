@@ -171,6 +171,12 @@ export function AppView({ workspace }: { workspace: Workspace }) {
                       workspace.openDeleteProject(workspace.project);
                     }
                   }}
+                  features={workspace.features}
+                  featuresLoading={workspace.featuresLoading}
+                  featuresError={workspace.featuresError}
+                  onCreateFeature={workspace.createFeature}
+                  onMoveFeature={workspace.moveFeature}
+                  onRetryFeatures={workspace.retryFeatures}
                 />
               ) : workspace.issuesError !== null && workspace.issues.length === 0 ? (
                 <div className="flex flex-1 items-center justify-center px-5">

@@ -1,18 +1,23 @@
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols or anchors | L<start>-<end>
-// constants + types | JSON_BODY_LIMIT_BYTES, DEFAULT_WEBAUTHN, CreateAppOptions, App | L65-91
-// request helpers | json, stringField, optionalStringField, objectField, stringArrayField, queryParam | L92-223
-// auth + body | issueContext, requireHuman, requireAgent, readJsonBody | L224-295
-// createApp setup | createApp | L296-309
-// api routes: identity | line:"if (resource === "events")"@330, line:"if (resource === "session")"@345, line:"if (resource === "passkeys")"@417, line:"if (resource === "me")"@463 | L310-470
-// api routes: work | line:"if (resource === "projects")"@471, line:"if (resource === "issues")"@545, line:"if (resource === "ready")"@697, line:"if (resource === "claims")"@710 | L471-720
-// webhook + spa + errors | handle | L721-755
+// constants + types | JSON_BODY_LIMIT_BYTES, DEFAULT_WEBAUTHN, CreateAppOptions, App | L70-96
+// request helpers | json, stringField, optionalStringField, objectField, stringArrayField, queryParam | L97-228
+// auth + body | issueContext, requireHuman, requireAgent, readJsonBody | L229-300
+// createApp setup | createApp | L301-314
+// api routes: identity | line:"if (resource === "events")"@335, line:"if (resource === "session")"@350, line:"if (resource === "passkeys")"@422, line:"if (resource === "me")"@468 | L315-475
+// api routes: work | line:"if (resource === "projects")"@476, line:"if (action === "features")"@547, line:"if (resource === "issues")"@605, line:"if (resource === "ready")"@757, line:"if (resource === "claims")"@770 | L476-780
+// webhook + spa + errors | handle | L781-815
 
 import { resolve } from "node:path";
 import { ServiceError } from "../../domain/errors.ts";
 import { errorBody, httpStatusFor } from "./errors.ts";
 import { blockIssue, unblockIssue } from "../../application/blocking.ts";
 import { commentOnIssue } from "../../application/comments.ts";
+import {
+  createFeature,
+  listFeatures,
+  moveFeature,
+} from "../../application/features.ts";
 import {
   createIssue,
   getIssueTimeline,
@@ -536,6 +541,61 @@ export function createApp(options: CreateAppOptions): App {
           });
           return new Response(null, { status: 204 });
         }
+        return json(NOT_FOUND_BODY, 404);
+      }
+
+      if (action === "features") {
+        if (key === undefined) {
+          return json(NOT_FOUND_BODY, 404);
+        }
+
+        if (segments.length === 3) {
+          if (method === "GET") {
+            await auth();
+            return json({
+              features: await listFeatures(ports, {
+                project: key,
+                status: queryParam(url, "status"),
+              }),
+            });
+          }
+          if (method === "POST") {
+            const authContext = await auth();
+            const body = await requestBody();
+            const feature = await createFeature(ports, {
+              project: key,
+              title: stringField(body, "title"),
+              description: optionalStringField(body, "description"),
+              actor: authContext.serviceActor,
+              agent: authContext.agentName ?? undefined,
+            });
+            return json({ feature }, 201);
+          }
+          return json(NOT_FOUND_BODY, 404);
+        }
+
+        const featureNumber = segments[3];
+        if (
+          segments.length === 4 &&
+          featureNumber !== undefined &&
+          /^\d+$/.test(featureNumber)
+        ) {
+          const number = Number(featureNumber);
+          if (method === "PATCH" && number > 0) {
+            const authContext = await auth();
+            requireHuman(authContext);
+            const body = await requestBody();
+            const feature = await moveFeature(ports, {
+              project: key,
+              number,
+              status: stringField(body, "status"),
+              actor: authContext.serviceActor,
+              agent: authContext.agentName ?? undefined,
+            });
+            return json({ feature });
+          }
+        }
+
         return json(NOT_FOUND_BODY, 404);
       }
 

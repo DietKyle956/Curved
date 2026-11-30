@@ -79,6 +79,18 @@ Bare `curved help`, `curved --help`, and `curved -h` print the top-level usage.
 - `node src/composition/cli.ts issue unblock <KEY> [--actor <type>]
   [--agent <name>]` - clear a blocked issue's reason and append an `unblocked`
   event; humans only.
+- `node src/composition/cli.ts feature add <PROJECT> <title...>
+  [--description <text>] [--as-agent]` - add the next numbered feature in
+  `planned` and print `created feature F<n> (<title>)`; each project numbers its
+  own list. `--as-agent` records the agent behind `CURVED_AGENT_TOKEN` as the
+  creator; without it the command runs as the human actor.
+- `node src/composition/cli.ts feature list <PROJECT>
+  [--status <planned|in_progress|done>]` - list a project's features in number
+  order; each row is `F<n>`, status, and title. `--json` prints the feature
+  array.
+- `node src/composition/cli.ts feature move <PROJECT> <number> <status>` - move
+  a feature along a legal edge (`planned` <-> `in_progress` <-> `done`) and
+  print `moved F<n> to <status>`; humans only.
 - `node src/composition/cli.ts agent add <name>` - create an agent; prints its
   `crv_` token once, and only the SHA-256 hash is stored.
 - `node src/composition/cli.ts ready [PROJECT] [--human]` - list unblocked

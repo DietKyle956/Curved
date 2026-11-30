@@ -1,3 +1,4 @@
+import type { FeatureStatus } from "../domain/features.ts";
 import type {
   ActorType,
   EventKind,
@@ -74,6 +75,50 @@ export interface IssueRecord {
   claimedBy: string | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/** A project feature row, ordered by its per-project number. */
+export interface FeatureRecord {
+  id: number;
+  projectId: number;
+  projectKey: string;
+  number: number;
+  title: string;
+  description: string;
+  status: FeatureStatus;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** The status-bearing projection of a feature row locked for update. */
+export interface LockedFeatureRecord {
+  id: number;
+  status: FeatureStatus;
+}
+
+export interface FeatureRepository {
+  /**
+   * Allocates `max(number) + 1` for the project and inserts, after locking the
+   * project row so concurrent creators serialize. Null when the key is unknown.
+   */
+  create(input: {
+    projectKey: string;
+    title: string;
+    description: string;
+  }): Promise<FeatureRecord | null>;
+  list(input: {
+    projectKey: string;
+    status?: FeatureStatus;
+  }): Promise<FeatureRecord[]>;
+  lockByNumber(input: {
+    projectKey: string;
+    number: number;
+  }): Promise<LockedFeatureRecord | null>;
+  /** Throws when the row vanished, so a lost race cannot look like success. */
+  updateStatus(input: {
+    id: number;
+    status: FeatureStatus;
+  }): Promise<FeatureRecord>;
 }
 
 /** The claim-relevant projection of a row locked for update. */
@@ -277,6 +322,7 @@ export class ActiveClaimConflict extends Error {
 export interface TransactionPorts {
   projects: ProjectRepository;
   issues: IssueRepository;
+  features: FeatureRepository;
   events: IssueEventRepository;
   meta: IssueMetaRepository;
   agents: AgentRepository;

@@ -64,6 +64,19 @@ interface ProjectJson {
   };
 }
 
+interface FeatureJson {
+  id: number;
+  projectId: number;
+  projectKey: string;
+  number: number;
+  title: string;
+  description: string;
+  status: string;
+  allowedTransitions: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 interface ShowPayload {
   key: string;
   status: string;
@@ -1850,4 +1863,248 @@ test("git-branch exits 1 for an unknown key", async () => {
   assert.equal(result.code, 1);
   assert.match(result.stderr, /^not_found: /);
   assert.equal(result.stdout, "");
+});
+
+test("feature add prints the pinned line and joins the title words", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+
+  const result = await runCli([
+    "feature",
+    "add",
+    "TAC",
+    "Offline",
+    "mode",
+    "--description",
+    "Ship without the network",
+  ]);
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stdout, "created feature F1 (Offline mode)\n");
+});
+
+test("feature add --json prints the created feature", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+
+  const result = await runCli([
+    "feature",
+    "add",
+    "TAC",
+    "Offline",
+    "mode",
+    "--description",
+    "Ship without the network",
+    "--json",
+  ]);
+
+  assert.equal(result.code, 0, result.stderr);
+  const feature = JSON.parse(result.stdout) as FeatureJson;
+  assert.equal(feature.projectKey, "TAC");
+  assert.equal(feature.number, 1);
+  assert.equal(feature.title, "Offline mode");
+  assert.equal(feature.description, "Ship without the network");
+  assert.equal(feature.status, "planned");
+  assert.deepEqual(feature.allowedTransitions, ["in_progress"]);
+});
+
+test("feature add with a blank title exits 1 with a validation error", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+
+  const result = await runCli(["feature", "add", "TAC", "   "]);
+
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /^validation: feature title must not be empty/);
+  assert.equal(result.stdout, "");
+});
+
+test("feature add --as-agent requires a token and records the agent", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+
+  const missing = await runCli(
+    ["feature", "add", "TAC", "Agent", "plan", "--as-agent"],
+    { CURVED_AGENT_TOKEN: "" },
+  );
+  assert.equal(missing.code, 1);
+  assert.ok(
+    missing.stderr.startsWith("not_authenticated: no agent token"),
+    missing.stderr,
+  );
+  assert.equal(missing.stdout, "");
+
+  const registered = await runCli(["agent", "add", "plan-agent", "--json"]);
+  assert.equal(registered.code, 0, registered.stderr);
+  const { token } = JSON.parse(registered.stdout) as { token: string };
+
+  const created = await runCli(
+    ["feature", "add", "TAC", "Agent", "plan", "--as-agent"],
+    { CURVED_AGENT_TOKEN: token },
+  );
+  assert.equal(created.code, 0, created.stderr);
+  assert.equal(created.stdout, "created feature F1 (Agent plan)\n");
+});
+
+test("feature list prints number-ordered rows, filters by status, and prints JSON", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+  for (const title of ["First slice", "Second slice", "Third slice"]) {
+    const added = await runCli(["feature", "add", "TAC", title]);
+    assert.equal(added.code, 0, added.stderr);
+  }
+
+  const second = await runCli(["feature", "move", "TAC", "2", "in_progress"]);
+  assert.equal(second.code, 0, second.stderr);
+  const third = await runCli(["feature", "move", "TAC", "3", "in_progress"]);
+  assert.equal(third.code, 0, third.stderr);
+  const thirdDone = await runCli(["feature", "move", "TAC", "3", "done"]);
+  assert.equal(thirdDone.code, 0, thirdDone.stderr);
+
+  const all = await runCli(["feature", "list", "TAC"]);
+  assert.equal(all.code, 0, all.stderr);
+  assert.equal(
+    all.stdout,
+    "F1\tplanned\tFirst slice\nF2\tin_progress\tSecond slice\nF3\tdone\tThird slice\n",
+  );
+
+  const planned = await runCli(["feature", "list", "TAC", "--status", "planned"]);
+  assert.equal(planned.code, 0, planned.stderr);
+  assert.equal(planned.stdout, "F1\tplanned\tFirst slice\n");
+
+  const json = await runCli(["feature", "list", "TAC", "--json"]);
+  assert.equal(json.code, 0, json.stderr);
+  const features = JSON.parse(json.stdout) as FeatureJson[];
+  assert.deepEqual(
+    features.map((feature) => feature.number),
+    [1, 2, 3],
+  );
+
+  const unknown = await runCli(["feature", "list", "NOPE"]);
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.stderr, /^not_found: /);
+  assert.equal(unknown.stdout, "");
+});
+
+test("feature move follows legal edges and rejects an illegal one", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+  const added = await runCli(["feature", "add", "TAC", "Move target"]);
+  assert.equal(added.code, 0, added.stderr);
+
+  const started = await runCli(["feature", "move", "TAC", "1", "in_progress"]);
+  assert.equal(started.code, 0, started.stderr);
+  assert.equal(started.stdout, "moved F1 to in_progress\n");
+
+  const done = await runCli(["feature", "move", "TAC", "1", "done"]);
+  assert.equal(done.code, 0, done.stderr);
+  assert.equal(done.stdout, "moved F1 to done\n");
+
+  const back = await runCli(["feature", "move", "TAC", "1", "in_progress"]);
+  assert.equal(back.code, 0, back.stderr);
+  assert.equal(back.stdout, "moved F1 to in_progress\n");
+
+  const planned = await runCli(["feature", "move", "TAC", "1", "planned"]);
+  assert.equal(planned.code, 0, planned.stderr);
+  assert.equal(planned.stdout, "moved F1 to planned\n");
+
+  const second = await runCli(["feature", "add", "TAC", "Second target"]);
+  assert.equal(second.code, 0, second.stderr);
+  const illegalEdge = await runCli(["feature", "move", "TAC", "2", "done"]);
+  assert.equal(illegalEdge.code, 1);
+  assert.match(
+    illegalEdge.stderr,
+    /^illegal_transition: feature F2 cannot move from "planned" to "done"/,
+  );
+  assert.equal(illegalEdge.stdout, "");
+});
+
+test("feature move --json prints the moved feature", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+  const added = await runCli(["feature", "add", "TAC", "Move target"]);
+  assert.equal(added.code, 0, added.stderr);
+
+  const result = await runCli([
+    "feature",
+    "move",
+    "TAC",
+    "1",
+    "in_progress",
+    "--json",
+  ]);
+
+  assert.equal(result.code, 0, result.stderr);
+  const feature = JSON.parse(result.stdout) as FeatureJson;
+  assert.equal(feature.number, 1);
+  assert.equal(feature.status, "in_progress");
+  assert.deepEqual(feature.allowedTransitions, ["planned", "done"]);
+});
+
+test("feature move rejects bad numbers, missing arguments, and --as-agent", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+  const added = await runCli(["feature", "add", "TAC", "Move target"]);
+  assert.equal(added.code, 0, added.stderr);
+
+  for (const number of ["0", "-1", "1.5"]) {
+    const result = await runCli(["feature", "move", "TAC", number, "in_progress"]);
+    assert.equal(result.code, 2, `${number}: ${result.stderr}`);
+    assert.match(result.stderr, /feature number must be a positive integer/);
+    assert.equal(result.stdout, "");
+  }
+
+  const missing = await runCli(["feature", "move", "TAC"]);
+  assert.equal(missing.code, 2);
+  assert.match(missing.stderr, /feature move requires <PROJECT> <number> <status>/);
+  assert.equal(missing.stdout, "");
+
+  const asAgent = await runCli([
+    "feature",
+    "move",
+    "TAC",
+    "1",
+    "in_progress",
+    "--as-agent",
+  ]);
+  assert.equal(asAgent.code, 2);
+  assert.match(asAgent.stderr, /unknown option "--as-agent"/);
+  assert.equal(asAgent.stdout, "");
+});
+
+test("feature help renders the group and every subcommand", async () => {
+  const group = await runCli(["feature", "--help"]);
+  assert.equal(group.code, 0, group.stderr);
+  assert.match(group.stdout, /^Usage: curved feature <subcommand>/);
+  for (const child of ["feature add", "feature list", "feature move"]) {
+    assert.ok(group.stdout.includes(child), group.stdout);
+  }
+  assert.equal(group.stderr, "");
+
+  const add = await runCli(["feature", "add", "--help"]);
+  assert.equal(add.code, 0, add.stderr);
+  assert.match(
+    add.stdout,
+    /^Usage: curved feature add <PROJECT> <title\.\.\.> \[--description <text>\] \[--as-agent\]/,
+  );
+  for (const flag of ["--description <text>", "--as-agent"]) {
+    assert.ok(add.stdout.includes(flag), `missing ${flag} in:\n${add.stdout}`);
+  }
+
+  const list = await runCli(["feature", "list", "--help"]);
+  assert.equal(list.code, 0, list.stderr);
+  assert.match(
+    list.stdout,
+    /^Usage: curved feature list <PROJECT> \[--status <planned\|in_progress\|done>\]/,
+  );
+  assert.ok(list.stdout.includes("--status <planned|in_progress|done>"), list.stdout);
+
+  const move = await runCli(["feature", "move", "--help"]);
+  assert.equal(move.code, 0, move.stderr);
+  assert.match(move.stdout, /^Usage: curved feature move <PROJECT> <number> <status>/);
+  assert.match(move.stdout, /<number>\s+required/);
+
+  const viaHelp = await runCli(["help", "feature", "move"]);
+  assert.equal(viaHelp.code, 0, viaHelp.stderr);
+  assert.equal(viaHelp.stdout, move.stdout);
 });

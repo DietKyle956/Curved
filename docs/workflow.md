@@ -39,6 +39,23 @@ project `progress`/`byStatus`, and from the board's status counts, though a spec
 card still renders in its real column. The GitHub webhook acknowledges a spec
 pull request with `200` and records nothing.
 
+## Features
+
+A feature is an entry in a project's numbered plan: `F1`, `F2`, ... with numbers
+allocated per project at creation. Features sit beside the issue workflow, not
+inside it: they carry no claim, never appear in `ready` or on the board, and do
+not contribute to project progress. Their statuses are `planned`, `in_progress`,
+and `done`, with one closed graph: `planned -> in_progress`,
+`in_progress -> planned | done`, and `done -> in_progress`.
+
+Humans and agents may both create a feature (an agent uses `create_feature` or
+`feature add --as-agent`); `git` and `system` may not. Only a human may move one.
+Moves are available from the UI, `curved feature move`, and
+`PATCH /api/projects/:key/features/:number`; there is no MCP move tool. Deleting
+a project removes its features with it. Inserts and status updates publish the
+existing `issues_changed` tick for the project, so open clients refresh their
+feature list without polling.
+
 ## Agents and claims
 
 Agent identities live in an `agents` table. `agent add <name>` mints a `crv_`

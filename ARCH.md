@@ -29,9 +29,9 @@ composition roots ->  adapters + application + domain
 
 | Layer | Owns | May import | Home |
 |---|---|---|---|
-| Domain | Pure rules and types: status contract, transition graph, actor matrix, claim policy, validation, key parsing, domain errors, shared record types | Nothing but TypeScript and other domain modules | `src/domain/` (`status.ts`, `transition.ts`, `actors.ts`, `claim.ts`, `move-policy.ts`, `validation.ts`, `keys.ts`, `errors.ts`, `types.ts`) |
-| Application | Use cases, ports, transaction boundaries, authorization sequencing, error translation policy, the issue read model, the `EventHub` port | Domain and its own ports | `src/application/` (`ports.ts`, `projects.ts`, `issues.ts`, `issue-read-model.ts`, `agents.ts`, `queue.ts`, `blocking.ts`, `comments.ts`, `labels.ts`, `relations.ts`, `github.ts`) |
-| Outbound adapters | Implement ports: Postgres repositories, the pool and pg error helpers, the migration runner, the LISTEN event hub, token codec, constant-time comparison | Domain; application (ports and use cases) | `src/adapters/postgres/` (`ports.ts`, `pool.ts`, `migrate.ts`, `event-hub.ts`, `repositories/`: `projects.ts`, `issues.ts`, `issue-events.ts`, `issue-meta.ts`, `agents.ts`, `labels.ts`, `relations.ts`), `src/adapters/token-codec.ts`, `src/adapters/timing-safe.ts` |
+| Domain | Pure rules and types: status contract, transition graph, actor matrix, claim policy, validation, key parsing, feature status graph, domain errors, shared record types | Nothing but TypeScript and other domain modules | `src/domain/` (`status.ts`, `transition.ts`, `actors.ts`, `claim.ts`, `move-policy.ts`, `validation.ts`, `keys.ts`, `features.ts`, `errors.ts`, `types.ts`) |
+| Application | Use cases, ports, transaction boundaries, authorization sequencing, error translation policy, the issue read model, the `EventHub` port | Domain and its own ports | `src/application/` (`ports.ts`, `projects.ts`, `issues.ts`, `issue-read-model.ts`, `features.ts`, `agents.ts`, `queue.ts`, `blocking.ts`, `comments.ts`, `labels.ts`, `relations.ts`, `github.ts`) |
+| Outbound adapters | Implement ports: Postgres repositories, the pool and pg error helpers, the migration runner, the LISTEN event hub, token codec, constant-time comparison | Domain; application (ports and use cases) | `src/adapters/postgres/` (`ports.ts`, `pool.ts`, `migrate.ts`, `event-hub.ts`, `repositories/`: `projects.ts`, `features.ts`, `issues.ts`, `issue-events.ts`, `issue-meta.ts`, `agents.ts`, `labels.ts`, `relations.ts`), `src/adapters/token-codec.ts`, `src/adapters/timing-safe.ts` |
 | Inbound adapters | Translate external formats: HTTP routing plus cookies, the Node request/response bridge, MCP schemas plus results, CLI argv plus output, GitHub signature verification, SSE frames, static SPA files | Domain; application (ports and use cases); sanctioned peer adapters only | `src/adapters/http/` (`app.ts`, `transport.ts`, `auth.ts`, `errors.ts`, `webhook.ts`), `src/adapters/mcp/` (`server.ts`, `tools.ts`), `src/adapters/cli/cli.ts`, `src/adapters/github/` (`signature.ts`, `payload.ts`), `src/adapters/sse/stream.ts`, `src/adapters/static/spa.ts` |
 | Composition roots | Read environment, create the pool and the event hub, construct adapters, wire ports into use cases, own shutdown | Everything inward | `src/composition/` (`config.ts`, `server.ts`, `cli.ts`, `mcp.ts`, `migrate.ts`) |
 
@@ -40,15 +40,15 @@ Server tree:
 ```
 src/
   domain/                 status.ts  transition.ts  actors.ts  claim.ts
-                          move-policy.ts  validation.ts  keys.ts  errors.ts
-                          types.ts
+                          move-policy.ts  validation.ts  keys.ts  features.ts
+                          errors.ts  types.ts
   application/
     ports.ts              ProjectRepository, IssueRepository, IssueEventRepository,
-                          IssueMetaRepository, AgentRepository, LabelRepository,
-                          RelationRepository, TokenCodec, EventHub, Ports,
-                          TransactionPorts, ActiveClaimConflict
-    projects.ts  issues.ts  issue-read-model.ts  agents.ts  queue.ts
-    comments.ts  blocking.ts  labels.ts  relations.ts  github.ts
+                          FeatureRepository, IssueMetaRepository, AgentRepository,
+                          LabelRepository, RelationRepository, TokenCodec,
+                          EventHub, Ports, TransactionPorts, ActiveClaimConflict
+    projects.ts  issues.ts  issue-read-model.ts  features.ts  agents.ts
+    queue.ts  comments.ts  blocking.ts  labels.ts  relations.ts  github.ts
   adapters/
     postgres/             ports.ts  pool.ts  migrate.ts  event-hub.ts
                           repositories/*.ts
@@ -120,9 +120,10 @@ definition anywhere.
 | Status, priority, event-kind, and actor-type contract; `isStatus`, `isPriority`, `isActorType`; `DEFAULT_STATUS`, `DEFAULT_PRIORITY` | `src/domain/status.ts` | Postgres CHECK constraints |
 | Legal transition graph `TRANSITIONS`, `LEGAL_EDGES`, `isLegalTransition` | `src/domain/transition.ts` | None |
 | Spec status graph `SPEC_TRANSITIONS`, sealed-spec and unfinished-child predicates | `src/domain/spec.ts` | None |
+| Feature status graph `FEATURE_TRANSITIONS`, `isLegalFeatureTransition`, `allowedFeatureTransitions` | `src/domain/features.ts` | Postgres CHECK constraint `project_features_status_valid` |
 | Actor matrix `ACTOR_TRANSITIONS`, `SPEC_ACTOR_TRANSITIONS`, `actorMayTransition` | `src/domain/actors.ts` | None |
 | Actor-context resolution: `resolveContext`, `validateActor`, deriving whether an agent owns the active claim | `src/domain/actors.ts` | None |
-| Shared domain types `Issue`, `Project`, `Agent`, `CreatedAgent`, `IssueEvent`, `IssueMeta`, `IssueRelations`, `emptyMeta` | `src/domain/types.ts` | None |
+| Shared domain types `Issue`, `Project`, `Feature`, `Agent`, `CreatedAgent`, `IssueEvent`, `IssueMeta`, `IssueRelations`, `emptyMeta` | `src/domain/types.ts` | None |
 | `allowedTransitions` and `TransitionContext` | `src/domain/actors.ts` | None; the SPA reads `allowedTransitions` from the payload and never recomputes it |
 | Move authority (`mayMove`) | `src/domain/move-policy.ts` | None |
 | Claim-column policy (`nextClaimedBy`: clear on `todo`/`backlog`, set by an agent claim, keep otherwise) | `src/domain/claim.ts` | None |
@@ -175,8 +176,9 @@ imports the matrix; that keeps the domain import graph acyclic.
   `web/src/domain/presentation.ts` imports `STATUSES` for ordering. Presentation
   maps (`STATUS_LABEL`, `STATUS_TONE`, `PRIORITY_LABEL`, `EVENT_LABEL`) are
   display data, not a copy of the contract, and are allowed in the web domain.
-  The allowlist is the limit: the only backend module a web module may import
-  is `src/domain/status.ts`. Importing any other backend module is forbidden.
+  The allowlist is the limit: the only backend modules a web module may import
+  are `src/domain/status.ts` and `src/domain/features.ts` (the feature status
+  contract). Importing any other backend module is forbidden.
 - **Adapter pre-filters.** MCP zod schemas and HTTP field checks may restate a
   numeric bound to produce a fast, well-shaped error at the edge. They may not
   restate a pattern: a zod schema or adapter check that needs a key or name
@@ -244,10 +246,10 @@ Rules that hold for every move, and for every change after them:
 ## 4. Ports and transactions
 
 Ports are declared in `src/application/ports.ts` and implemented in
-`src/adapters/postgres/`. Every resource port exists: projects, issues, events,
-meta, agents, labels, relations, and tokens. The Postgres executor, pool, and pg
-error helpers live in `src/adapters/postgres/pool.ts`; repositories take a `Db`
-executor from it. `src/application/ports.ts` also declares `EventHub`
+`src/adapters/postgres/`. Every resource port exists: projects, features,
+issues, events, meta, agents, labels, relations, and tokens. The Postgres
+executor, pool, and pg error helpers live in `src/adapters/postgres/pool.ts`;
+repositories take a `Db` executor from it. `src/application/ports.ts` also declares `EventHub`
 (`subscribe`, `stats`, `close`): it is not part of `Ports` or
 `TransactionPorts`, `src/adapters/postgres/event-hub.ts` implements it, and
 `src/composition/server.ts` creates it, injects it into `createApp`, and closes
@@ -266,6 +268,7 @@ it during shutdown before the server and the pool.
 ```ts
 interface TransactionPorts {
   projects: ProjectRepository;
+  features: FeatureRepository;
   issues: IssueRepository;
   agents: AgentRepository;
   events: IssueEventRepository;
@@ -288,6 +291,8 @@ transaction cannot type-check. The `EventHub` is not created there: only the
 composition root knows the database URL for its own `LISTEN` client.
 
 The landed ports are `ProjectRepository` (create, list, findByKey),
+`FeatureRepository` (create with atomic per-project numbering, list,
+lockByNumber, updateStatus),
 `IssueRepository` (create with allocation, findById, findByKey, lockByKey, list,
 updateFields, updateSpec, updateStatus, block, unblock, lockClaimCandidate,
 findActiveClaimKey, listReady), `IssueEventRepository` (append, list),
@@ -300,6 +305,7 @@ Repository inventories:
 | Repository | Operations |
 |---|---|
 | `ProjectRepository` | create (duplicate-key translation), list ordered by key, find by key |
+| `FeatureRepository` | create with atomic per-project numbering (project row lock, then `max(number) + 1`), list ordered by number with an optional status filter, lock by number, update status |
 | `IssueRepository` | create with atomic per-project number allocation and the spec flag; find by id; find by key; lock by key; list with project and status filters ordered by project then number; update mutable fields; update the spec flag; update status and claim column; block in one statement (status `todo`, claim cleared, reason recorded); unblock in one statement (reason cleared, status and claim untouched); lock the next claim candidate with `for update ... skip locked`; find active claim key for an agent; list ready issues with blocker filtering and priority/number ordering |
 | `AgentRepository` | create (duplicate-name translation), find by token hash, find by name, per-agent advisory claim lock (`acquireClaimLock`) |
 | `IssueEventRepository` | append one row and return it; list by issue ordered by id |
@@ -446,7 +452,7 @@ became `web/src/application/workspace.ts` (orchestration) plus
 
 | Layer | Owns | Forbidden | Home |
 |---|---|---|---|
-| Domain | `Issue`, `Project`, `IssueEvent`, `ReadyQueue`, `Actor`, `IssueTimeline`, `ProjectList`, `NewIssueInput`, `ToastKind`, and `ToastItem` types; status/priority/event label and tone maps; `STATUS_ORDER`; formatting and filtering rules (`initials`, `matchesQuery`, `sortForColumn`, `countByStatus`, `relativeTime`, `absoluteTime`, `eventDetail`); pure route parsing and path builders; imports the backend status contract | React, network APIs (`fetch`, `EventSource`), `history`/`window`, adapters, application, UI, browser storage, any backend module except `src/domain/status.ts` | `web/src/domain/` (`types.ts`, `presentation.ts`, `routes.ts`) |
+| Domain | `Issue`, `Project`, `ProjectFeature`, `IssueEvent`, `ReadyQueue`, `Actor`, `IssueTimeline`, `ProjectList`, `NewIssueInput`, `NewFeatureInput`, `ToastKind`, and `ToastItem` types; status/priority/event label and tone maps; feature status label/tone maps; `STATUS_ORDER`; formatting and filtering rules (`initials`, `matchesQuery`, `sortForColumn`, `countByStatus`, `relativeTime`, `absoluteTime`, `eventDetail`); pure route parsing and path builders; imports the backend status and feature status contracts | React, network APIs (`fetch`, `EventSource`), `history`/`window`, adapters, application, UI, browser storage, any backend module except `src/domain/status.ts` and `src/domain/features.ts` | `web/src/domain/` (`types.ts`, `presentation.ts`, `routes.ts`) |
 | Application | `ApiPort`, `RealtimePort`, `NavigationPort`, and `IssuesChangedOptions`; `ApplicationError` and its guards; `useWorkspace` orchestration: auth and session state, project selection, issue/ready/timeline loading, refresh and tick handling, action execution with error mapping, the Ctrl/Cmd+K listener | Adapters, UI, JSX or components, `fetch`, `EventSource`, history writes, backend modules. It may import React hooks (`react` state, effect, memo, callback) but renders nothing | `web/src/application/` (`ports.ts`, `errors.ts`, `workspace.ts`) |
 | Adapters | `createApiClient(): ApiPort` over `fetch`; `useIssuesChanged` and `realtime: RealtimePort` over one `EventSource`; `useHistoryRouter(): NavigationPort` over `pushState`/`replaceState`/`popstate` | UI, domain I/O; application modules other than `ports.ts` and `errors.ts` | `web/src/adapters/` (`api-client.ts`, `realtime.ts`, `history.ts`) |
 | UI | React components and styles only; receives data and callbacks | `fetch`, `EventSource`, `history`, adapters, domain I/O | `web/src/ui/` (`AppView.tsx`, `Boot.tsx`, `Board.tsx`, `CommandPalette.tsx`, `Dialog.tsx`, `IssueDetail.tsx`, `Modal.tsx`, `NewIssueDialog.tsx`, `ProjectSetup.tsx`, `Queue.tsx`, `Shell.tsx`, `SignIn.tsx`, `Toasts.tsx`, `ui.tsx`, `styles.css`) |
@@ -611,7 +617,7 @@ against the repository root, and applies nine rules:
 | `application-boundary` | `src/application/**` | `src/adapters/**`, `src/composition/**`, `pg`, `node:*`, `react`, `react-dom` |
 | `adapter-boundary` | `src/adapters/**` | `src/composition/**`, and any other adapter directory outside the sanctioned set `http` -> `github`, `sse`, `static` |
 | `pg-import` | all of `src/**` outside `src/adapters/postgres/**` | `pg` |
-| `web-backend-import` | `web/src/**` | every backend module except exactly `src/domain/status.ts` |
+| `web-backend-import` | `web/src/**` | every backend module except exactly `src/domain/status.ts` and `src/domain/features.ts` |
 | `web-domain-layer` | `web/src/domain/**` | `react`, `react-dom`, web adapters, web application, web ui |
 | `web-application-layer` | `web/src/application/**` | web adapters, web ui |
 | `web-ui-layer` | `web/src/ui/**` | web adapters |
@@ -705,8 +711,8 @@ afterward. No repository file was edited and no listener was left behind.
 - CLI on a fresh database: `project add`, `project list`, `issue add`,
   `issue list`, `issue show`, `issue move`, and `agent add --json` (which
   minted a `crv_` token) all produced the documented output.
-- MCP over stdio with that real token: `tools/list` returned exactly the eight
-  tools; `list_ready`, `claim_next` (claiming the issue and naming the agent),
+- MCP over stdio with that real token: `tools/list` returned exactly the
+  documented tool set; `list_ready`, `claim_next` (claiming the issue and naming the agent),
   a second `claim_next` returning `agent_busy` with the active key, `comment`,
   `submit_for_review` (which kept the claim), `get_issue`, `claim_next` while
   in review returning `agent_busy`, `release_claim` from in review returning

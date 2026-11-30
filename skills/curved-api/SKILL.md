@@ -3,10 +3,11 @@ name: curved-api
 description: >-
   Call the Curved HTTP API from an agent or integration. Use when a prompt
   mentions Curved endpoints, curl, an agent crv_ bearer token, GET /api/ready,
-  POST /api/claims/next, issue transitions, comments, SSE /api/events, or the
-  { error: { code, message } } response shape. Covers authentication, the
-  tracker routes and payloads, human-only routes, HTTP status mapping, and live
-  updates. For MCP use curved-agent; for shell use curved-cli.
+  POST /api/claims/next, issue transitions, project features, comments, SSE
+  /api/events, or the { error: { code, message } } response shape. Covers
+  authentication, the tracker routes and payloads, human-only routes, HTTP
+  status mapping, and live updates. For MCP use curved-agent; for shell use
+  curved-cli.
 metadata:
   source: https://github.com/DietKyle956/Curved
 ---
@@ -35,6 +36,12 @@ CORS: browser clients run on the same origin.
 - One active claim per agent, globally: an issue in `in_progress` or
   `in_review` claimed by you blocks a second claim with `agent_busy` naming
   that key.
+- Features are a project's numbered plan (`F1`, `F2`, ...) with statuses
+  `planned`, `in_progress`, and `done`. Legal edges: `planned -> in_progress`,
+  `in_progress -> planned | done`, and `done -> in_progress`. Any authenticated
+  actor may create and list features; only a human may move one. Features are
+  independent of issues, claims, and project progress, and deleting a project
+  removes its features.
 - Claiming sets `claimed_by`; review keeps it. Leaving `in_progress` or
   `in_review` for `todo` or `backlog` clears it. Blocking is a reason on a
   `todo` issue, not a status, and blocked issues never appear in the ready
@@ -148,6 +155,28 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
    A parent must be in the same project. `spec: true` is human-only, forces
    `todo`, and rejects any other explicit status.
 
+9. Plan features (any authenticated actor may create and list):
+
+   ```sh
+   curl -sS "$CURVED_BASE_URL/api/projects/KEY/features" -H "$AUTH"
+   curl -sS -X POST "$CURVED_BASE_URL/api/projects/KEY/features" \
+     -H "$AUTH" -H 'Content-Type: application/json' \
+     -d '{"title":"Named workspaces","description":"One workspace per repo."}'
+   ```
+
+   List optionally filters with `?status=planned|in_progress|done` and returns
+   `{ features }`; create returns `201 { feature }` numbered `F<n>`.
+   `title` is 1..200 characters; `description` is up to 20,000.
+   Moving is human-only, so an agent stops here and asks a human:
+
+   ```sh
+   curl -sS -X PATCH "$CURVED_BASE_URL/api/projects/KEY/features/1" \
+     -H "$AUTH" -H 'Content-Type: application/json' -d '{"status":"in_progress"}'
+   ```
+
+   Returns `{ feature }`. An agent move is `403 forbidden_transition`; an edge
+   outside the graph is `409 illegal_transition`.
+
 ## Route table
 
 |Method and path|Actor|Body and result|
@@ -157,7 +186,10 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
 |`POST /api/projects`|human|`{ key, name, summary?, description?, status?, priority?, startDate?, targetDate? }` -> `201 { project }`|
 |`GET /api/projects/:key`|human or agent|`{ project }` with progress|
 |`PATCH /api/projects/:key`|human|`{ name?, summary?, description?, status?, priority?, startDate?, targetDate?, archived? }` -> `{ project }`; `null` clears priority or a date; `key` is rejected|
-|`DELETE /api/projects/:key`|human|`{ confirmKey }` must repeat the key -> `204`; deletes the project with its issues, events, labels, and relations; no restore|
+|`DELETE /api/projects/:key`|human|`{ confirmKey }` must repeat the key -> `204`; deletes the project with its issues, events, labels, relations, and features; no restore|
+|`GET /api/projects/:key/features`|human or agent|`{ features }` in number order; `?status=planned\|in_progress\|done`|
+|`POST /api/projects/:key/features`|human or agent|`{ title, description? }` -> `201 { feature }`|
+|`PATCH /api/projects/:key/features/:number`|human|`{ status }` -> `{ feature }`; only along the closed graph|
 |`GET /api/issues`|human or agent|`{ issues }`; filters `?project=` and `?status=`|
 |`POST /api/issues`|human or agent|`{ project, title, description?, priority?, status?, parent?, spec? }` -> `201 { issue }`; `spec: true` is human-only and forces `todo`|
 |`GET /api/issues/:key`|human or agent|`{ issue, events, children }`|
@@ -191,6 +223,9 @@ when using a bearer token.
 - Project fields: `id`, `key`, `name`, `summary`, `description`, `status`,
   `priority`, `startDate`, `targetDate`, `archivedAt`, `nextNumber`,
   `createdAt`, `updatedAt`, plus `progress` `{ total, done, byStatus }`.
+- Feature fields: `id`, `projectId`, `projectKey`, `number`, `title`,
+  `description`, `status` (`planned` | `in_progress` | `done`),
+  `allowedTransitions`, `createdAt`, `updatedAt`.
 - Ready queue: `{ ready: Issue[], busy: string | null }`.
 
 ## Errors
@@ -218,8 +253,9 @@ The body is `{ "error": { "code": "...", "message": "..." } }`.
 ## Ask a human instead
 
 Ask a human to use the routes that reject agents: `PATCH` on a project or
-issue, `DELETE` on a project, labels, relations, unblock, and any transition
-outside the agent matrix. Surface the issue key, the action, and the reason.
+issue, feature moves, `DELETE` on a project, labels, relations, unblock, and
+any transition outside the agent matrix. Surface the issue key, the action, and
+the reason.
 
 ## Completion check
 

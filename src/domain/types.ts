@@ -1,3 +1,4 @@
+import type { FeatureStatus } from "./features.ts";
 import type {
   ActorType,
   EventKind,
@@ -64,6 +65,21 @@ export interface ProjectProgress {
 
 export interface ProjectWithProgress extends Project {
   progress: ProjectProgress;
+}
+
+/** One entry in a project's numbered feature plan (F1, F2, ...). */
+export interface Feature {
+  id: number;
+  projectId: number;
+  projectKey: string;
+  number: number;
+  title: string;
+  description: string;
+  status: FeatureStatus;
+  /** Transitions a human may take from `status` right now. */
+  allowedTransitions: FeatureStatus[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export function emptyProgress(): ProjectProgress {

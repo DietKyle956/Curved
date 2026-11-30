@@ -5,12 +5,15 @@ import { ApplicationError } from "../application/errors.ts";
 import type { ApiPort } from "../application/ports.ts";
 import type {
   Actor,
+  FeatureStatus,
   Issue,
   IssueEvent,
   IssueTimeline,
+  NewFeatureInput,
   NewProjectInput,
   PasskeySummary,
   Project,
+  ProjectFeature,
   ProjectList,
   ProjectPatch,
   ReadyQueue,
@@ -86,6 +89,10 @@ function issuePath(key: string): string {
   return `/api/issues/${encodeURIComponent(key)}`;
 }
 
+function featurePath(project: string): string {
+  return `/api/projects/${encodeURIComponent(project)}/features`;
+}
+
 export function createApiClient(): ApiPort {
   return {
     me(): Promise<{ actor: Actor }> {
@@ -131,6 +138,32 @@ export function createApiClient(): ApiPort {
 
     issues(project: string): Promise<{ issues: Issue[] }> {
       return request(`/api/issues?project=${encodeURIComponent(project)}`);
+    },
+
+    features(
+      project: string,
+      status?: FeatureStatus,
+    ): Promise<{ features: ProjectFeature[] }> {
+      const query = status === undefined ? "" : `?status=${status}`;
+      return request(`${featurePath(project)}${query}`);
+    },
+
+    createFeature(
+      project: string,
+      input: NewFeatureInput,
+    ): Promise<{ feature: ProjectFeature }> {
+      return request(featurePath(project), { method: "POST", body: input });
+    },
+
+    moveFeature(
+      project: string,
+      number: number,
+      status: FeatureStatus,
+    ): Promise<{ feature: ProjectFeature }> {
+      return request(`${featurePath(project)}/${number}`, {
+        method: "PATCH",
+        body: { status },
+      });
     },
 
     issue(key: string): Promise<IssueTimeline> {

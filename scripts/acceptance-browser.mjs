@@ -2,19 +2,20 @@
 //
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols or anchors | L<start>-<end>
-// config + selectors | METRICS, RUN_ID, CHROMIUM_CANDIDATES, STATUSES, SIGNIN_TOKEN, ENTER_KEY | L45-187
-// state + utilities | state, sleep, out, withTimeout, assert, readEnv, isMissingHelperError | L189-284
-// CDP client | Cdp | L286-472
-// page helpers | HELPER_SOURCE | L474-597
-// tabs + pages | Tab, openTab, enableVirtualAuthenticator | L599-808
-// chromium | launchChromium, findOnPath, resolveChromium, waitForDevTools, cleanup | L810-971
-// reporting | fail, success | L973-1053
-// polling assertions | waitForBodyMatch, assertStatusTabs, waitForStableBox, readPaletteOptions, runPaletteAction, goToBoardFor | L1055-1418
-// sign-in only | signinOnlyFlow | L1420-1475
-// main: setup + projects | main, phase:"validate environment"@1478, phase:"sign in"@1528, phase:"check mobile board"@1534, phase:"archived project hidden from switcher"@1563, phase:"create project"@1658, phase:"edit project status"@1694, phase:"archive project for delete"@1787, phase:"delete project"@1795 | L1477-1812
-// main: palette + issue | phase:"palette key search"@1821, phase:"create issue"@1950, phase:"add block through relations dialog"@2036, phase:"remove blocker through relations dialog"@2086 | L1813-2155
-// main: realtime + passkeys | phase:"comment propagation"@2157, phase:"open parent from hierarchy"@2180, phase:"check spec detail"@2199, phase:"register passkey"@2257, phase:"passkey sign-in"@2317 | L2156-2350
-// entry point | line:"hard timeout after"@2366, line:"main().catch"@2369 | L2351-2371
+// config + selectors | METRICS, RUN_ID, CHROMIUM_CANDIDATES, STATUSES, SIGNIN_TOKEN, ENTER_KEY | L46-199
+// state + utilities | state, sleep, out, withTimeout, assert, readEnv, isMissingHelperError | L201-296
+// CDP client | Cdp | L302-484
+// page helpers | HELPER_SOURCE | L490-609
+// tabs + pages | Tab, openTab, enableVirtualAuthenticator | L615-820
+// chromium | launchChromium, findOnPath, resolveChromium, waitForDevTools, cleanup | L826-983
+// reporting | fail, success | L989-1065
+// polling assertions | waitForBodyMatch, assertStatusTabs, waitForStableBox, readPaletteOptions, runPaletteAction, goToBoardFor | L1071-1447
+// sign-in only | signinOnlyFlow | L1461-1504
+// main: setup + projects | main, phase:"validate environment"@1507, phase:"sign in"@1557, phase:"check mobile board"@1563, phase:"archived project hidden from switcher"@1592, phase:"create project"@1687, phase:"edit project status"@1723, phase:"archive project for delete"@1816, phase:"delete project"@1824 | L1506-1839
+// main: project features | phase:"open seeded project overview"@1851, phase:"create throwaway project for feature cascade"@1974, phase:"delete project with feature"@2004, phase:"return to board"@2050 | L1840-2050
+// main: palette + issue | phase:"palette key search"@2058, phase:"create issue"@2187, phase:"add block through relations dialog"@2273, phase:"remove blocker through relations dialog"@2323 | L2051-2364
+// main: realtime + passkeys | phase:"comment propagation"@2394, phase:"open parent from hierarchy"@2417, phase:"check spec detail"@2436, phase:"register passkey"@2494, phase:"passkey sign-in"@2554 | L2365-2602
+// entry point | line:"hard timeout after"@2607, line:"main().catch"@2610 | L2603-2612
 // Browser leg of the LAS-155 acceptance gate.
 //
 // A dependency-free Chromium driver over the DevTools Protocol. It signs in,
@@ -76,6 +77,10 @@ const SCREENSHOT_PROJECTS = path.join(
 const SCREENSHOT_PROJECT_OVERVIEW = path.join(
   tmpdir(),
   `curved-acceptance-${RUN_ID}-project-overview.png`,
+);
+const SCREENSHOT_PROJECT_FEATURES = path.join(
+  tmpdir(),
+  `curved-acceptance-${RUN_ID}-project-features.png`,
 );
 const SCREENSHOT_PROJECTS_CARD = path.join(
   tmpdir(),
@@ -156,6 +161,13 @@ const PROJECT_CARD = '[data-testid="project-card-WEB"]';
 const PROJECT_CARD_ANY = '[data-testid^="project-card-"]';
 const PROJECT_EDIT = '[data-testid="project-edit"]';
 const PROJECT_PROGRESS = '[data-testid="project-progress"]';
+const PROJECT_FEATURES = '[data-testid="project-features"]';
+const FEATURE_COUNT = '[data-testid="feature-count"]';
+const FEATURE_ADD = '[data-testid="feature-add"]';
+const FEATURE_DIALOG = '[data-testid="feature-dialog"]';
+const FEATURE_TITLE = '[data-testid="feature-title"]';
+const FEATURE_DESCRIPTION = '[data-testid="feature-description"]';
+const FEATURE_SAVE = '[data-testid="feature-save"]';
 
 const ENTER_KEY = {
   key: "Enter",
@@ -1086,6 +1098,23 @@ async function waitForBodyContainsIgnoringCase(tab, needle, timeoutMs) {
   );
 }
 
+/** Polls one element's text until it satisfies `matches`; returns the match. */
+async function waitForSelectorMatch(tab, selector, matches, needle, timeoutMs) {
+  const started = Date.now();
+  let lastText = "";
+  while (Date.now() - started < timeoutMs) {
+    lastText =
+      (await tab.count(selector)) === 0 ? "" : String(await tab.text(selector));
+    if (matches(lastText)) {
+      return lastText;
+    }
+    await sleep(40);
+  }
+  throw new Error(
+    `tab ${tab.label} ${selector} never matched ${JSON.stringify(needle)} within ${timeoutMs}ms (last text ${JSON.stringify(lastText.slice(0, 300))})`,
+  );
+}
+
 async function waitForTimelineContains(tab, needle, timeoutMs) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
@@ -1809,6 +1838,215 @@ async function main() {
     "the projects page still names the deleted project \"Web project\"",
   );
 
+  // CRV-15: the seeded project's overview owns a numbered feature plan. The
+  // server legs used their own projects, so this overview is genuinely empty
+  // before the first add. Every lifecycle step is a human click: Start, Mark
+  // done, then Reopen, which must leave the row at in progress.
+  const featureRowSelector = '[data-testid="feature-1"]';
+  const featureStartSelector = '[data-testid="feature-1-in_progress"]';
+  const featureDoneSelector = '[data-testid="feature-1-done"]';
+  const featureTitle = "Ship the plan list";
+  const featureDescription = "Keep the plan stateful and live.";
+
+  state.phase = "open seeded project overview";
+  await tabA.navigate(
+    `${baseUrl}/p/${encodeURIComponent(projectKey)}/overview`,
+  );
+  await tabA.waitFor(PROJECT_OVERVIEW, 20_000);
+  await tabA.waitFor(FEATURE_COUNT, 20_000);
+  const featureEmptyText = await waitForSelectorMatch(
+    tabA,
+    PROJECT_FEATURES,
+    (text) => text.includes("No features yet"),
+    'the "No features yet" empty state',
+    15_000,
+  );
+  assert(
+    featureEmptyText.includes("No features yet"),
+    `project overview Features section read ${JSON.stringify(featureEmptyText)}, expected the "No features yet" empty state`,
+  );
+  const featureCountEmpty = String(await tabA.text(FEATURE_COUNT)).trim();
+  assert(
+    featureCountEmpty === "0/0 done",
+    `feature count read ${JSON.stringify(featureCountEmpty)}, expected "0/0 done"`,
+  );
+
+  state.phase = "add feature";
+  await tabA.click(FEATURE_ADD);
+  await tabA.waitFor(FEATURE_DIALOG, 10_000);
+  await tabA.setValue(FEATURE_TITLE, featureTitle);
+  await tabA.setValue(FEATURE_DESCRIPTION, featureDescription);
+  await tabA.click(FEATURE_SAVE);
+  await waitForSelectorGone(tabA, FEATURE_DIALOG, 10_000);
+  await tabA.waitFor(featureRowSelector, 15_000);
+  const featureRowAfterAdd = await waitForSelectorMatch(
+    tabA,
+    featureRowSelector,
+    (text) =>
+      text.includes(featureTitle) &&
+      text.includes(featureDescription) &&
+      text.includes("Planned"),
+    `the added row showing ${JSON.stringify(featureTitle)}, its description and Planned`,
+    10_000,
+  );
+  const featureCountAfterAdd = await waitForSelectorMatch(
+    tabA,
+    FEATURE_COUNT,
+    (text) => text.trim() === "0/1 done",
+    "0/1 done after the add",
+    10_000,
+  );
+
+  state.phase = "start feature";
+  await tabA.click(featureStartSelector);
+  await tabA.waitFor(featureDoneSelector, 10_000);
+  await waitForSelectorMatch(
+    tabA,
+    featureRowSelector,
+    (text) => /in progress/i.test(text),
+    "In progress after Start",
+    10_000,
+  );
+
+  state.phase = "mark feature done";
+  await tabA.click(featureDoneSelector);
+  await tabA.waitFor(featureStartSelector, 10_000);
+  const featureRowAfterDone = await waitForSelectorMatch(
+    tabA,
+    featureRowSelector,
+    (text) =>
+      text.trimEnd().endsWith("DoneReopen") && !/in progress/i.test(text),
+    "Done after Mark done",
+    10_000,
+  );
+  const featureCountAfterDone = await waitForSelectorMatch(
+    tabA,
+    FEATURE_COUNT,
+    (text) => text.trim() === "1/1 done",
+    "1/1 done after Mark done",
+    10_000,
+  );
+
+  state.phase = "reopen feature";
+  await tabA.click(featureStartSelector);
+  const featureRowAfterReopen = await waitForSelectorMatch(
+    tabA,
+    featureRowSelector,
+    (text) => /in progress/i.test(text),
+    "In progress after Reopen",
+    10_000,
+  );
+  await waitForSelectorMatch(
+    tabA,
+    FEATURE_COUNT,
+    (text) => text.trim() === "0/1 done",
+    "0/1 done after Reopen",
+    10_000,
+  );
+
+  const overviewLayout = await tabA.evaluate(
+    `({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    })`,
+  );
+  assert(
+    overviewLayout !== null && typeof overviewLayout === "object",
+    "could not read the project overview layout",
+  );
+  assert(
+    overviewLayout.innerWidth === 390,
+    `expected the overview at 390px, got ${overviewLayout.innerWidth}px`,
+  );
+  assert(
+    overviewLayout.scrollWidth <= overviewLayout.innerWidth + 1,
+    `project overview overflows horizontally at ${overviewLayout.innerWidth}px: documentElement.scrollWidth ${overviewLayout.scrollWidth}`,
+  );
+
+  state.phase = "screenshot project features";
+  await sleep(150);
+  const screenshotFeaturesBytes = await tabA.screenshot(
+    SCREENSHOT_PROJECT_FEATURES,
+  );
+
+  // CRV-15 cascade: a project's features die with it. This throwaway project
+  // is created through the dialog, gets one feature, then leaves through the
+  // same archive + typed-confirm delete flow the Web project used above.
+  state.phase = "create throwaway project for feature cascade";
+  const throwawayKey = "WFD";
+  const throwawayName = "Feature delete project";
+  const throwawayFeatureTitle = "Doomed feature row";
+  await goToProjects(tabA);
+  await tabA.click(NEW_PROJECT);
+  await tabA.waitFor(PROJECT_DIALOG, 10_000);
+  await tabA.setValue(PROJECT_KEY_INPUT, throwawayKey);
+  await tabA.setValue(PROJECT_NAME_INPUT, throwawayName);
+  await tabA.click(PROJECT_SAVE);
+  await tabA.waitFor(PROJECT_OVERVIEW, 15_000);
+  await waitForBodyContains(tabA, throwawayName, 5000);
+  await tabA.waitFor(FEATURE_ADD, 20_000);
+  await tabA.click(FEATURE_ADD);
+  await tabA.waitFor(FEATURE_DIALOG, 10_000);
+  await tabA.setValue(FEATURE_TITLE, throwawayFeatureTitle);
+  await tabA.click(FEATURE_SAVE);
+  await waitForSelectorGone(tabA, FEATURE_DIALOG, 10_000);
+  const throwawayRow = await waitForSelectorMatch(
+    tabA,
+    featureRowSelector,
+    (text) => text.includes(throwawayFeatureTitle),
+    `the throwaway feature row showing ${JSON.stringify(throwawayFeatureTitle)}`,
+    15_000,
+  );
+  assert(
+    throwawayRow.includes(throwawayFeatureTitle),
+    `throwaway feature row read ${JSON.stringify(throwawayRow)}, expected ${JSON.stringify(throwawayFeatureTitle)}`,
+  );
+
+  state.phase = "delete project with feature";
+  await tabA.click('[data-testid="project-archive"]');
+  await tabA.waitFor(PROJECTS_PAGE, 15_000);
+  await tabA.waitFor('[data-testid="toggle-archived"]', 10_000);
+  const showArchivedState = await tabA.evaluate(
+    `document.querySelector('[data-testid="toggle-archived"]')?.getAttribute("aria-pressed")`,
+  );
+  if (showArchivedState !== "true") {
+    await tabA.click('[data-testid="toggle-archived"]');
+  }
+  const deleteThrowawaySelector = `[data-testid="delete-project-${throwawayKey}"]`;
+  await tabA.waitFor(deleteThrowawaySelector, 10_000);
+  await tabA.click(deleteThrowawaySelector);
+  await tabA.waitFor('[data-testid="delete-project-dialog"]', 10_000);
+  await tabA.setValue('[data-testid="delete-project-confirm"]', throwawayKey);
+  await tabA.click('[data-testid="delete-project-confirm-submit"]');
+  await waitForSelectorGone(
+    tabA,
+    '[data-testid="delete-project-dialog"]',
+    15_000,
+  );
+  const throwawayCards = await tabA.count(
+    `[data-testid="project-card-${throwawayKey}"]`,
+  );
+  assert(
+    throwawayCards === 0,
+    `deleted project ${throwawayKey} still rendered a card (${throwawayCards})`,
+  );
+  const throwawayBody = String(await tabA.bodyText());
+  assert(
+    !throwawayBody.includes(throwawayName),
+    `the projects page still names the deleted project ${JSON.stringify(throwawayName)}`,
+  );
+  assert(
+    !throwawayBody.includes(throwawayFeatureTitle),
+    `the projects page still shows the deleted feature ${JSON.stringify(throwawayFeatureTitle)}`,
+  );
+  const throwawayFeatureStatus = await tabA.evaluate(
+    `fetch("/api/projects/${throwawayKey}/features").then((response) => response.status)`,
+  );
+  assert(
+    throwawayFeatureStatus === 404,
+    `GET /api/projects/${throwawayKey}/features after delete returned ${JSON.stringify(throwawayFeatureStatus)}, expected 404`,
+  );
+
   // Return to the board so the palette and issue legs below run unchanged.
   state.phase = "return to board";
   await goToBoardFor(tabA, projectKey);
@@ -2339,6 +2577,10 @@ async function main() {
     `PASS browser: project status edit set in_progress; overview shows the In progress chip (rendered uppercase) (dialog screenshot ${SCREENSHOT_PROJECT_DIALOG} (${screenshotProjectDialogBytes} bytes))`,
     `PASS browser: project card WEB ${Math.round(projectCard.width)}x${Math.round(projectCard.height)}px at ${Math.round(projectCard.left)}-${Math.round(projectCard.right)} inside the ${projectCard.innerWidth}px viewport with "WEB", "Web project" and "0/0" progress; ${projectCard.projectCount} project${projectCard.projectCount === 1 ? "" : "s"} shown (no horizontal overflow, screenshot ${SCREENSHOT_PROJECTS_CARD} (${screenshotProjectsCardBytes} bytes))`,
     `PASS browser: archived WEB deleted from its card after typing the key; no card and no "Web project" text remain`,
+    `PASS browser: seeded project ${projectKey} overview showed the empty feature state (${JSON.stringify(featureEmptyText.slice(0, 120))}) and added ${JSON.stringify(featureTitle)} as F1 (Planned, ${featureCountAfterAdd.trim()}; row ${JSON.stringify(featureRowAfterAdd.slice(0, 120))})`,
+    `PASS browser: feature F1 Start -> In progress, Mark done -> Done (${featureCountAfterDone.trim()}; row ${JSON.stringify(featureRowAfterDone.slice(0, 120))}), Reopen -> In progress (row ${JSON.stringify(featureRowAfterReopen.slice(0, 120))})`,
+    `PASS browser: feature overview fits ${overviewLayout.innerWidth}px with no horizontal overflow (scrollWidth ${overviewLayout.scrollWidth}); screenshot ${SCREENSHOT_PROJECT_FEATURES} (${screenshotFeaturesBytes} bytes)`,
+    `PASS browser: throwaway project ${throwawayKey} with feature ${JSON.stringify(throwawayFeatureTitle)} deleted through the typed-confirm flow; no card, no project name, no feature title; GET /api/projects/${throwawayKey}/features -> ${throwawayFeatureStatus}`,
     `PASS browser: palette key search ${JSON.stringify(keyedFragment)} matched ${keyMatch.issueOptionIds.length} issue option with key ${JSON.stringify(keyMatch.keyText)} (option ${Math.round(keyMatch.optionBox.width)}x${Math.round(keyMatch.optionBox.height)}px, key span ${Math.round(keyMatch.keyBox.width)}x${Math.round(keyMatch.keyBox.height)}px)`,
     `PASS browser: palette ArrowDown x${scrollSnapshot.optionCount - 1} of ${scrollSnapshot.optionCount} options selected ${scrollSnapshot.selectedId} in a ${scrollSnapshot.clientHeight}px listbox holding ${scrollSnapshot.scrollHeight}px, scrollTop ${Math.round(scrollSnapshot.scrollTop)}, row ${Math.round(scrollSnapshot.rowTop)}-${Math.round(scrollSnapshot.rowBottom)} inside ${Math.round(scrollSnapshot.listTop)}-${Math.round(scrollSnapshot.listBottom)} with a ${rowBottomGap.toFixed(1)}px bottom gutter (min ${PALETTE_BOTTOM_GUTTER_PX}px)`,
     `PASS browser: palette screenshot ${SCREENSHOT_PALETTE} (${screenshotPaletteBytes} bytes)`,

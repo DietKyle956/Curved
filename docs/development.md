@@ -68,7 +68,7 @@ runs every leg against it:
   `issue move` to done, and the `no_ready_issue` exit code; then `issue add
   --spec` with a child, the child-key error when moving the spec to Done early,
   the child's normal completion, and the spec's Done move.
-- `mcp` - the eight tools over NDJSON stdio, checked against the expected
+- `mcp` - the ten tools over NDJSON stdio, checked against the expected
   `tools/list` names.
 - `server` - `npm start` on a free port until it prints its listening line, with
   fresh `CURVED_UI_TOKEN` and `GITHUB_WEBHOOK_SECRET` values.

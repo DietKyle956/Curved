@@ -2,11 +2,11 @@
 name: curved-cli
 description: >-
   Run the Curved issue tracker from a shell. Use for any Curved CLI command:
-  project add/list/show/edit/archive/restore/delete, issue
-  add/list/show/comment/move/block/unblock, agent add, ready, claim, review,
-  release, and git-branch, including --json output and the DATABASE_URL and
-  CURVED_AGENT_TOKEN setup. For the agent work loop and MCP tools use
-  curved-agent; for HTTP use curved-api.
+  project add/list/show/edit/archive/restore/delete, feature
+  add/list/move, issue add/list/show/comment/move/block/unblock, agent add,
+  ready, claim, review, release, and git-branch, including --json output and
+  the DATABASE_URL and CURVED_AGENT_TOKEN setup. For the agent work loop and
+  MCP tools use curved-agent; for HTTP use curved-api.
 metadata:
   source: https://github.com/DietKyle956/Curved
 ---
@@ -34,6 +34,12 @@ directly, not over HTTP. It never runs SQL itself.
 - One active claim per agent, globally: an issue in `in_progress` or
   `in_review` claimed by you blocks a second claim with `agent_busy` naming
   that key.
+- Features are a project's numbered plan (`F1`, `F2`, ...) with statuses
+  `planned`, `in_progress`, and `done`. Legal edges: `planned -> in_progress`,
+  `in_progress -> planned | done`, and `done -> in_progress`. Any actor may add
+  one (`--as-agent` attributes it to the token's agent); only a human may move
+  one. Features are independent of issues, claims, and project progress, and
+  deleting a project removes its features.
 - Claiming sets `claimed_by`; review keeps it. Leaving `in_progress` or
   `in_review` for `todo` or `backlog` clears it. Blocking is a reason on a
   `todo` issue, not a status, and blocked issues never appear in the ready
@@ -51,10 +57,10 @@ directly, not over HTTP. It never runs SQL itself.
   `postgres://<user>:<password>@<host>:<port>/<database>`. The database must be
   reachable from the machine running the CLI: local Compose (`npm run db`) or
   an operator-provided route. Never assume a public Postgres port.
-- `ready`, `claim`, `review`, `release`, and `issue block` need
-  `CURVED_AGENT_TOKEN` set to a `crv_` token minted by
-  `curved agent add <name>`. Only the hash is stored, so the token is shown
-  once.
+- `ready`, `claim`, `review`, `release`, `issue block`, and
+  `feature add --as-agent` need `CURVED_AGENT_TOKEN` set to a `crv_` token
+  minted by `curved agent add <name>`. Only the hash is stored, so the token is
+  shown once.
 - Commands below use `curved`. From a checkout without an installed wrapper,
   replace it with `node src/composition/cli.ts` (or `npm run cli -- ...`).
 - Usage errors exit 2 with the usage text; service errors exit 1 with
@@ -86,6 +92,28 @@ directly, not over HTTP. It never runs SQL itself.
 - `project delete <KEY> --yes` deletes a project permanently with its issues,
   timeline events, labels, and blocking relations. `--yes` is required, the key
   is printed back, and there is no restore; the freed key can be created again.
+
+## Features
+
+A project's numbered plan, `F1`, `F2`, ... with numbers assigned per project.
+
+- `feature add <PROJECT> <title...> [--description <text>] [--as-agent]` adds
+  the next feature in `planned` and prints `created feature F<n> (<title>)`.
+  The title is trimmed to 1..200; the description is plain text up to 20000
+  characters. Without `--as-agent` the default human actor is used;
+  `--as-agent` attributes the create to the agent behind
+  `CURVED_AGENT_TOKEN`.
+- `feature list <PROJECT> [--status planned|in_progress|done]` prints one
+  tab-separated row per feature in number order: `F<n>`, status, title.
+- `feature move <PROJECT> <number> <status>` moves a feature along
+  `planned -> in_progress`, `in_progress -> planned | done`, and
+  `done -> in_progress`, then prints `moved F<n> to <status>`. It is
+  human-only: there is no actor flag, and an edge outside the graph fails with
+  `illegal_transition`.
+
+Features are independent of issues, claims, and project progress. `--json`
+prints the created feature object, the feature array, or the moved feature,
+respectively.
 
 ## Issues
 
@@ -165,7 +193,7 @@ empty slug leaves the key alone.
 |`no_ready_issue`|Nothing is claimable; stop or create work.|
 |`illegal_transition`|The requested edge is not legal from the current status.|
 |`forbidden_transition`|The edge is legal, but this actor or claim may not take it.|
-|`not_found`|The project, issue, or parent key does not exist.|
+|`not_found`|The project, issue, parent, or feature number does not exist.|
 |`validation`|Check the key, title, priority, date, or length.|
 |`duplicate`|The agent name or project key already exists.|
 
@@ -173,5 +201,7 @@ empty slug leaves the key alone.
 
 - The correct actor is used and the token is set for agent verbs.
 - The requested status move is legal from the current status.
+- Feature moves are left to a human; an agent session stops after
+  `feature add --as-agent`.
 - `--json` is used when another program parses the output.
 - The actual command output was inspected, not assumed.

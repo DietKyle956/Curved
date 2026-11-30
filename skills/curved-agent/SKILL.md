@@ -3,12 +3,13 @@ name: curved-agent
 description: >-
   Operate as a worker agent in Curved, an agent-first issue tracker. Use when
   asked to work a Curved issue, list the ready queue, claim the next issue,
-  comment, submit for review, block or release a claim, or when a prompt names
-  the Curved MCP tools (list_ready, claim_next, get_issue, create_issue,
-  comment, submit_for_review, mark_blocked, release_claim). Covers the
-  one-active-claim rule, the status graph and actor permissions, MCP setup, and
-  the claim -> work -> review loop. Use curved-cli for shell commands and
-  curved-api for HTTP integration.
+  comment, submit for review, block or release a claim, add or list project
+  features, or when a prompt names the Curved MCP tools (list_ready, claim_next,
+  get_issue, create_issue, create_feature, list_features, comment,
+  submit_for_review, mark_blocked, release_claim). Covers the one-active-claim
+  rule, the status graph and actor permissions, MCP setup, and the claim ->
+  work -> review loop. Use curved-cli for shell commands and curved-api for
+  HTTP integration.
 metadata:
   source: https://github.com/DietKyle956/Curved
 ---
@@ -46,6 +47,10 @@ append-only; comments are timeline events, not editable rows.
   unblock, arbitrary moves, issue edits, labels, relations, project
   create/edit/archive, and project delete. Git-only edge: `in_review -> done`
   on a merged pull request.
+- Features are a project's numbered plan list (`F1`, `F2`, ...) with statuses
+  `planned`, `in_progress`, and `done`. Agents add and list features, but
+  never move them: every feature move is human-only and there is no
+  `move_feature` tool. A new feature starts `planned`.
 
 ## Connect
 
@@ -124,6 +129,10 @@ Health check: call `list_ready`. A `not_authenticated` text result means
    3, and a parent must be in the same project. MCP cannot set status or the
    spec flag, so a new issue starts in `backlog`; a human moves it to `todo`
    before it becomes claimable, and only a human creates a spec.
+9. Read or extend a project's plan with `list_features` `{ "project": "KEY",
+   "status"? }` and `create_feature` `{ "project": "KEY", "title": "...",
+   "description"? }`. A new feature takes the next number (`F1`, `F2`, ...)
+   and starts `planned`. Agents never move a feature; ask a human for that.
 
 ## MCP tools
 
@@ -133,6 +142,8 @@ Health check: call `list_ready`. A `not_authenticated` text result means
 |`claim_next`|`{ project?: string }`|`{ issue, events, children }`. Errors: `agent_busy`, `no_ready_issue`.|
 |`get_issue`|`{ key: string }`|`{ issue, events, children }`.|
 |`create_issue`|`{ project, title, description?, priority?, parent? }`|Issue. Defaults: status `backlog`, priority 3; no spec field, so agents cannot create a spec.|
+|`create_feature`|`{ project, title, description? }`|Feature with the next number and status `planned`; title 1..200.|
+|`list_features`|`{ project, status? }`|`{ features }` in number order; `status` is `planned`, `in_progress`, or `done`.|
 |`comment`|`{ key, body }`|The appended event; `body` must not be empty.|
 |`submit_for_review`|`{ key, summary }`|Issue in `in_review`; summary must not be empty.|
 |`mark_blocked`|`{ key, reason }`|Issue in `todo`; claim cleared; reason 1..2000.|
@@ -160,6 +171,7 @@ validation before the handler runs and comes back as an input validation error.
 Surface the issue key, the action, and the reason. Ask a human to:
 
 - unblock a blocked issue;
+- move a feature between `planned`, `in_progress`, and `done`;
 - move `in_review -> done` without a merge;
 - reopen `in_review -> in_progress`;
 - edit an issue's title, description, or priority;
