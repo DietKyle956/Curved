@@ -30,6 +30,8 @@ export interface ApiPort {
   project(key: string): Promise<{ project: Project }>;
   createProject(input: NewProjectInput): Promise<{ project: Project }>;
   updateProject(key: string, patch: ProjectPatch): Promise<{ project: Project }>;
+  /** Deletes the project and everything it owns; `confirmKey` must repeat the key. */
+  deleteProject(key: string, confirmKey: string): Promise<void>;
   issues(project: string): Promise<{ issues: Issue[] }>;
   issue(key: string): Promise<IssueTimeline>;
   ready(project: string): Promise<ReadyQueue>;

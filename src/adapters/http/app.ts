@@ -1,12 +1,12 @@
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols or anchors | L<start>-<end>
-// constants + types | JSON_BODY_LIMIT_BYTES, DEFAULT_WEBAUTHN, CreateAppOptions, App | L64-89
-// request helpers | json, stringField, optionalStringField, objectField, stringArrayField, queryParam | L91-221
-// auth + body | issueContext, requireHuman, requireAgent, readJsonBody | L223-293
-// createApp setup | createApp | L295-327
-// api routes: identity | line:"if (resource === "events")"@329, line:"if (resource === "session")"@344, line:"if (resource === "passkeys")"@416, line:"if (resource === "me")"@462 | L328-467
-// api routes: work | line:"if (resource === "projects")"@470, line:"if (resource === "issues")"@533, line:"if (resource === "ready")"@683, line:"if (resource === "claims")"@696 | L468-709
-// webhook + spa + errors | handle | L710-743
+// constants + types | JSON_BODY_LIMIT_BYTES, DEFAULT_WEBAUTHN, CreateAppOptions, App | L65-91
+// request helpers | json, stringField, optionalStringField, objectField, stringArrayField, queryParam | L92-223
+// auth + body | issueContext, requireHuman, requireAgent, readJsonBody | L224-295
+// createApp setup | createApp | L296-309
+// api routes: identity | line:"if (resource === "events")"@330, line:"if (resource === "session")"@345, line:"if (resource === "passkeys")"@417, line:"if (resource === "me")"@463 | L310-470
+// api routes: work | line:"if (resource === "projects")"@471, line:"if (resource === "issues")"@545, line:"if (resource === "ready")"@695, line:"if (resource === "claims")"@708 | L471-720
+// webhook + spa + errors | handle | L721-755
 
 import { resolve } from "node:path";
 import { ServiceError } from "../../domain/errors.ts";
@@ -39,6 +39,7 @@ import type {
 import type { Ports } from "../../application/ports.ts";
 import {
   createProject,
+  deleteProject,
   getProject,
   listProjects,
   updateProject,
@@ -523,6 +524,17 @@ export function createApp(options: CreateAppOptions): App {
             agent: authContext.agentName ?? undefined,
           });
           return json({ project });
+        }
+        if (method === "DELETE") {
+          requireHuman(authContext);
+          const body = await requestBody();
+          await deleteProject(ports, {
+            key,
+            confirmKey: stringField(body, "confirmKey"),
+            actor: authContext.serviceActor,
+            agent: authContext.agentName ?? undefined,
+          });
+          return new Response(null, { status: 204 });
         }
         return json(NOT_FOUND_BODY, 404);
       }

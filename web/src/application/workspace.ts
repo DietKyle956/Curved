@@ -5,19 +5,19 @@
 //
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols | L<start>-<end>
-// contract | AuthState, WorkspaceDeps, Workspace | L57-155
-// hook + state | useWorkspace, navigate, auth, projects, timeline | L157-208
-// toasts + session | notify, onUnauthorized, checkSession | L210-242
-// boot + projects | project, projectKeyFromRoute | L244-361
-// board + ready | refresh, load, onFocus | L362-423
-// detail + realtime | issueKey, onEventsChange | L425-485
-// navigation + create | run, openIssue, openNewIssue, createIssue | L487-616
-// project dialogs | upsertProject, saveProject, archiveProject, restoreProject | L618-731
-// search + keyboard | selectProject, setQuery, setLabelFilter | L733-776
-// auth + passkeys | signIn, signInWithPasskey, loadPasskeys, addPasskey, removePasskey | L778-887
-// retries + palette | retrySession, retryProjects, retryDetail, togglePalette | L889-919
-// issue mutations | move, unblock, comment, updateIssue, setRelations | L921-1005
-// exports | dismissToast, allLabels | L1007-1096
+// contract | AuthState, WorkspaceDeps, Workspace | L57-161
+// hook + state | useWorkspace, navigate, auth, projects, timeline | L162-215
+// toasts + session | notify, onUnauthorized, checkSession | L216-306
+// boot + projects | project, projectKeyFromRoute | L307-370
+// board + ready | refresh, load, onFocus | L371-433
+// detail + realtime | issueKey, onEventsChange | L434-495
+// navigation + create | run, openIssue, openNewIssue, createIssue | L496-626
+// project dialogs + delete | upsertProject, saveProject, archiveProject, restoreProject, deleteProject | L627-773
+// search + keyboard | selectProject, setQuery, setLabelFilter | L774-818
+// auth + passkeys | signIn, signInWithPasskey, loadPasskeys, addPasskey, removePasskey | L819-929
+// retries + palette | retrySession, retryProjects, retryDetail, togglePalette | L930-961
+// issue mutations | move, unblock, comment, updateIssue, setRelations | L962-1047
+// exports | dismissToast, allLabels | L1048-1142
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -123,6 +123,11 @@ export interface Workspace {
   archiveProject(key: string): Promise<boolean>;
   restoreProject(key: string): Promise<boolean>;
 
+  deleteTarget: Project | null;
+  openDeleteProject(project: Project): void;
+  closeDeleteProject(): void;
+  deleteProject(key: string): Promise<boolean>;
+
   refresh(): void;
   retryDetail(): void;
 
@@ -194,6 +199,7 @@ export function useWorkspace({
   const [projectDialog, setProjectDialog] = useState<
     { mode: "create" } | { mode: "edit"; project: Project } | null
   >(null);
+  const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
   const [newIssueStatus, setNewIssueStatus] = useState<Status>("backlog");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -294,11 +300,15 @@ export function useWorkspace({
     };
   }, [auth, projectsTick, onUnauthorized, api]);
 
+  const defaultProjectKey =
+    projects.find((project) => project.archivedAt === null)?.key ??
+    projects[0]?.key ??
+    null;
   const projectKeyFromRoute =
     route.project !== undefined &&
     projects.some((project) => project.key === route.project)
       ? route.project
-      : projects[0]?.key ?? null;
+      : defaultProjectKey;
   const project =
     projects.find((item) => item.key === projectKeyFromRoute) ?? null;
 
@@ -323,8 +333,7 @@ export function useWorkspace({
     ) {
       return;
     }
-    const first = projects[0];
-    if (first === undefined) {
+    if (defaultProjectKey === null) {
       return;
     }
     if (route.kind === "new" && route.project === undefined) {
@@ -332,10 +341,10 @@ export function useWorkspace({
     }
     navigate(
       route.kind === "queue"
-        ? queuePath(first.key)
+        ? queuePath(defaultProjectKey)
         : route.kind === "new"
-          ? newIssuePath(first.key)
-          : boardPath(first.key),
+          ? newIssuePath(defaultProjectKey)
+          : boardPath(defaultProjectKey),
       { replace: true },
     );
   }, [auth, projects, route, navigate]);
@@ -730,6 +739,38 @@ export function useWorkspace({
     [api, notify, onUnauthorized, upsertProject],
   );
 
+  const openDeleteProject = useCallback((target: Project): void => {
+    setPaletteOpen(false);
+    setDeleteTarget(target);
+  }, []);
+
+  const closeDeleteProject = useCallback((): void => {
+    setDeleteTarget(null);
+  }, []);
+
+  const deleteProject = useCallback(
+    async (key: string): Promise<boolean> => {
+      try {
+        await api.deleteProject(key, key);
+        setProjects((current) => current.filter((item) => item.key !== key));
+        setDeleteTarget(null);
+        notify("success", `Deleted ${key}`);
+        if (project?.key === key) {
+          navigate(projectsPath());
+        }
+        return true;
+      } catch (error) {
+        if (isUnauthorized(error)) {
+          onUnauthorized();
+          return false;
+        }
+        notify("error", messageOf(error));
+        return false;
+      }
+    },
+    [api, navigate, notify, onUnauthorized, project],
+  );
+
   const selectProject = useCallback(
     (key: string): void => {
       navigate(boardPath(key));
@@ -1068,6 +1109,11 @@ export function useWorkspace({
     saveProject,
     archiveProject,
     restoreProject,
+
+    deleteTarget,
+    openDeleteProject,
+    closeDeleteProject,
+    deleteProject,
 
     refresh,
     retryDetail,

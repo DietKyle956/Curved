@@ -176,3 +176,47 @@ export async function updateProject(
     return updated;
   });
 }
+
+export interface DeleteProjectInput {
+  key: string;
+  /**
+   * The project key repeated by the caller. Deletion is irreversible, so the
+   * confirmation is enforced here rather than in a prompt.
+   */
+  confirmKey: string;
+  actor?: string;
+  agent?: string;
+}
+
+/**
+ * Deletes a project and everything it owns: its issues, their timeline events,
+ * its labels and label links, and every blocking relation that touched one of
+ * its issues. Human only, and there is no restore: archived projects delete the
+ * same way as active ones.
+ */
+export async function deleteProject(
+  ports: Ports,
+  input: DeleteProjectInput,
+): Promise<{ key: string }> {
+  const { actor } = resolveContext({ actor: input.actor, agent: input.agent });
+  if (actor !== "human") {
+    throw new ServiceError(
+      "forbidden_transition",
+      `actor "${actor}" may not delete project "${input.key}"`,
+    );
+  }
+  if (input.confirmKey !== input.key) {
+    throw new ServiceError(
+      "validation",
+      `deleting project "${input.key}" requires the same key as confirmKey`,
+    );
+  }
+
+  return ports.transaction(async (tx) => {
+    const deleted = await tx.projects.delete({ key: input.key });
+    if (!deleted) {
+      throw new ServiceError("not_found", `project "${input.key}" not found`);
+    }
+    return { key: input.key };
+  });
+}

@@ -606,6 +606,66 @@ async function cliLeg(databaseUrl) {
     })}`,
   );
 
+  // Deleting a project removes its issues, frees the key, and refuses without
+  // the explicit flag.
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["project", "add", "DEL", "Delete me"]),
+    "project add DEL",
+    "created project DEL (Delete me)\n",
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["issue", "add", "DEL", "Doomed task"]),
+    "issue add DEL",
+    "created issue DEL-1 (Doomed task)\n",
+  );
+  const refusedDelete = await runCli(databaseUrl, ["project", "delete", "DEL"]);
+  assert(
+    leg,
+    refusedDelete.code === 2,
+    `project delete without --yes exited ${refusedDelete.code}: ${describe(refusedDelete)}`,
+  );
+  assert(
+    leg,
+    /project delete requires --yes/.test(refusedDelete.stderr),
+    `project delete without --yes printed ${JSON.stringify(refusedDelete.stderr)}`,
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["project", "delete", "DEL", "--yes"]),
+    "project delete",
+    "deleted project DEL\n",
+  );
+  const afterDelete = readCliJson(
+    leg,
+    await runCli(databaseUrl, ["project", "list", "--all", "--json"]),
+    "project list --all after delete",
+  );
+  assert(
+    leg,
+    Array.isArray(afterDelete) && afterDelete.every((project) => project?.key !== "DEL"),
+    `project list --all still listed DEL: ${JSON.stringify(truncate(JSON.stringify(afterDelete)))}`,
+  );
+  const goneIssue = await runCli(databaseUrl, ["issue", "show", "DEL-1", "--json"]);
+  assert(
+    leg,
+    goneIssue.code === 1,
+    `issue show DEL-1 after delete exited ${goneIssue.code}: ${describe(goneIssue)}`,
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["project", "add", "DEL", "Delete me again"]),
+    "project add DEL again",
+    "created project DEL (Delete me again)\n",
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["project", "delete", "DEL", "--yes"]),
+    "project delete again",
+    "deleted project DEL\n",
+  );
+
   const agent = await runCli(databaseUrl, ["agent", "add", "alpha"]);
   assert(leg, agent.code === 0, `agent add exited ${agent.code}: ${describe(agent)}`);
   assert(
@@ -1586,6 +1646,20 @@ async function httpLeg(server, databaseUrl) {
     `POST /api/projects returned ${JSON.stringify(truncate(JSON.stringify(projectCreateBody)))}`,
   );
 
+  const opsIssue = await runCli(databaseUrl, [
+    "issue",
+    "add",
+    "OPS",
+    "Archived queue probe",
+    "--status",
+    "todo",
+  ]);
+  assert(
+    leg,
+    opsIssue.code === 0,
+    `issue add OPS exited ${opsIssue.code}: ${describe(opsIssue)}`,
+  );
+
   const opsArchiveResponse = await fetch(`${baseUrl}/api/projects/OPS`, {
     method: "PATCH",
     headers: { ...bearer, "content-type": "application/json" },
@@ -1602,6 +1676,41 @@ async function httpLeg(server, databaseUrl) {
     leg,
     typeof opsArchiveBody?.project?.archivedAt === "string",
     `PATCH /api/projects/OPS archivedAt was ${JSON.stringify(truncate(JSON.stringify(opsArchiveBody)))}`,
+  );
+
+  const readyAllResponse = await fetch(`${baseUrl}/api/ready`, {
+    headers: bearer,
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    readyAllResponse.status === 200,
+    `GET /api/ready returned ${readyAllResponse.status}`,
+  );
+  const readyAllBody = await readyAllResponse.json();
+  const readyKeys = Array.isArray(readyAllBody?.ready)
+    ? readyAllBody.ready.map((issue) => String(issue?.key ?? ""))
+    : [];
+  assert(
+    leg,
+    !readyKeys.some((key) => key.startsWith("OPS-")),
+    `GET /api/ready listed archived-project issues: ${JSON.stringify(truncate(JSON.stringify(readyAllBody)))}`,
+  );
+
+  const readyOpsResponse = await fetch(`${baseUrl}/api/ready?project=OPS`, {
+    headers: bearer,
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    readyOpsResponse.status === 200,
+    `GET /api/ready?project=OPS returned ${readyOpsResponse.status}`,
+  );
+  const readyOpsBody = await readyOpsResponse.json();
+  assert(
+    leg,
+    Array.isArray(readyOpsBody?.ready) && readyOpsBody.ready.length === 0,
+    `GET /api/ready?project=OPS returned ${JSON.stringify(truncate(JSON.stringify(readyOpsBody)))}`,
   );
 
   const activeProjectsResponse = await fetch(`${baseUrl}/api/projects`, {
@@ -1640,6 +1749,75 @@ async function httpLeg(server, databaseUrl) {
     leg,
     allKeys.includes(PROJECT_KEY) && allKeys.includes("OPS"),
     `GET /api/projects?includeArchived=true listed ${JSON.stringify(allKeys)}, expected ${PROJECT_KEY} and OPS`,
+  );
+
+  // DELETE removes a project and everything it owned; the same key is free again.
+  const tempCreateResponse = await fetch(`${baseUrl}/api/projects`, {
+    method: "POST",
+    headers: { ...bearer, "content-type": "application/json" },
+    body: JSON.stringify({ key: "TMP", name: "Temporary" }),
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    tempCreateResponse.status === 201,
+    `POST /api/projects TMP returned ${tempCreateResponse.status}`,
+  );
+  const tempIssue = await runCli(databaseUrl, ["issue", "add", "TMP", "Doomed task"]);
+  assert(
+    leg,
+    tempIssue.code === 0,
+    `issue add TMP exited ${tempIssue.code}: ${describe(tempIssue)}`,
+  );
+
+  const tempDeleteResponse = await fetch(`${baseUrl}/api/projects/TMP`, {
+    method: "DELETE",
+    headers: { ...bearer, "content-type": "application/json" },
+    body: JSON.stringify({ confirmKey: "TMP" }),
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    tempDeleteResponse.status === 204,
+    `DELETE /api/projects/TMP returned ${tempDeleteResponse.status}`,
+  );
+
+  const deletedProjectResponse = await fetch(`${baseUrl}/api/projects/TMP`, {
+    headers: bearer,
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    deletedProjectResponse.status === 404,
+    `GET /api/projects/TMP after delete returned ${deletedProjectResponse.status}`,
+  );
+  const deletedIssue = await issueDetail(baseUrl, bearer, "TMP-1");
+  assert(
+    leg,
+    deletedIssue.status === 404,
+    `GET /api/issues/TMP-1 after delete returned ${deletedIssue.status}`,
+  );
+  const tempRecreateResponse = await fetch(`${baseUrl}/api/projects`, {
+    method: "POST",
+    headers: { ...bearer, "content-type": "application/json" },
+    body: JSON.stringify({ key: "TMP", name: "Temporary again" }),
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    tempRecreateResponse.status === 201,
+    `POST /api/projects TMP after delete returned ${tempRecreateResponse.status}`,
+  );
+  const tempReDeleteResponse = await fetch(`${baseUrl}/api/projects/TMP`, {
+    method: "DELETE",
+    headers: { ...bearer, "content-type": "application/json" },
+    body: JSON.stringify({ confirmKey: "TMP" }),
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    tempReDeleteResponse.status === 204,
+    `DELETE /api/projects/TMP again returned ${tempReDeleteResponse.status}`,
   );
 
   const streamFailure = stream.failure;
@@ -2153,7 +2331,7 @@ async function main() {
     await httpLeg(server, acceptanceUrl);
     pass(
       "http+sse",
-      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed for ${PROJECT_KEY}, project detail/PATCH/archive`,
+      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed for ${PROJECT_KEY}, project detail/PATCH/archive/DELETE`,
     );
 
     gate.currentLeg = "webhook";

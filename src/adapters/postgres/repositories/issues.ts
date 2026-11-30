@@ -230,6 +230,7 @@ export function createIssueRepository(db: Db): IssueRepository {
      join projects p on p.id = i.project_id
      left join issues pi on pi.id = i.parent_id
      where i.status = 'todo'
+       and p.archived_at is null
        and i.blocked_reason is null
        and not exists (
          select 1
@@ -250,6 +251,7 @@ export function createIssueRepository(db: Db): IssueRepository {
   from issues i
   join projects p on p.id = i.project_id
   where i.status = 'todo'
+    and p.archived_at is null
     and i.blocked_reason is null
     and not exists (
       select 1

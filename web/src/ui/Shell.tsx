@@ -53,6 +53,19 @@ function ProjectSelect({
   project: Project;
   onChange: (key: string) => void;
 }) {
+  if (project.archivedAt !== null) {
+    return (
+      <div className="relative min-w-0">
+        <span
+          title={`${project.key} · ${project.name} (archived)`}
+          className="block truncate rounded-ui border border-line bg-panel py-1.5 pr-2.5 pl-2.5 text-[12px] text-fg-muted"
+        >
+          {`${project.key} · ${project.name} (archived)`}
+        </span>
+      </div>
+    );
+  }
+
   return (
     <div className="relative min-w-0">
       <select
@@ -65,7 +78,7 @@ function ProjectSelect({
       >
         {projects.map((item) => (
           <option key={item.key} value={item.key}>
-            {`${item.key} · ${item.name}${item.archivedAt === null ? "" : " (archived)"}`}
+            {`${item.key} · ${item.name}`}
           </option>
         ))}
       </select>

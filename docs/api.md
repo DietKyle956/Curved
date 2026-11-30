@@ -50,12 +50,17 @@ through the `agents` table. A bearer that is present but invalid is
 `401 not_authenticated`, even alongside a valid cookie, so a stale agent token is
 never silently downgraded.
 
-Projects have no delete route. `PATCH /api/projects/:key` is the only edit path
-and rejects a `key` field, because a project key never changes; `archived: true`
-is the terminal lifecycle action, an archived project stays readable, and its
-issues stay writable. Project edits only touch `updated_at` and never write
-issue events. `PATCH /api/issues/:key` likewise rejects `project`, since an
-issue's project cannot change.
+`DELETE /api/projects/:key` deletes a project permanently: its issues, their
+`issue_events` rows, its labels and label links, and every blocking relation that
+touched one of its issues. Human only, `204` on success, and it requires a JSON
+body whose `confirmKey` repeats the key, because there is no restore. An unknown
+key is `404 not_found`; a mismatched or missing `confirmKey` is `400 validation`.
+`PATCH /api/projects/:key` edits the other fields and rejects a `key` field,
+because a project key never changes; `archived: true` stays the reversible stop,
+and an archived project stays readable, with its issues writable but never in the
+ready queue. Project edits only touch `updated_at` and never write issue events.
+`PATCH /api/issues/:key` likewise rejects `project`, since an issue's project
+cannot change.
 
 Passkeys use one implicit human identity: every registered credential belongs to
 that identity, there is no users table, and passkey registration or login does
@@ -112,6 +117,7 @@ label names and a `relation` event carrying the blocking and blocked keys. Every
 issue payload carries `labels` and `relations: { blocks, blockedBy }`, where
 `blocks` holds the keys this issue blocks and `blockedBy` the keys blocking it.
 `ready` and `claim` exclude an issue while any issue blocking it is not `done`.
+Issues in archived projects are never ready.
 
 ## Routes
 
@@ -131,6 +137,7 @@ issue payload carries `labels` and `relations: { blocks, blockedBy }`, where
 | `POST` | `/api/projects` | human only | `201 { project }` |
 | `GET` | `/api/projects/:key` | human or agent | `{ project }` with progress |
 | `PATCH` | `/api/projects/:key` | human only | `{ project }`; `name`, `summary`, `description`, `status`, `priority`, `startDate`, `targetDate`, `archived`; `null` clears priority or a date, and a `key` field is `validation` |
+| `DELETE` | `/api/projects/:key` | human only | `204`; body `{ confirmKey }` must repeat the key; removes the project with its issues, events, labels, and relations |
 | `GET` | `/api/issues` | human or agent | `{ issues }`; optional `project` and `status` filters |
 | `POST` | `/api/issues` | human or agent | `{ issue }` |
 | `GET` | `/api/issues/:key` | human or agent | `{ issue, events }` |
@@ -142,7 +149,7 @@ issue payload carries `labels` and `relations: { blocks, blockedBy }`, where
 | `POST` | `/api/issues/:key/release` | agent only | `{ issue }` |
 | `POST` | `/api/issues/:key/labels` | human only | `{ issue }`; body `{ labels }` replaces the label set, upserting project labels |
 | `POST` | `/api/issues/:key/relations` | human only | `{ issue }`; body `{ blocking }`, where `:key` is the blocked issue |
-| `GET` | `/api/ready` | human or agent | `{ ready, busy }` |
+| `GET` | `/api/ready` | human or agent | `{ ready, busy }`; archived projects contribute no rows |
 | `POST` | `/api/claims/next` | agent only | `{ issue }` |
 | `GET` | `/api/events` | human session cookie only | `text/event-stream`; `ready`, `issues_changed` (project id as `data`), and a 25 second `ping` |
 | `POST` | `/webhooks/github` | `x-hub-signature-256` HMAC of the raw body | Outside `/api`; `{"ok":true}` when an issue moved, `{"ok":true,"ignored":true}` otherwise |

@@ -40,9 +40,12 @@ Bare `curved help`, `curved --help`, and `curved -h` print the top-level usage.
   [--priority <1-4|none>] [--start <date|none>] [--target <date|none>]` - edit a
   project; `none` clears the priority or a date.
 - `node src/composition/cli.ts project archive <KEY>` - archive a project; it
-  stays readable and its issues stay writable. There is no delete.
+  stays readable and its issues stay writable. Archive is reversible.
 - `node src/composition/cli.ts project restore <KEY>` - restore an archived
   project.
+- `node src/composition/cli.ts project delete <KEY> --yes` - delete a project
+  permanently, with its issues, timeline events, labels, and blocking relations;
+  `--yes` is required and there is no restore, and the freed key can be reused.
 - `node src/composition/cli.ts issue add <PROJECT> <title...>
   [--description <text>] [--priority <1-4>] [--status <status>] [--parent <KEY>]`
   - create an issue; keys are assigned atomically.

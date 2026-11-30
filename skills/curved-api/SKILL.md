@@ -35,8 +35,8 @@ CORS: browser clients run on the same origin.
   queue.
 - Agent-only actions: claim, review, release, block. Human-only actions:
   unblock, arbitrary moves, issue edits, labels, relations, project
-  create/edit/archive. Git-only edge: `in_review -> done` on a merged pull
-  request.
+  create/edit/archive, and project delete. Git-only edge: `in_review -> done`
+  on a merged pull request.
 
 ## Connect
 
@@ -150,6 +150,7 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
 |`POST /api/projects`|human|`{ key, name, summary?, description?, status?, priority?, startDate?, targetDate? }` -> `201 { project }`|
 |`GET /api/projects/:key`|human or agent|`{ project }` with progress|
 |`PATCH /api/projects/:key`|human|`{ name?, summary?, description?, status?, priority?, startDate?, targetDate?, archived? }` -> `{ project }`; `null` clears priority or a date; `key` is rejected|
+|`DELETE /api/projects/:key`|human|`{ confirmKey }` must repeat the key -> `204`; deletes the project with its issues, events, labels, and relations; no restore|
 |`GET /api/issues`|human or agent|`{ issues }`; filters `?project=` and `?status=`|
 |`POST /api/issues`|human or agent|`{ project, title, description?, priority?, status?, parent? }` -> `201 { issue }`|
 |`GET /api/issues/:key`|human or agent|`{ issue, events, children }`|
@@ -209,8 +210,8 @@ The body is `{ "error": { "code": "...", "message": "..." } }`.
 ## Ask a human instead
 
 Ask a human to use the routes that reject agents: `PATCH` on a project or
-issue, labels, relations, unblock, and any transition outside the agent matrix.
-Surface the issue key, the action, and the reason.
+issue, `DELETE` on a project, labels, relations, unblock, and any transition
+outside the agent matrix. Surface the issue key, the action, and the reason.
 
 ## Completion check
 

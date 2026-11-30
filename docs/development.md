@@ -61,8 +61,9 @@ The orchestrator creates one throwaway database,
 runs every leg against it:
 
 - `cli` - `project add`, `project list`, `project show`, `project edit` with a
-  status, priority, and date change, `project archive`, and `project restore`,
-  then `agent add`, `issue add`, `ready` with its busy
+  status, priority, and date change, `project archive`, `project restore`,
+  `project delete` with its `--yes` refusal and a freed key, then `agent add`,
+  `issue add`, `ready` with its busy
   line, `claim`, a second claim returning `agent_busy`, `review`, a human
   `issue move` to done, and the `no_ready_issue` exit code.
 - `mcp` - the eight tools over NDJSON stdio, checked against the expected
@@ -71,8 +72,8 @@ runs every leg against it:
   fresh `CURVED_UI_TOKEN` and `GITHUB_WEBHOOK_SECRET` values.
 - `http+sse` - the UI bearer and the session cookie, the `ready` frame, an
   `issues_changed` frame for the acceptance project, and the project assertions:
-  list with `includeArchived`, detail, `PATCH` with progress, create, and
-  archive, plus the built SPA.
+  list with `includeArchived`, detail, `PATCH` with progress, create, archive,
+  and `DELETE` with the key confirmed, plus the built SPA.
 - `webhook` - a signed `pull_request` delivery moves an issue to `in_review`, and
   the replay answers `ignored` without adding a second event.
 - `browser` - `scripts/acceptance-browser.mjs` drives Chromium at 390x844 through
@@ -85,7 +86,8 @@ runs every leg against it:
   390px with no horizontal overflow, creates project `WEB` (printing `PASS
   browser: project created WEB at /p/WEB/overview with "0%" progress ...`), and
   edits its status to In progress through the dialog; the status chip renders
-  uppercase and the assertion is case-insensitive.
+  uppercase and the assertion is case-insensitive. It archives `WEB` and deletes
+  it from its archived card by typing the key into the confirmation dialog.
 
 Prerequisites: Docker with Postgres from `docker compose up -d`, and Chromium
 found on `PATH` as `chromium`, `chromium-browser`, `google-chrome`, or

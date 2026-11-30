@@ -5,6 +5,7 @@ import { boardPath, overviewPath, queuePath } from "../domain/routes.ts";
 import { Board } from "./Board.tsx";
 import { BootError, BootScreen } from "./Boot.tsx";
 import { CommandPalette } from "./CommandPalette.tsx";
+import { DeleteProjectDialog } from "./DeleteProjectDialog.tsx";
 import { IssueDetail } from "./IssueDetail.tsx";
 import { NewIssueDialog } from "./NewIssueDialog.tsx";
 import { PasskeysDialog } from "./PasskeysDialog.tsx";
@@ -73,11 +74,15 @@ export function AppView({ workspace }: { workspace: Workspace }) {
     return <BootScreen />;
   }
 
+  const activeProjects = workspace.projects.filter(
+    (item) => item.archivedAt === null,
+  );
+
   return (
     <>
       <div className="fixed inset-0 flex h-[100dvh] overflow-hidden">
         <Sidebar
-          projects={workspace.projects}
+          projects={activeProjects}
           project={project}
           route={workspace.route}
           issues={workspace.issues}
@@ -92,7 +97,7 @@ export function AppView({ workspace }: { workspace: Workspace }) {
 
         <div className="flex min-w-0 flex-1 flex-col">
           <Topbar
-            projects={workspace.projects}
+            projects={activeProjects}
             project={project}
             route={workspace.route}
             query={workspace.query}
@@ -132,6 +137,7 @@ export function AppView({ workspace }: { workspace: Workspace }) {
                   onRestore={(key) => {
                     void workspace.restoreProject(key);
                   }}
+                  onDelete={workspace.openDeleteProject}
                 />
               ) : workspace.route.kind === "overview" &&
                 workspace.project !== null ? (
@@ -158,6 +164,11 @@ export function AppView({ workspace }: { workspace: Workspace }) {
                   onRestore={() => {
                     if (workspace.project !== null) {
                       void workspace.restoreProject(workspace.project.key);
+                    }
+                  }}
+                  onDelete={() => {
+                    if (workspace.project !== null) {
+                      workspace.openDeleteProject(workspace.project);
                     }
                   }}
                 />
@@ -258,7 +269,7 @@ export function AppView({ workspace }: { workspace: Workspace }) {
         open={workspace.paletteOpen}
         onClose={workspace.closePalette}
         issues={workspace.issues}
-        projects={workspace.projects}
+        projects={activeProjects}
         project={project}
         onOpenIssue={workspace.openIssue}
         onNavigate={workspace.navigate}
@@ -291,6 +302,12 @@ export function AppView({ workspace }: { workspace: Workspace }) {
         }
         onClose={workspace.closeProjectDialog}
         onSave={workspace.saveProject}
+      />
+
+      <DeleteProjectDialog
+        project={workspace.deleteTarget}
+        onClose={workspace.closeDeleteProject}
+        onDelete={workspace.deleteProject}
       />
 
       <PasskeysDialog

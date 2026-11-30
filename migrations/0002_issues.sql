@@ -2,9 +2,10 @@
 -- plus the per-project `number` (for example `CURVED-12`), unique across all
 -- projects and enforced to match `^[A-Z][A-Z0-9]{1,9}-[0-9]{1,6}$`.
 --
--- There is deliberately no `on delete cascade` anywhere in this schema: an
--- issue that has history cannot be deleted, and deleting a project that still
--- owns issues is rejected the same way.
+-- There is deliberately no `on delete cascade` in this file: an issue that has
+-- history cannot be deleted by accident, and deleting a project that still owns
+-- issues is rejected. 0010_project_delete.sql adds the cascade for the single
+-- authorized path, a human deleting a whole project.
 create table issues (
   id integer generated always as identity primary key,
   project_id integer not null references projects(id),

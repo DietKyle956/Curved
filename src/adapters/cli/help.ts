@@ -63,10 +63,10 @@ export const COMMANDS: readonly CommandHelp[] = [
   },
   {
     path: ["project"],
-    summary: "Create, list, show, and edit projects",
+    summary: "Create, list, show, edit, archive, restore, and delete projects",
     synopsis: "project <subcommand>",
     description:
-      "Manage projects. Projects are archived, never deleted, and their key never changes.",
+      "Manage projects. A project key never changes, archive is reversible, and delete removes the project with its issues and history for good.",
   },
   {
     path: ["project", "add"],
@@ -146,7 +146,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     summary: "Archive a project",
     synopsis: "project archive <KEY>",
     description:
-      "Archives a project; it stays readable and its issues stay writable. There is no delete.",
+      "Archives a project; it stays readable and its issues stay writable. Archive is reversible.",
     arguments: [{ name: "KEY", required: true, summary: "Project key" }],
   },
   {
@@ -154,6 +154,15 @@ export const COMMANDS: readonly CommandHelp[] = [
     summary: "Restore an archived project",
     synopsis: "project restore <KEY>",
     arguments: [{ name: "KEY", required: true, summary: "Project key" }],
+  },
+  {
+    path: ["project", "delete"],
+    summary: "Delete a project with its issues and history",
+    synopsis: "project delete <KEY> --yes",
+    description:
+      "Deletes a project permanently with its issues, timeline events, labels, and blocking relations. `--yes` is required because there is no restore; the freed key can be created again.",
+    arguments: [{ name: "KEY", required: true, summary: "Project key" }],
+    options: [{ flag: "--yes", summary: "Confirm the irreversible delete" }],
   },
   {
     path: ["issue"],

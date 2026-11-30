@@ -15,7 +15,8 @@ nobody can say who did what when. Curved moves those rules out of the prompt.
 - **One active issue per agent.** A partial unique index enforces it in Postgres,
   globally across projects, so a second claim fails with `agent_busy`.
 - **An append-only timeline.** Every status change, claim, comment, label, and
-  relation is an `issue_events` row. Nothing updates or deletes one.
+  relation is an `issue_events` row. Nothing updates one, and the only rows ever
+  deleted are those belonging to a project someone deleted.
 - **An agent interface with no SQL.** MCP over stdio, the CLI, and the HTTP API
   share one service layer; agents claim, comment, submit for review, block, and
   release.
@@ -27,8 +28,9 @@ nobody can say who did what when. Curved moves those rules out of the prompt.
 - **Realtime updates.** One SSE stream carries `issues_changed` per project, so
   the board and an open issue refresh without polling.
 - **Projects and their details.** Summary, description, six statuses, priority,
-  dates, per-status progress, and archive. Sub-issues, per-project labels, and
-  blocking relations round out the model.
+  dates, per-status progress, archive, and a human-only delete that takes the
+  project and its history with it. Sub-issues, per-project labels, and blocking
+  relations round out the model.
 - **GitHub automation.** A pull request that opens, reopens, or becomes ready
   moves its issue to In Review; a merge moves it to Done. `git-branch <KEY>`
   prints the canonical branch name.

@@ -16,6 +16,7 @@ import {
 import type { Ports } from "../../application/ports.ts";
 import {
   createProject,
+  deleteProject,
   getProject,
   listProjects,
   updateProject,
@@ -89,6 +90,7 @@ interface ProjectFlags {
   start: string | undefined;
   target: string | undefined;
   all: boolean;
+  yes: boolean;
 }
 
 function parseProjectArgs(rest: readonly string[]): {
@@ -105,6 +107,7 @@ function parseProjectArgs(rest: readonly string[]): {
     start: undefined,
     target: undefined,
     all: false,
+    yes: false,
   };
 
   for (let index = 0; index < rest.length; index += 1) {
@@ -114,6 +117,10 @@ function parseProjectArgs(rest: readonly string[]): {
     }
     if (arg === "--all") {
       flags.all = true;
+      continue;
+    }
+    if (arg === "--yes") {
+      flags.yes = true;
       continue;
     }
     if (
@@ -156,7 +163,7 @@ function parseProjectArgs(rest: readonly string[]): {
   return { positionals, flags };
 }
 
-function hasProjectFlags(flags: ProjectFlags): boolean {
+function hasProjectDataFlags(flags: ProjectFlags): boolean {
   return (
     flags.name !== undefined ||
     flags.summary !== undefined ||
@@ -211,6 +218,9 @@ async function runProjectCommand(
         "project add takes the name as positional arguments, not --name",
       );
     }
+    if (flags.yes) {
+      throw new UsageError("--yes is only accepted by project delete");
+    }
     const [key, ...words] = positionals;
     if (key === undefined || words.length === 0) {
       throw new UsageError("project add requires <KEY> <name...>");
@@ -242,6 +252,9 @@ async function runProjectCommand(
     if (positionals.length > 0) {
       throw new UsageError("project list accepts no positional arguments");
     }
+    if (flags.yes) {
+      throw new UsageError("--yes is only accepted by project delete");
+    }
     const projects = await deps.withPorts((ports) =>
       listProjects(ports, { includeArchived: flags.all }),
     );
@@ -259,7 +272,7 @@ async function runProjectCommand(
     subcommand === "restore"
   ) {
     const { positionals, flags } = parseProjectArgs(rest);
-    if (hasProjectFlags(flags)) {
+    if (hasProjectDataFlags(flags) || flags.yes) {
       throw new UsageError(`project ${subcommand} accepts no options`);
     }
     const [key, ...extra] = positionals;
@@ -294,6 +307,9 @@ async function runProjectCommand(
     const { positionals, flags } = parseProjectArgs(rest);
     if (flags.all) {
       throw new UsageError("--all is only accepted by project list");
+    }
+    if (flags.yes) {
+      throw new UsageError("--yes is only accepted by project delete");
     }
     const [key, ...extra] = positionals;
     if (key === undefined) {
@@ -339,7 +355,35 @@ async function runProjectCommand(
     return;
   }
 
-  const supported = "add, list, show, edit, archive, restore";
+  if (subcommand === "delete") {
+    const { positionals, flags } = parseProjectArgs(rest);
+    if (hasProjectDataFlags(flags)) {
+      throw new UsageError("project delete accepts only <KEY> and --yes");
+    }
+    if (!flags.yes) {
+      throw new UsageError(
+        "project delete requires --yes: it removes the project and everything it owns",
+      );
+    }
+    const [key, ...extra] = positionals;
+    if (key === undefined) {
+      throw new UsageError("project delete requires <KEY>");
+    }
+    if (extra.length > 0) {
+      throw new UsageError("project delete accepts exactly one KEY argument");
+    }
+    const result = await deps.withPorts((ports) =>
+      deleteProject(ports, { key, confirmKey: key }),
+    );
+    if (json) {
+      printJson(result);
+    } else {
+      process.stdout.write(`deleted project ${result.key}\n`);
+    }
+    return;
+  }
+
+  const supported = "add, list, show, edit, archive, restore, delete";
   throw new UsageError(
     subcommand === undefined
       ? `project requires a subcommand (${supported})`

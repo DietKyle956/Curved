@@ -122,6 +122,13 @@ export function createApiClient(): ApiPort {
       });
     },
 
+    deleteProject(key: string, confirmKey: string): Promise<void> {
+      return request(`/api/projects/${encodeURIComponent(key)}`, {
+        method: "DELETE",
+        body: { confirmKey },
+      });
+    },
+
     issues(project: string): Promise<{ issues: Issue[] }> {
       return request(`/api/issues?project=${encodeURIComponent(project)}`);
     },

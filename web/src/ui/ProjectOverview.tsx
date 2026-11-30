@@ -3,6 +3,7 @@ import {
   Kanban,
   PencilSimple,
   Plus,
+  Trash,
 } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
 
@@ -43,6 +44,7 @@ export function ProjectOverview({
   onEdit,
   onArchive,
   onRestore,
+  onDelete,
 }: {
   project: Project;
   onOpenBoard: () => void;
@@ -50,6 +52,7 @@ export function ProjectOverview({
   onEdit: () => void;
   onArchive: () => void;
   onRestore: () => void;
+  onDelete: () => void;
 }) {
   const archived = project.archivedAt !== null;
   const percent = projectProgressPercent(project.progress);
@@ -113,6 +116,15 @@ export function ProjectOverview({
               onClick={onRestore}
             >
               Restore
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              data-testid="project-delete"
+              onClick={onDelete}
+              icon={<Trash className="size-3.5" aria-hidden="true" />}
+            >
+              Delete
             </Button>
           </div>
         )}

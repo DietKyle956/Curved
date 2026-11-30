@@ -201,5 +201,18 @@ export function createProjectRepository(db: Db): ProjectRepository {
       }
       return findWithProgressByKey(input.key);
     },
+
+    async delete(input): Promise<boolean> {
+      // The append-only trigger accepts DELETE only while this flag is on; it is
+      // transaction-local, so the permission ends with the delete transaction.
+      await db.query(
+        "select set_config('curved.purge_issue_history', 'on', true)",
+      );
+      const rows = await db.query<IdRow>(
+        "delete from projects where key = $1 returning id",
+        [input.key],
+      );
+      return rows.length > 0;
+    },
   };
 }
