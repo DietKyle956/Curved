@@ -26,6 +26,12 @@ CORS: browser clients run on the same origin.
 - Agents may take only `todo -> in_progress` (claim an unclaimed issue),
   `in_progress -> in_review`, and `in_progress -> todo` on their own claim.
   Every other edge belongs to a human or to git.
+- Specs are human-only planning issues (`isSpec`). A spec allows only
+  `todo -> in_progress`, `in_progress -> todo | done`, and `done -> todo`;
+  agents and git cannot create, mark, move, review, or claim one. A spec cannot
+  enter Done while a direct child is not Done, a Done spec rejects new children,
+  and a child of a Done spec cannot be reopened. Specs never appear in
+  `list_ready`/`claim_next`, project progress, or board counts.
 - One active claim per agent, globally: an issue in `in_progress` or
   `in_review` claimed by you blocks a second claim with `agent_busy` naming
   that key.
@@ -139,7 +145,8 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
    ```
 
    Returns `201 { issue }`. Defaults: status `backlog`, priority 3, no parent.
-   A parent must be in the same project.
+   A parent must be in the same project. `spec: true` is human-only, forces
+   `todo`, and rejects any other explicit status.
 
 ## Route table
 
@@ -152,9 +159,9 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
 |`PATCH /api/projects/:key`|human|`{ name?, summary?, description?, status?, priority?, startDate?, targetDate?, archived? }` -> `{ project }`; `null` clears priority or a date; `key` is rejected|
 |`DELETE /api/projects/:key`|human|`{ confirmKey }` must repeat the key -> `204`; deletes the project with its issues, events, labels, and relations; no restore|
 |`GET /api/issues`|human or agent|`{ issues }`; filters `?project=` and `?status=`|
-|`POST /api/issues`|human or agent|`{ project, title, description?, priority?, status?, parent? }` -> `201 { issue }`|
+|`POST /api/issues`|human or agent|`{ project, title, description?, priority?, status?, parent?, spec? }` -> `201 { issue }`; `spec: true` is human-only and forces `todo`|
 |`GET /api/issues/:key`|human or agent|`{ issue, events, children }`|
-|`PATCH /api/issues/:key`|human|`{ title?, description?, priority? }` -> `{ issue }`; `project` is rejected|
+|`PATCH /api/issues/:key`|human|`{ title?, description?, priority?, spec? }` -> `{ issue }`; `project` is rejected|
 |`POST /api/issues/:key/transition`|human or agent|`{ to, body? }` -> `{ issue }`|
 |`POST /api/issues/:key/comments`|human or agent|`{ body }` -> `201 { event }`|
 |`POST /api/issues/:key/block`|agent|`{ reason }` -> `{ issue }`|
@@ -173,13 +180,14 @@ when using a bearer token.
 ## Payloads
 
 - Issue fields: `id`, `key`, `projectId`, `projectKey`, `number`, `title`,
-  `description`, `status`, `allowedTransitions`, `priority`, `parentId`,
+  `description`, `status`, `isSpec`, `allowedTransitions`, `priority`, `parentId`,
   `parentKey`, `blockedReason`, `claimedBy`, `labels`, `relations` with
   `blocks` and `blockedBy`, `createdAt`, `updatedAt`. `allowedTransitions` is
   computed for the caller; use it.
 - Event fields: `id`, `issueId`, `kind`, `actorType`, `fromStatus`, `toStatus`,
   `body`, `createdAt`. Kinds: `created`, `status`, `comment`, `claim`,
-  `release`, `review_submitted`, `blocked`, `unblocked`, `labels`, `relation`.
+  `release`, `review_submitted`, `blocked`, `unblocked`, `labels`, `relation`,
+  `spec`.
 - Project fields: `id`, `key`, `name`, `summary`, `description`, `status`,
   `priority`, `startDate`, `targetDate`, `archivedAt`, `nextNumber`,
   `createdAt`, `updatedAt`, plus `progress` `{ total, done, byStatus }`.

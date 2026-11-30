@@ -42,10 +42,16 @@ export interface ApiPort {
     priority?: number;
     status?: Status;
     parent?: string;
+    spec?: boolean;
   }): Promise<{ issue: Issue }>;
   updateIssue(
     key: string,
-    input: { title?: string; description?: string; priority?: number },
+    input: {
+      title?: string;
+      description?: string;
+      priority?: number;
+      spec?: boolean;
+    },
   ): Promise<{ issue: Issue }>;
   transition(key: string, to: Status, body?: string): Promise<{ issue: Issue }>;
   comment(key: string, body: string): Promise<{ event: IssueEvent }>;

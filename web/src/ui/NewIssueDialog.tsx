@@ -39,6 +39,7 @@ export function NewIssueDialog({
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState<Priority>(3);
   const [status, setStatus] = useState<Status>("backlog");
+  const [spec, setSpec] = useState(false);
   const [parent, setParent] = useState("");
   const [labels, setLabels] = useState("");
   const [blocks, setBlocks] = useState<string[]>([]);
@@ -56,6 +57,7 @@ export function NewIssueDialog({
     setDescription("");
     setPriority(3);
     setStatus(defaultStatus === "todo" ? "todo" : "backlog");
+    setSpec(false);
     setParent("");
     setLabels("");
     setBlocks([]);
@@ -76,7 +78,8 @@ export function NewIssueDialog({
       title: title.trim(),
       description,
       priority,
-      status,
+      status: spec ? "todo" : status,
+      spec,
       parent: parent === "" ? undefined : parent,
       labels: labels
         .split(",")
@@ -141,7 +144,28 @@ export function NewIssueDialog({
           )}
         </Field>
 
-        <div className="grid grid-cols-2 gap-3">
+        <label className="flex items-start gap-2.5 rounded-ui border border-line bg-panel px-3 py-2.5">
+          <input
+            type="checkbox"
+            data-testid="new-issue-spec"
+            checked={spec}
+            onChange={(event) => {
+              setSpec(event.target.checked);
+            }}
+            className="mt-0.5 size-3.5 accent-spice"
+          />
+          <span className="min-w-0">
+            <span className="block text-[12px] font-medium text-fg">
+              This is a spec
+            </span>
+            <span className="mt-0.5 block text-[10.5px] leading-snug text-fg-muted">
+              Specs start in Todo, are human-owned, and cannot reach Done until
+              every child is done.
+            </span>
+          </span>
+        </label>
+
+        <div className={spec ? "" : "grid grid-cols-2 gap-3"}>
           <Field label="Priority">
             {(id) => (
               <select
@@ -161,22 +185,24 @@ export function NewIssueDialog({
               </select>
             )}
           </Field>
-          <Field label="Status" hint="Agents claim from Todo.">
-            {(id) => (
-              <select
-                id={id}
-                data-testid="new-issue-status"
-                value={status}
-                onChange={(event) => {
-                  setStatus(event.target.value as Status);
-                }}
-                className="field-input"
-              >
-                <option value="backlog">{STATUS_LABEL.backlog}</option>
-                <option value="todo">{STATUS_LABEL.todo}</option>
-              </select>
-            )}
-          </Field>
+          {spec ? null : (
+            <Field label="Status" hint="Agents claim from Todo.">
+              {(id) => (
+                <select
+                  id={id}
+                  data-testid="new-issue-status"
+                  value={status}
+                  onChange={(event) => {
+                    setStatus(event.target.value as Status);
+                  }}
+                  className="field-input"
+                >
+                  <option value="backlog">{STATUS_LABEL.backlog}</option>
+                  <option value="todo">{STATUS_LABEL.todo}</option>
+                </select>
+              )}
+            </Field>
+          )}
         </div>
 
         <Field

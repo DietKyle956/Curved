@@ -773,6 +773,74 @@ async function cliLeg(databaseUrl) {
     `issue show ${specChild.key} printed no "children: 0": ${JSON.stringify(truncate(childShow.stdout))}`,
   );
 
+  // CRV-13: a spec is human-owned, starts in todo, and cannot reach done while
+  // a direct child is unfinished.
+  const realSpec = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "add",
+      specProject,
+      "Acceptance real spec",
+      "--spec",
+      "--json",
+    ]),
+    "issue add spec",
+  );
+  assert(
+    leg,
+    realSpec.status === "todo" && realSpec.isSpec === true,
+    `spec creation returned status ${JSON.stringify(realSpec.status)} and isSpec ${JSON.stringify(realSpec.isSpec)}`,
+  );
+  const specTask = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "add",
+      specProject,
+      "Acceptance spec task",
+      "--status",
+      "todo",
+      "--parent",
+      realSpec.key,
+      "--json",
+    ]),
+    "issue add spec task",
+  );
+  assert(
+    leg,
+    specTask.parentKey === realSpec.key,
+    `spec task parentKey was ${JSON.stringify(specTask.parentKey)}`,
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["issue", "move", realSpec.key, "in_progress"]),
+    "issue move spec",
+    `moved ${realSpec.key} to in_progress\n`,
+  );
+  const guarded = await runCli(databaseUrl, ["issue", "move", realSpec.key, "done"]);
+  assert(
+    leg,
+    guarded.code === 1 &&
+      guarded.stderr.startsWith("illegal_transition: ") &&
+      guarded.stderr.includes(specTask.key),
+    `spec done guard exited ${guarded.code} with stderr ${JSON.stringify(truncate(guarded.stderr))}, expected illegal_transition naming ${specTask.key}`,
+  );
+  for (const status of ["in_progress", "in_review", "done"]) {
+    expectStdout(
+      leg,
+      await runCli(databaseUrl, ["issue", "move", specTask.key, status]),
+      "issue move spec task",
+      `moved ${specTask.key} to ${status}\n`,
+    );
+  }
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["issue", "move", realSpec.key, "done"]),
+    "issue move spec done",
+    `moved ${realSpec.key} to done\n`,
+  );
+
   const ready = readReady(leg, await runCli(databaseUrl, ["ready"], alphaToken));
   assert(
     leg,
@@ -2009,7 +2077,90 @@ async function paletteSeedLeg(server) {
     new Set(created).size === created.length,
     `palette seed produced duplicate keys: ${created.join(", ")}`,
   );
-  return created.length;
+
+  // The browser leg asserts the spec badge and the Done guard. Create the spec
+  // and one open child here, then move the spec to in_progress over the human
+  // bearer so its detail offers the three-edge control.
+  const specResponse = await fetch(`${baseUrl}/api/issues`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      project: PROJECT_KEY,
+      title: "Browser acceptance spec",
+      spec: true,
+    }),
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  const specRaw = await specResponse.text();
+  assert(
+    leg,
+    specResponse.status === 201,
+    `POST /api/issues (spec) returned ${specResponse.status}: ${truncate(specRaw)}`,
+  );
+  let specBody = null;
+  try {
+    specBody = JSON.parse(specRaw);
+  } catch {
+    specBody = null;
+  }
+  const specKey = specBody?.issue?.key;
+  assert(
+    leg,
+    typeof specKey === "string" &&
+      specBody?.issue?.status === "todo" &&
+      specBody?.issue?.isSpec === true,
+    `spec creation returned ${truncate(specRaw)}`,
+  );
+
+  const childResponse = await fetch(`${baseUrl}/api/issues`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      project: PROJECT_KEY,
+      title: "Browser spec child",
+      parent: specKey,
+    }),
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  const childRaw = await childResponse.text();
+  assert(
+    leg,
+    childResponse.status === 201,
+    `POST /api/issues (spec child) returned ${childResponse.status}: ${truncate(childRaw)}`,
+  );
+  let childBody = null;
+  try {
+    childBody = JSON.parse(childRaw);
+  } catch {
+    childBody = null;
+  }
+  const specChildKey = childBody?.issue?.key;
+  assert(
+    leg,
+    typeof specChildKey === "string" && childBody?.issue?.parentKey === specKey,
+    `spec child creation returned ${truncate(childRaw)}`,
+  );
+
+  const startedResponse = await fetch(
+    `${baseUrl}/api/issues/${encodeURIComponent(specKey)}/transition`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ to: "in_progress" }),
+      signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+    },
+  );
+  assert(
+    leg,
+    startedResponse.status === 200,
+    `spec transition returned ${startedResponse.status}: ${truncate(await startedResponse.text())}`,
+  );
+
+  return {
+    fillers: created.length,
+    specKey,
+    specChildKey,
+  };
 }
 
 /** Opens a client, runs `work`, and always closes it. */
@@ -2097,7 +2248,7 @@ async function browserSigninLeg(server, databaseUrl) {
   );
 }
 
-async function browserLeg(server, databaseUrl) {
+async function browserLeg(server, databaseUrl, spec) {
   const leg = "browser";
   // Detached so the leg leads its own process group: chromium inherits that
   // group, so one group signal on shutdown reaches the browser too.
@@ -2110,6 +2261,8 @@ async function browserLeg(server, databaseUrl) {
         ACCEPTANCE_BASE_URL: server.browserBaseUrl,
         ACCEPTANCE_UI_TOKEN: server.uiToken,
         ACCEPTANCE_PROJECT_KEY: PROJECT_KEY,
+        ACCEPTANCE_SPEC_KEY: spec.specKey,
+        ACCEPTANCE_SPEC_CHILD_KEY: spec.specChildKey,
       },
       stdio: ["ignore", "inherit", "inherit"],
       detached: true,
@@ -2345,7 +2498,7 @@ async function main() {
       const paletteSeeded = await paletteSeedLeg(server);
       pass(
         "palette-seed",
-        `${checks - legChecks} checks: ${paletteSeeded} backlog issues created over the human bearer`,
+        `${checks - legChecks} checks: ${paletteSeeded.fillers} backlog issues plus spec ${paletteSeeded.specKey} and child ${paletteSeeded.specChildKey} created over the human bearer`,
       );
 
       gate.currentLeg = "browser-signin";
@@ -2360,7 +2513,7 @@ async function main() {
 
       gate.currentLeg = "browser";
       legChecks = checks;
-      await browserLeg(server, acceptanceUrl);
+      await browserLeg(server, acceptanceUrl, paletteSeeded);
       pass("browser", `${checks - legChecks} checks: scripts/acceptance-browser.mjs exited 0`);
     }
   } catch (error) {

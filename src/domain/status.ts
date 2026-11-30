@@ -30,6 +30,7 @@ export const EVENT_KINDS = [
   "unblocked",
   "labels",
   "relation",
+  "spec",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 

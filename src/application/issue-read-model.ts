@@ -19,10 +19,12 @@ export function toIssue(
     title: record.title,
     description: record.description,
     status: record.status,
+    isSpec: record.isSpec,
     allowedTransitions: allowedTransitions(record.status, {
       actor: context.actor,
       agent: context.agent,
       claimedBy: record.claimedBy,
+      isSpec: record.isSpec,
     }),
     priority: record.priority,
     parentId: record.parentId,

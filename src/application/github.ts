@@ -78,6 +78,11 @@ export async function applyPullRequestEvent(
     return null;
   }
 
+  const existing = await ports.issues.findByKey(key);
+  if (existing !== null && existing.isSpec) {
+    return null;
+  }
+
   const topNumber = body["number"];
   const number =
     typeof topNumber === "number" ? topNumber : pullRequest["number"];

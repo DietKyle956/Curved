@@ -67,6 +67,7 @@ export interface Issue {
   title: string;
   description: string;
   status: Status;
+  isSpec: boolean;
   allowedTransitions: Status[];
   priority: Priority;
   parentId: number | null;
@@ -127,6 +128,7 @@ export interface NewIssueInput {
   description: string;
   priority: Priority;
   status: Status;
+  spec?: boolean;
   labels: string[];
   blocks: string[];
   blockedBy: string[];

@@ -119,7 +119,8 @@ definition anywhere.
 |---|---|---|
 | Status, priority, event-kind, and actor-type contract; `isStatus`, `isPriority`, `isActorType`; `DEFAULT_STATUS`, `DEFAULT_PRIORITY` | `src/domain/status.ts` | Postgres CHECK constraints |
 | Legal transition graph `TRANSITIONS`, `LEGAL_EDGES`, `isLegalTransition` | `src/domain/transition.ts` | None |
-| Actor matrix `ACTOR_TRANSITIONS`, `actorMayTransition` | `src/domain/actors.ts` | None |
+| Spec status graph `SPEC_TRANSITIONS`, sealed-spec and unfinished-child predicates | `src/domain/spec.ts` | None |
+| Actor matrix `ACTOR_TRANSITIONS`, `SPEC_ACTOR_TRANSITIONS`, `actorMayTransition` | `src/domain/actors.ts` | None |
 | Actor-context resolution: `resolveContext`, `validateActor`, deriving whether an agent owns the active claim | `src/domain/actors.ts` | None |
 | Shared domain types `Issue`, `Project`, `Agent`, `CreatedAgent`, `IssueEvent`, `IssueMeta`, `IssueRelations`, `emptyMeta` | `src/domain/types.ts` | None |
 | `allowedTransitions` and `TransitionContext` | `src/domain/actors.ts` | None; the SPA reads `allowedTransitions` from the payload and never recomputes it |
@@ -288,7 +289,7 @@ composition root knows the database URL for its own `LISTEN` client.
 
 The landed ports are `ProjectRepository` (create, list, findByKey),
 `IssueRepository` (create with allocation, findById, findByKey, lockByKey, list,
-updateFields, updateStatus, block, unblock, lockClaimCandidate,
+updateFields, updateSpec, updateStatus, block, unblock, lockClaimCandidate,
 findActiveClaimKey, listReady), `IssueEventRepository` (append, list),
 `IssueMetaRepository` (loadForIds), `AgentRepository` (create, findByTokenHash,
 findByName, acquireClaimLock), `LabelRepository` (replace), `RelationRepository`
@@ -299,7 +300,7 @@ Repository inventories:
 | Repository | Operations |
 |---|---|
 | `ProjectRepository` | create (duplicate-key translation), list ordered by key, find by key |
-| `IssueRepository` | create with atomic per-project number allocation; find by id; find by key; lock by key; list with project and status filters ordered by project then number; update mutable fields; update status and claim column; block in one statement (status `todo`, claim cleared, reason recorded); unblock in one statement (reason cleared, status and claim untouched); lock the next claim candidate with `for update ... skip locked`; find active claim key for an agent; list ready issues with blocker filtering and priority/number ordering |
+| `IssueRepository` | create with atomic per-project number allocation and the spec flag; find by id; find by key; lock by key; list with project and status filters ordered by project then number; update mutable fields; update the spec flag; update status and claim column; block in one statement (status `todo`, claim cleared, reason recorded); unblock in one statement (reason cleared, status and claim untouched); lock the next claim candidate with `for update ... skip locked`; find active claim key for an agent; list ready issues with blocker filtering and priority/number ordering |
 | `AgentRepository` | create (duplicate-name translation), find by token hash, find by name, per-agent advisory claim lock (`acquireClaimLock`) |
 | `IssueEventRepository` | append one row and return it; list by issue ordered by id |
 | `IssueMetaRepository` | batch-load label names and relations for a set of issue ids in at most two statements |
@@ -327,6 +328,11 @@ Transactions:
   `src/application/queue.ts` and `src/application/blocking.ts`; and `claimNext`
   in `src/application/queue.ts` runs it in the same shape: `acquireClaimLock`,
   then `lockClaimCandidate`, then the claim write, event append, and reload.
+- Spec guards order their locks parent then child: a child creation locks the
+  parent before the insert, a child `done -> todo` locks the parent before the
+  child, and a spec `-> done` locks the spec before reading its children. Marking
+  a spec locks the issue row and appends `spec` before a backlog normalization's
+  `status` event.
 - The other multi-statement use cases take no row lock: create issue runs the
   counter CTE and the insert in one transaction inside `IssueRepository.create`;
   update issue writes through the port and reloads; comment wraps a single event
@@ -519,7 +525,7 @@ with it and keeps asserting the same code, message, or state.
 
 | Seam | Files | What it proves |
 |---|---|---|
-| Application use cases against a real Postgres test database | `test/transitions.test.ts`, `test/issues.test.ts`, `test/agents.test.ts` (claim and queue cases), `test/blocking.test.ts`, `test/comments.test.ts`, `test/labels.test.ts`, `test/relations.test.ts`, `test/events.test.ts`, `test/projects.test.ts` (use cases, plus the transaction-scoped ports commit/rollback and repository find-by-key cases); setup via `openTestDatabase` in `test/helpers/db.ts` | Transition graph and actor authority, claim fence, claim-column transitions, event appends, error codes and messages |
+| Application use cases against a real Postgres test database | `test/transitions.test.ts`, `test/issues.test.ts`, `test/agents.test.ts` (claim and queue cases), `test/blocking.test.ts`, `test/comments.test.ts`, `test/labels.test.ts`, `test/relations.test.ts`, `test/events.test.ts`, `test/specs.test.ts`, `test/projects.test.ts` (use cases, plus the transaction-scoped ports commit/rollback and repository find-by-key cases); setup via `openTestDatabase` in `test/helpers/db.ts` | Transition graph and actor authority, spec creation/marking/guards and queue exclusion, claim fence, claim-column transitions, event appends, error codes and messages |
 | HTTP routes against the built app | `test/http.test.ts` constructs `createApp` with ports and a real `createEventHub` instance (closed in teardown) and calls `app.handle` with real `Request` objects; its SPA fallback cases construct their own `createApp` with a fixture `webDistDir`. `test/github.test.ts` also belongs here: it creates a hub and drives webhook cases through `createApp`; only its three pure-helper cases and the use case guard case that bypasses HTTP do not | Status codes, auth (UI bearer, session cookie, `crv_` agent bearer), payload shapes, no-CORS and JSON rules, SPA serving and 503, webhook signature and event mapping |
 | SSE and the event hub | `test/sse.test.ts`, `test/event-hub.test.ts` with a real hub against Postgres | `ready`/`issues_changed`/`ping` frames, cookie-only stream auth, one LISTEN client shared by subscribers, subscription release on cancel |
 | Spawned CLI | `test/cli.test.ts` runs `node src/composition/cli.ts` as a child process | argv parsing, output, exit codes, agent token handling |

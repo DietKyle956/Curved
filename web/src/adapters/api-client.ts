@@ -148,13 +148,19 @@ export function createApiClient(): ApiPort {
       priority?: number;
       status?: Status;
       parent?: string;
+      spec?: boolean;
     }): Promise<{ issue: Issue }> {
       return request("/api/issues", { method: "POST", body: input });
     },
 
     updateIssue(
       key: string,
-      input: { title?: string; description?: string; priority?: number },
+      input: {
+        title?: string;
+        description?: string;
+        priority?: number;
+        spec?: boolean;
+      },
     ): Promise<{ issue: Issue }> {
       return request(issuePath(key), { method: "PATCH", body: input });
     },

@@ -12,6 +12,7 @@ import {
   getIssueTimeline,
   listIssues,
   moveIssue,
+  updateIssue,
 } from "../../application/issues.ts";
 import type { Ports } from "../../application/ports.ts";
 import {
@@ -396,6 +397,7 @@ interface IssueAddFlags {
   priority: string | undefined;
   status: string | undefined;
   parent: string | undefined;
+  spec: boolean;
 }
 
 function parseIssueAddArgs(rest: readonly string[]): {
@@ -408,11 +410,16 @@ function parseIssueAddArgs(rest: readonly string[]): {
     priority: undefined,
     status: undefined,
     parent: undefined,
+    spec: false,
   };
 
   for (let index = 0; index < rest.length; index += 1) {
     const arg = rest[index];
     if (arg === undefined) {
+      continue;
+    }
+    if (arg === "--spec") {
+      flags.spec = true;
       continue;
     }
     if (
@@ -613,6 +620,7 @@ async function runIssueCommand(
         priority: flags.priority === undefined ? undefined : Number(flags.priority),
         status: flags.status,
         parent: flags.parent,
+        spec: flags.spec ? true : undefined,
       }),
     );
     if (json) {
@@ -637,7 +645,7 @@ async function runIssueCommand(
         issues
           .map(
             (issue) =>
-              `${issue.key}\t${issue.status}\t${issue.priority}\t${issue.title}\t${issue.blockedReason ?? "-"}\n`,
+              `${issue.key}\t${issue.status}\t${issue.priority}\t${issue.title}\t${issue.blockedReason ?? "-"}\t${issue.isSpec ? "spec" : "-"}\n`,
           )
           .join(""),
       );
@@ -729,6 +737,35 @@ async function runIssueCommand(
     return;
   }
 
+  if (subcommand === "spec" || subcommand === "unspec") {
+    const [key, ...extra] = rest;
+    if (key === undefined) {
+      throw new UsageError(`issue ${subcommand} requires <KEY>`);
+    }
+    if (key.startsWith("--")) {
+      throw new UsageError(`unknown option "${key}"`);
+    }
+    if (extra.length > 0) {
+      throw new UsageError(
+        `issue ${subcommand} accepts exactly one KEY argument`,
+      );
+    }
+    const isSpec = subcommand === "spec";
+    const issue = await deps.withPorts((ports) =>
+      updateIssue(ports, { key, spec: isSpec }),
+    );
+    if (json) {
+      printJson(issue);
+    } else {
+      process.stdout.write(
+        isSpec
+          ? `marked ${issue.key} as a spec\n`
+          : `unmarked ${issue.key} as a spec\n`,
+      );
+    }
+    return;
+  }
+
   if (subcommand === "show") {
     const [key, ...extra] = rest;
     if (key === undefined) {
@@ -746,6 +783,7 @@ async function runIssueCommand(
       const lines = [
         `key: ${issue.key}`,
         `status: ${issue.status}`,
+        `spec: ${issue.isSpec ? "yes" : "no"}`,
         `priority: ${issue.priority}`,
         `title: ${issue.title}`,
         `description: ${issue.description}`,
@@ -794,7 +832,7 @@ async function runIssueCommand(
 
   throw new UsageError(
     subcommand === undefined
-      ? "issue requires a subcommand (add, list, comment, block, unblock, show, move)"
+      ? "issue requires a subcommand (add, list, comment, block, unblock, spec, unspec, show, move)"
       : `unknown issue subcommand "${subcommand}"`,
   );
 }

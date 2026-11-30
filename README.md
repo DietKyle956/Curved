@@ -12,6 +12,10 @@ nobody can say who did what when. Curved moves those rules out of the prompt.
 - **A five-status workflow with legal edges only.** Backlog, Todo, In Progress,
   In Review, Done. One transition graph is validated in the service layer, so an
   illegal move returns a machine-readable error instead of a silent write.
+- **Specs for planning work that humans own.** Mark an issue as a spec and it
+  runs only Todo -> In Progress -> Done, is never claimable by an agent, and
+  cannot reach Done while a direct child is open. Specs stay out of project
+  progress and the board's counts; their children carry the agent work.
 - **One active issue per agent.** A partial unique index enforces it in Postgres,
   globally across projects, so a second claim fails with `agent_busy`.
 - **An append-only timeline.** Every status change, claim, comment, label, and
@@ -44,7 +48,13 @@ Five statuses and one directed graph. A separate actor matrix gates the edges:
 humans take any legal move, an agent claims an unclaimed `todo` issue and may
 then only move that issue to `in_review` or back to `todo`, and the webhook acts
 as `git` with `in_progress` -> `in_review` and `in_review` -> `done`. Blocking is
-a reason plus `todo`, not a sixth status. Every issue payload carries
+a reason plus `todo`, not a sixth status.
+
+A **spec** is a human-owned planning issue with its own closed graph:
+`todo -> in_progress`, `in_progress -> todo | done`, and `done -> todo`. Agents
+and the `git` actor cannot move, mark, review, or claim one. A spec cannot enter
+Done while any direct child is not Done, and a Done spec rejects new children
+and reopening its children. Every issue payload carries `isSpec` and
 `allowedTransitions`, the successors the requesting actor may take right now.
 
 ```mermaid

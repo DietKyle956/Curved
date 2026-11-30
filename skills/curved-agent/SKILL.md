@@ -29,6 +29,12 @@ append-only; comments are timeline events, not editable rows.
 - Agents may take only `todo -> in_progress` (claim an unclaimed issue),
   `in_progress -> in_review`, and `in_progress -> todo` on their own claim.
   Every other edge belongs to a human or to git.
+- Specs are human-only planning issues (`isSpec`). A spec allows only
+  `todo -> in_progress`, `in_progress -> todo | done`, and `done -> todo`;
+  agents and git cannot create, mark, move, review, or claim one. A spec cannot
+  enter Done while a direct child is not Done, a Done spec rejects new children,
+  and a child of a Done spec cannot be reopened. Specs never appear in
+  `list_ready`/`claim_next`, project progress, or board counts.
 - One active claim per agent, globally: an issue in `in_progress` or
   `in_review` claimed by you blocks a second claim with `agent_busy` naming
   that key.
@@ -93,8 +99,9 @@ Health check: call `list_ready`. A `not_authenticated` text result means
    - `agent_busy` means you already hold an active issue; the message names it.
    - `no_ready_issue` means nothing is claimable; stop rather than invent work.
 3. Call `get_issue` with `{ "key": "KEY" }` to read the full timeline, labels,
-   relations, parent, children, and `allowedTransitions`. Use
-   `allowedTransitions` instead of guessing whether a move is legal.
+   relations, parent, children, `isSpec`, and `allowedTransitions`. Use
+   `allowedTransitions` instead of guessing whether a move is legal. A spec has
+   none for an agent and is never claimable.
 4. Do the work. Call `comment` with
    `{ "key": "KEY", "body": "..." }` for material progress, decisions, and
    verification evidence; the body is trimmed and must not be empty. Comments
@@ -114,9 +121,9 @@ Health check: call `list_ready`. A `not_authenticated` text result means
 8. Create follow-up issues with `create_issue`
    `{ "project": "KEY", "title": "...", "description": "...", "priority":
    1-4, "parent": "KEY" }`. Title is trimmed to 1..500, priority defaults to
-   3, and a parent must be in the same project. MCP cannot set status, so a
-   new issue starts in `backlog`; a human moves it to `todo` before it becomes
-   claimable.
+   3, and a parent must be in the same project. MCP cannot set status or the
+   spec flag, so a new issue starts in `backlog`; a human moves it to `todo`
+   before it becomes claimable, and only a human creates a spec.
 
 ## MCP tools
 
@@ -125,7 +132,7 @@ Health check: call `list_ready`. A `not_authenticated` text result means
 |`list_ready`|`{ project?: string }`|`{ ready, busy }`. `busy` is your active key or null.|
 |`claim_next`|`{ project?: string }`|`{ issue, events, children }`. Errors: `agent_busy`, `no_ready_issue`.|
 |`get_issue`|`{ key: string }`|`{ issue, events, children }`.|
-|`create_issue`|`{ project, title, description?, priority?, parent? }`|Issue. Defaults: status `backlog`, priority 3.|
+|`create_issue`|`{ project, title, description?, priority?, parent? }`|Issue. Defaults: status `backlog`, priority 3; no spec field, so agents cannot create a spec.|
 |`comment`|`{ key, body }`|The appended event; `body` must not be empty.|
 |`submit_for_review`|`{ key, summary }`|Issue in `in_review`; summary must not be empty.|
 |`mark_blocked`|`{ key, reason }`|Issue in `todo`; claim cleared; reason 1..2000.|

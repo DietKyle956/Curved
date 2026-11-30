@@ -175,8 +175,9 @@ export const COMMANDS: readonly CommandHelp[] = [
     path: ["issue", "add"],
     summary: "Create an issue",
     synopsis:
-      "issue add <PROJECT> <title...> [--description <text>] [--priority <1-4>] [--status <status>] [--parent <KEY>]",
-    description: "Creates an issue; keys are assigned atomically per project.",
+      "issue add <PROJECT> <title...> [--description <text>] [--priority <1-4>] [--status <status>] [--parent <KEY>] [--spec]",
+    description:
+      "Creates an issue; keys are assigned atomically per project. `--spec` creates a human-owned spec in Todo; specs never enter Backlog or Review and agents never claim them.",
     arguments: [
       { name: "PROJECT", required: true, summary: "Project key" },
       {
@@ -190,6 +191,10 @@ export const COMMANDS: readonly CommandHelp[] = [
       { flag: "--priority", value: "<1-4>", summary: "Set the priority, 1 highest" },
       { flag: "--status", value: "<status>", summary: "Set the initial status" },
       { flag: "--parent", value: "<KEY>", summary: "Set the parent issue key" },
+      {
+        flag: "--spec",
+        summary: "Create a spec issue, always in Todo and human-owned",
+      },
     ],
   },
   {
@@ -197,7 +202,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     summary: "List issues ordered by project and number",
     synopsis: "issue list [PROJECT]",
     description:
-      "Lists issues, optionally scoped to one project; the fifth column is the blocked reason or `-`.",
+      "Lists issues, optionally scoped to one project; the fifth column is the blocked reason or `-`, and the sixth is `spec` or `-`.",
     arguments: [{ name: "PROJECT", required: false, summary: "Project key to scope the list" }],
   },
   {
@@ -268,11 +273,27 @@ export const COMMANDS: readonly CommandHelp[] = [
     ],
   },
   {
+    path: ["issue", "spec"],
+    summary: "Mark an issue as a spec",
+    synopsis: "issue spec <KEY>",
+    description:
+      "Marks a human-owned spec. Marking from Backlog moves it to Todo in the same transaction; in-review issues must move first. Agents cannot mark, move, or claim a spec.",
+    arguments: [{ name: "KEY", required: true, summary: "Issue key" }],
+  },
+  {
+    path: ["issue", "unspec"],
+    summary: "Unmark an issue as a spec",
+    synopsis: "issue unspec <KEY>",
+    description:
+      "Clears the spec flag and leaves the status unchanged. Humans only.",
+    arguments: [{ name: "KEY", required: true, summary: "Issue key" }],
+  },
+  {
     path: ["issue", "show"],
     summary: "Show one issue with its event timeline",
     synopsis: "issue show <KEY>",
     description:
-      "Prints the issue, its children, labels, blocks, blocked_by, and its timeline in ascending event order.",
+      "Prints the issue, its spec flag, children, labels, blocks, blocked_by, and its timeline in ascending event order.",
     arguments: [{ name: "KEY", required: true, summary: "Issue key" }],
   },
   {

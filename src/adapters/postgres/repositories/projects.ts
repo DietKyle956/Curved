@@ -21,7 +21,7 @@ const PROGRESS_COUNTS = `cross join lateral (
                 count(*) filter (where i.status = 'in_review')::int as in_review,
                 count(*) filter (where i.status = 'done')::int as done
          from issues i
-         where i.project_id = p.id
+         where i.project_id = p.id and not i.is_spec
        ) c`;
 
 interface ProjectRow extends QueryResultRow {

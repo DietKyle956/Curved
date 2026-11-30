@@ -668,7 +668,7 @@ test("issue add, list, and show print the pinned human formats", async () => {
 
   const listed = await runCli(["issue", "list", "TAC"]);
   assert.equal(listed.code, 0, listed.stderr);
-  assert.equal(listed.stdout, "TAC-1\tbacklog\t3\tFix the flux capacitor\t-\n");
+  assert.equal(listed.stdout, "TAC-1\tbacklog\t3\tFix the flux capacitor\t-\t-\n");
 
   const json = await runCli(["issue", "show", "TAC-1", "--json"]);
   assert.equal(json.code, 0, json.stderr);
@@ -687,6 +687,7 @@ test("issue add, list, and show print the pinned human formats", async () => {
     [
       "key: TAC-1",
       "status: backlog",
+      "spec: no",
       "priority: 3",
       "title: Fix the flux capacitor",
       "description: Needs 1.21 GW",
@@ -705,6 +706,59 @@ test("issue add, list, and show print the pinned human formats", async () => {
       "",
     ].join("\n"),
   );
+});
+
+test("issue add --spec, issue spec, issue unspec, and the sixth list field", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+
+  const added = await runCli([
+    "issue",
+    "add",
+    "TAC",
+    "Spec plan",
+    "--spec",
+    "--json",
+  ]);
+  assert.equal(added.code, 0, added.stderr);
+  const spec = JSON.parse(added.stdout) as {
+    key: string;
+    status: string;
+    isSpec: boolean;
+  };
+  assert.equal(spec.status, "todo");
+  assert.equal(spec.isSpec, true);
+
+  const listed = await runCli(["issue", "list", "TAC"]);
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.equal(listed.stdout, `${spec.key}\ttodo\t3\tSpec plan\t-\tspec\n`);
+
+  const shown = await runCli(["issue", "show", spec.key]);
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.ok(shown.stdout.includes("\nspec: yes\n"), shown.stdout);
+
+  const unmarked = await runCli(["issue", "unspec", spec.key]);
+  assert.equal(unmarked.code, 0, unmarked.stderr);
+  assert.equal(unmarked.stdout, `unmarked ${spec.key} as a spec\n`);
+
+  const afterUnmark = await runCli(["issue", "list", "TAC"]);
+  assert.equal(afterUnmark.stdout, `${spec.key}\ttodo\t3\tSpec plan\t-\t-\n`);
+
+  const marked = await runCli(["issue", "spec", spec.key]);
+  assert.equal(marked.code, 0, marked.stderr);
+  assert.equal(marked.stdout, `marked ${spec.key} as a spec\n`);
+
+  const badStatus = await runCli([
+    "issue",
+    "add",
+    "TAC",
+    "Not todo",
+    "--spec",
+    "--status",
+    "backlog",
+  ]);
+  assert.equal(badStatus.code, 1);
+  assert.match(badStatus.stderr, /^validation: /);
 });
 
 test("issue show renders the parent key and direct children", async () => {
@@ -781,6 +835,7 @@ test("issue comment then issue show render the comment in human and JSON form", 
     [
       "key: TAC-1",
       "status: backlog",
+      "spec: no",
       "priority: 3",
       "title: Comment target",
       "description: ",
@@ -1643,7 +1698,7 @@ test("blocking an issue records a reason and unblocking restores readiness", asy
   assert.equal(listed.code, 0, listed.stderr);
   assert.equal(
     listed.stdout,
-    "BLK-1\ttodo\t3\tBlocking target\twaiting on design\n",
+    "BLK-1\ttodo\t3\tBlocking target\twaiting on design\t-\n",
   );
 
   const shown = await runCli(["issue", "show", "BLK-1"]);

@@ -5,7 +5,7 @@
 // auth + body | issueContext, requireHuman, requireAgent, readJsonBody | L224-295
 // createApp setup | createApp | L296-309
 // api routes: identity | line:"if (resource === "events")"@330, line:"if (resource === "session")"@345, line:"if (resource === "passkeys")"@417, line:"if (resource === "me")"@463 | L310-470
-// api routes: work | line:"if (resource === "projects")"@471, line:"if (resource === "issues")"@545, line:"if (resource === "ready")"@695, line:"if (resource === "claims")"@708 | L471-720
+// api routes: work | line:"if (resource === "projects")"@471, line:"if (resource === "issues")"@545, line:"if (resource === "ready")"@697, line:"if (resource === "claims")"@710 | L471-720
 // webhook + spa + errors | handle | L721-755
 
 import { resolve } from "node:path";
@@ -566,6 +566,7 @@ export function createApp(options: CreateAppOptions): App {
             priority: optionalNumberField(body, "priority"),
             status: optionalStringField(body, "status"),
             parent: optionalStringField(body, "parent"),
+            spec: optionalBooleanField(body, "spec"),
             actor: authContext.serviceActor,
           });
           return json({ issue }, 201);
@@ -594,6 +595,7 @@ export function createApp(options: CreateAppOptions): App {
             title: optionalStringField(body, "title"),
             description: optionalStringField(body, "description"),
             priority: optionalNumberField(body, "priority"),
+            spec: optionalBooleanField(body, "spec"),
             actor: authContext.serviceActor,
             agent: authContext.agentName ?? undefined,
           });

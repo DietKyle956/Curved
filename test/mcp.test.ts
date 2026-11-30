@@ -49,6 +49,8 @@ interface IssuePayload {
   title: string;
   description: string;
   status: string;
+  isSpec: boolean;
+  allowedTransitions: string[];
   priority: number;
   parentId: number | null;
   parentKey: string | null;
@@ -457,6 +459,49 @@ test(
       });
       assert.ok(error.startsWith("not_found: "), error);
       assert.ok(error.includes("ZZZ"), error);
+    } finally {
+      await closeMcp(session);
+    }
+  },
+);
+
+test(
+  "specs are absent from list_ready and claim_next and visible on get_issue",
+  { timeout: 30_000 },
+  async () => {
+    await seedProject();
+    const token = await seedAgentToken();
+    const spec = await createIssue(testDb.ports, {
+      project: "TAC",
+      title: "Spec plan",
+      spec: true,
+    });
+    await seedIssue("regular work");
+
+    const session = await connectMcp(token);
+    try {
+      const queue = await callOk<ReadyPayload>(
+        session.client,
+        "list_ready",
+        {},
+      );
+      assert.deepEqual(
+        queue.ready.map((issue) => issue.key),
+        ["TAC-2"],
+      );
+
+      const claimed = await claimFirst(session.client);
+      assert.equal(claimed.issue.key, "TAC-2");
+      assert.equal(claimed.issue.isSpec, false);
+
+      const timeline = await callOk<TimelinePayload>(
+        session.client,
+        "get_issue",
+        { key: spec.key },
+      );
+      assert.equal(timeline.issue.isSpec, true);
+      assert.equal(timeline.issue.status, "todo");
+      assert.deepEqual(timeline.issue.allowedTransitions, []);
     } finally {
       await closeMcp(session);
     }
