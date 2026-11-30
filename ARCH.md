@@ -356,7 +356,8 @@ SQL invariants preserved literally:
 | Claim fence: unique partial index `issues_one_active_claim_per_agent` on `(claimed_by)` where `status in (in_progress, in_review)` and `claimed_by is not null` | `migrations/0003_agents.sql` |
 | Meta batching: at most two statements, one for labels and one for relations | `IssueMetaRepository.loadForIds` in `src/adapters/postgres/repositories/issue-meta.ts` |
 | Listing budget: one row query plus those two meta statements for a non-empty page | `listIssues` in `src/application/issues.ts`; the empty-project existence check is a separate fallback, not part of the hot path |
-| Append-only events: trigger `issue_events_append_only` rejects UPDATE and DELETE with SQLSTATE 23001 | `migrations/0002_issues.sql` |
+| Append-only events: trigger `issue_events_append_only` rejects UPDATE with SQLSTATE 23001, and DELETE unless the transaction sets `curved.purge_issue_history` to `on` | `migrations/0002_issues.sql`, widened in `0010_project_delete.sql`; only `ProjectRepository.delete` sets the flag, transaction-locally, from `deleteProject` |
+| Project delete cascade: `projects` owns `issues`, `labels`, events, label links, and relations through `on delete cascade` | `migrations/0010_project_delete.sql`; one `delete from projects where key = $1` in `src/adapters/postgres/repositories/projects.ts` |
 | Change notifications: `pg_notify('issues_changed', project_id)` from triggers on issue insert/update and event insert | `migrations/0005_issue_notifications.sql`; consumed by `src/adapters/postgres/event-hub.ts` (`ISSUES_CHANGED_CHANNEL`, one lazily opened `pg.Client` per hub, reconnect once after 1s while subscribers remain) |
 
 ## 5. Error translation policy
@@ -523,7 +524,7 @@ with it and keeps asserting the same code, message, or state.
 | SSE and the event hub | `test/sse.test.ts`, `test/event-hub.test.ts` with a real hub against Postgres | `ready`/`issues_changed`/`ping` frames, cookie-only stream auth, one LISTEN client shared by subscribers, subscription release on cancel |
 | Spawned CLI | `test/cli.test.ts` runs `node src/composition/cli.ts` as a child process | argv parsing, output, exit codes, agent token handling |
 | Spawned MCP stdio process | `test/mcp.test.ts` runs `src/composition/mcp.ts` through `StdioClientTransport` | Tool schemas, agent resolution from `CURVED_AGENT_TOKEN`, results and error results |
-| Raw-SQL invariant proofs | `test/events.test.ts` and `test/comments.test.ts` assert SQLSTATE `23001` on UPDATE and DELETE of `issue_events`; `test/migrate.test.ts` proves concurrent migration runs apply each file once | Database-enforced invariants that no TypeScript test can prove |
+| Raw-SQL invariant proofs | `test/events.test.ts` and `test/comments.test.ts` assert SQLSTATE `23001` on UPDATE and DELETE of `issue_events`; `test/projects.test.ts` proves the same DELETE still fails outside the project-delete path; `test/migrate.test.ts` proves concurrent migration runs apply each file once | Database-enforced invariants that no TypeScript test can prove |
 | Import direction | `test/architecture.test.ts` spawns `scripts/check-architecture.mjs` | The repository passes the nine rules and five fixture trees fail: application -> adapter, domain -> `pg`, web ui -> adapter, web application -> adapter, and web domain -> backend module (section 9). This is a gate, not behavior coverage |
 
 Additional rules:

@@ -11,10 +11,10 @@
 // reporting | fail, success | L973-1053
 // polling assertions | waitForBodyMatch, assertStatusTabs, waitForStableBox, readPaletteOptions, runPaletteAction, goToBoardFor | L1055-1418
 // sign-in only | signinOnlyFlow | L1420-1475
-// main: setup + projects | main, phase:"validate environment"@1478, phase:"sign in"@1526, phase:"check mobile board"@1532, phase:"create project"@1637, phase:"edit project status"@1673 | L1477-1764
-// main: palette + issue | phase:"palette key search"@1773, phase:"create issue"@1902, phase:"add block through relations dialog"@1988, phase:"remove blocker through relations dialog"@2038 | L1765-2078
-// main: realtime + passkeys | phase:"comment propagation"@2109, phase:"open parent from hierarchy"@2132, phase:"register passkey"@2152, phase:"passkey sign-in"@2212 | L2080-2252
-// entry point | line:"hard timeout after"@2259, line:"main().catch"@2262 | L2254-2264
+// main: setup + projects | main, phase:"validate environment"@1478, phase:"sign in"@1526, phase:"check mobile board"@1532, phase:"archived project hidden from switcher"@1561, phase:"create project"@1656, phase:"edit project status"@1692, phase:"archive project for delete"@1785, phase:"delete project"@1793 | L1477-1809
+// main: palette + issue | phase:"palette key search"@1819, phase:"create issue"@1948, phase:"add block through relations dialog"@2034, phase:"remove blocker through relations dialog"@2084 | L1810-2153
+// main: realtime + passkeys | phase:"comment propagation"@2155, phase:"open parent from hierarchy"@2178, phase:"register passkey"@2198, phase:"passkey sign-in"@2258 | L2154-2305
+// entry point | line:"hard timeout after"@2307, line:"main().catch"@2310 | L2306-2312
 // Browser leg of the LAS-155 acceptance gate.
 //
 // A dependency-free Chromium driver over the DevTools Protocol. It signs in,
@@ -1558,6 +1558,25 @@ async function main() {
     `status tab bar is not visible (${barRect.width}x${barRect.height})`,
   );
 
+  state.phase = "archived project hidden from switcher";
+  const switcherOptions = await tabA.evaluate(
+    `Array.from(document.querySelectorAll('select[aria-label="Project"] option')).map((option) => ({ value: option.value, text: String(option.textContent || "") }))`,
+  );
+  assert(
+    Array.isArray(switcherOptions) && switcherOptions.length > 0,
+    `project switcher rendered no options: ${JSON.stringify(switcherOptions)}`,
+  );
+  assert(
+    switcherOptions.every(
+      (option) => option.value !== "OPS" && !option.text.includes("OPS"),
+    ),
+    `project switcher still offers archived OPS: ${JSON.stringify(switcherOptions)}`,
+  );
+  assert(
+    switcherOptions.some((option) => option.value === projectKey),
+    `project switcher omits the active project ${projectKey}: ${JSON.stringify(switcherOptions)}`,
+  );
+
   // Evidence for the tab bar that was just asserted: capture it while the board
   // is still the visible document, before the palette opens over it.
   state.phase = "screenshot board";
@@ -1759,6 +1778,33 @@ async function main() {
   await sleep(150);
   const screenshotProjectsCardBytes = await tabA.screenshot(
     SCREENSHOT_PROJECTS_CARD,
+  );
+
+  // Delete leg: archive the created project, then delete it from its archived
+  // card. Deletion is irreversible, so the dialog requires the key to be typed.
+  state.phase = "archive project for delete";
+  await tabA.click(PROJECT_CARD);
+  await tabA.waitFor(PROJECT_OVERVIEW, 15_000);
+  await tabA.click('[data-testid="project-archive"]');
+  await tabA.waitFor(PROJECTS_PAGE, 15_000);
+  await tabA.click('[data-testid="toggle-archived"]');
+  await tabA.waitFor('[data-testid="delete-project-WEB"]', 10_000);
+
+  state.phase = "delete project";
+  await tabA.click('[data-testid="delete-project-WEB"]');
+  await tabA.waitFor('[data-testid="delete-project-dialog"]', 10_000);
+  await tabA.setValue('[data-testid="delete-project-confirm"]', "WEB");
+  await tabA.click('[data-testid="delete-project-confirm-submit"]');
+  await waitForSelectorGone(tabA, '[data-testid="delete-project-dialog"]', 15_000);
+  const deletedCardCount = await tabA.count('[data-testid="project-card-WEB"]');
+  assert(
+    deletedCardCount === 0,
+    `deleted project WEB still rendered a card (${deletedCardCount})`,
+  );
+  const bodyAfterDelete = String(await tabA.bodyText());
+  assert(
+    !bodyAfterDelete.includes("Web project"),
+    "the projects page still names the deleted project \"Web project\"",
   );
 
   // Return to the board so the palette and issue legs below run unchanged.
@@ -2225,6 +2271,7 @@ async function main() {
   const lines = [
     `PASS browser: signed in and loaded ${boardUrl} at ${viewport.width}x${viewport.height}`,
     `PASS browser: 5 status tabs visible (${summary}); tab bar ${Math.round(barRect.width)}x${Math.round(barRect.height)}px`,
+    `PASS browser: project switcher offers ${switcherOptions.length} active option(s) and omits archived OPS`,
     `PASS browser: board screenshot ${SCREENSHOT_BOARD} (${screenshotBoardBytes} bytes)`,
     `PASS browser: projects page fits ${projectsLayout.innerWidth}px with no horizontal overflow (scrollWidth ${projectsLayout.scrollWidth}); 5 mobile nav cells span ${Math.round(navCellsWidth)}px (${projectsLayout.cells.map((cell) => `${cell.label || "?"} ${Math.round(cell.width)}px`).join(", ")})`,
     `PASS browser: projects screenshot ${SCREENSHOT_PROJECTS} (${screenshotProjectsBytes} bytes)`,
@@ -2232,6 +2279,7 @@ async function main() {
     `PASS browser: project overview screenshot ${SCREENSHOT_PROJECT_OVERVIEW} (${screenshotProjectOverviewBytes} bytes)`,
     `PASS browser: project status edit set in_progress; overview shows the In progress chip (rendered uppercase) (dialog screenshot ${SCREENSHOT_PROJECT_DIALOG} (${screenshotProjectDialogBytes} bytes))`,
     `PASS browser: project card WEB ${Math.round(projectCard.width)}x${Math.round(projectCard.height)}px at ${Math.round(projectCard.left)}-${Math.round(projectCard.right)} inside the ${projectCard.innerWidth}px viewport with "WEB", "Web project" and "0/0" progress; ${projectCard.projectCount} project${projectCard.projectCount === 1 ? "" : "s"} shown (no horizontal overflow, screenshot ${SCREENSHOT_PROJECTS_CARD} (${screenshotProjectsCardBytes} bytes))`,
+    `PASS browser: archived WEB deleted from its card after typing the key; no card and no "Web project" text remain`,
     `PASS browser: palette key search ${JSON.stringify(keyedFragment)} matched ${keyMatch.issueOptionIds.length} issue option with key ${JSON.stringify(keyMatch.keyText)} (option ${Math.round(keyMatch.optionBox.width)}x${Math.round(keyMatch.optionBox.height)}px, key span ${Math.round(keyMatch.keyBox.width)}x${Math.round(keyMatch.keyBox.height)}px)`,
     `PASS browser: palette ArrowDown x${scrollSnapshot.optionCount - 1} of ${scrollSnapshot.optionCount} options selected ${scrollSnapshot.selectedId} in a ${scrollSnapshot.clientHeight}px listbox holding ${scrollSnapshot.scrollHeight}px, scrollTop ${Math.round(scrollSnapshot.scrollTop)}, row ${Math.round(scrollSnapshot.rowTop)}-${Math.round(scrollSnapshot.rowBottom)} inside ${Math.round(scrollSnapshot.listTop)}-${Math.round(scrollSnapshot.listBottom)} with a ${rowBottomGap.toFixed(1)}px bottom gutter (min ${PALETTE_BOTTOM_GUTTER_PX}px)`,
     `PASS browser: palette screenshot ${SCREENSHOT_PALETTE} (${screenshotPaletteBytes} bytes)`,

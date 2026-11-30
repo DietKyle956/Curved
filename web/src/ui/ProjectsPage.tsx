@@ -21,10 +21,12 @@ function ProjectCard({
   project,
   onOpen,
   onRestore,
+  onDelete,
 }: {
   project: Project;
   onOpen: () => void;
   onRestore: () => void;
+  onDelete: () => void;
 }) {
   const archived = project.archivedAt !== null;
   const progress = projectProgressPercent(project.progress);
@@ -80,7 +82,15 @@ function ProjectCard({
       </button>
 
       {archived ? (
-        <div className="flex justify-end border-t border-line px-3 py-2">
+        <div className="flex justify-end gap-2 border-t border-line px-3 py-2">
+          <Button
+            variant="danger"
+            size="sm"
+            onClick={onDelete}
+            data-testid={`delete-project-${project.key}`}
+          >
+            Delete
+          </Button>
           <Button
             variant="secondary"
             size="sm"
@@ -100,11 +110,13 @@ export function ProjectsPage({
   onOpenProject,
   onNewProject,
   onRestore,
+  onDelete,
 }: {
   projects: Project[];
   onOpenProject: (project: Project) => void;
   onNewProject: () => void;
   onRestore: (key: string) => void;
+  onDelete: (project: Project) => void;
 }) {
   const [showArchived, setShowArchived] = useState(false);
 
@@ -182,6 +194,9 @@ export function ProjectsPage({
                       }}
                       onRestore={() => {
                         onRestore(project.key);
+                      }}
+                      onDelete={() => {
+                        onDelete(project);
                       }}
                     />
                   ))}

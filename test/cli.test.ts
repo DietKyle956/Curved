@@ -325,6 +325,61 @@ test("project archive and restore filter the list and print pinned lines", async
   assert.equal(afterProjects[0]?.archivedAt, null);
 });
 
+test("project delete requires --yes, then removes the project and its issues", async () => {
+  const added = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(added.code, 0, added.stderr);
+  const issue = await runCli(["issue", "add", "TAC", "Doomed task", "--json"]);
+  assert.equal(issue.code, 0, issue.stderr);
+  const issueKey = (JSON.parse(issue.stdout) as { key: string }).key;
+
+  const refused = await runCli(["project", "delete", "TAC"]);
+  assert.equal(refused.code, 2);
+  assert.match(refused.stderr, /project delete requires --yes/);
+  assert.equal(refused.stdout, "");
+
+  const listed = await runCli(["issue", "show", issueKey, "--json"]);
+  assert.equal(listed.code, 0, listed.stderr);
+
+  const deleted = await runCli(["project", "delete", "TAC", "--yes", "--json"]);
+  assert.equal(deleted.code, 0, deleted.stderr);
+  assert.deepEqual(JSON.parse(deleted.stdout), { key: "TAC" });
+
+  const human = await runCli(["project", "delete", "TAC", "--yes"]);
+  assert.equal(human.code, 1);
+  assert.match(human.stderr, /not_found/);
+
+  const projects = await runCli(["project", "list", "--all", "--json"]);
+  assert.equal(projects.code, 0, projects.stderr);
+  assert.deepEqual(JSON.parse(projects.stdout), []);
+
+  const goneIssue = await runCli(["issue", "show", issueKey, "--json"]);
+  assert.equal(goneIssue.code, 1);
+  assert.match(goneIssue.stderr, /not_found/);
+
+  const reused = await runCli(["project", "add", "TAC", "Tac again", "--json"]);
+  assert.equal(reused.code, 0, reused.stderr);
+});
+
+test("project delete rejects data flags and --yes is rejected elsewhere", async () => {
+  const added = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(added.code, 0, added.stderr);
+
+  const rejected = await runCli([
+    "project",
+    "delete",
+    "TAC",
+    "--yes",
+    "--name",
+    "Nope",
+  ]);
+  assert.equal(rejected.code, 2);
+  assert.match(rejected.stderr, /project delete accepts only <KEY> and --yes/);
+
+  const listRejected = await runCli(["project", "list", "--yes"]);
+  assert.equal(listRejected.code, 2);
+  assert.match(listRejected.stderr, /--yes is only accepted by project delete/);
+});
+
 test("project usage errors exit 2 with the usage block", async () => {
   const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
   assert.equal(project.code, 0, project.stderr);

@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 import { ServiceError, type ErrorCode } from "../src/domain/errors.ts";
+import { pgErrorCode } from "../src/adapters/postgres/pool.ts";
+import { createAgent } from "../src/application/agents.ts";
 import { createIssue, moveIssue } from "../src/application/issues.ts";
+import { setIssueLabels } from "../src/application/labels.ts";
 import {
   createProject,
+  deleteProject,
   getProject,
   listProjects,
   updateProject,
   type UpdateProjectInput,
 } from "../src/application/projects.ts";
+import { claimNext } from "../src/application/queue.ts";
+import { addRelation } from "../src/application/relations.ts";
 import { emptyProgress } from "../src/domain/types.ts";
 import { openTestDatabase, type TestDatabase } from "./helpers/db.ts";
 
@@ -306,6 +312,135 @@ test("updateProject forbids non-human actors", async () => {
     }),
     rejectsWithServiceCode("forbidden_transition"),
   );
+});
+
+async function countRows(table: string, column: string, key: string): Promise<number> {
+  const row = await testDb.db.one<{ count: number }>(
+    `select count(*)::int as count from ${table} where ${column} = $1`,
+    [key],
+  );
+  assert.ok(row !== null, `count query for ${table} returned no row`);
+  return row.count;
+}
+
+test("deleteProject removes the project with its issues, events, labels, and relations", async () => {
+  await createProject(testDb.ports, { key: "TAC", name: "Tactics" });
+  await createProject(testDb.ports, { key: "OPS", name: "Operations" });
+  const tactics = await createIssue(testDb.ports, { project: "TAC", title: "Tactics task" });
+  const child = await createIssue(testDb.ports, {
+    project: "TAC",
+    title: "Tactics child",
+    parent: tactics.key,
+  });
+  const operations = await createIssue(testDb.ports, { project: "OPS", title: "Ops task" });
+  await setIssueLabels(testDb.ports, { key: tactics.key, labels: ["queue", "urgent"] });
+  await addRelation(testDb.ports, {
+    blocked: operations.key,
+    blocking: child.key,
+  });
+
+  assert.equal(await countRows("issues", "project_id", String(tactics.projectId)), 2);
+  assert.equal(await countRows("labels", "project_id", String(tactics.projectId)), 2);
+
+  const deleted = await deleteProject(testDb.ports, { key: "TAC", confirmKey: "TAC" });
+  assert.deepEqual(deleted, { key: "TAC" });
+
+  assert.deepEqual(
+    (await listProjects(testDb.ports, { includeArchived: true })).map((project) => project.key),
+    ["OPS"],
+  );
+  await assert.rejects(getProject(testDb.ports, "TAC"), rejectsWithServiceCode("not_found"));
+
+  const remainingIssues = await testDb.db.query<{ key: string }>("select key from issues");
+  assert.deepEqual(
+    remainingIssues.map((row) => row.key),
+    [operations.key],
+  );
+  assert.equal(await countRows("issue_events", "issue_id", String(tactics.id)), 0);
+  assert.equal(await countRows("issue_events", "issue_id", String(child.id)), 0);
+  assert.equal(await countRows("issue_labels", "issue_id", String(tactics.id)), 0);
+  assert.equal(await countRows("labels", "project_id", String(tactics.projectId)), 0);
+  assert.equal(await countRows("issue_relations", "blocked_issue_id", String(operations.id)), 0);
+
+  // The untouched project keeps its own history.
+  assert.ok((await countRows("issue_events", "issue_id", String(operations.id))) >= 1);
+});
+
+test("deleteProject frees the project's agent claim", async () => {
+  await createProject(testDb.ports, { key: "TAC", name: "Tactics" });
+  await createProject(testDb.ports, { key: "OPS", name: "Operations" });
+  await createAgent(testDb.ports, "alpha");
+  const tactics = await createIssue(testDb.ports, {
+    project: "TAC",
+    title: "Tactics task",
+    status: "todo",
+  });
+  const operations = await createIssue(testDb.ports, {
+    project: "OPS",
+    title: "Ops task",
+    status: "todo",
+  });
+  const claimed = await claimNext(testDb.ports, { project: "TAC" }, "alpha");
+  assert.equal(claimed.key, tactics.key);
+
+  await deleteProject(testDb.ports, { key: "TAC", confirmKey: "TAC" });
+
+  const next = await claimNext(testDb.ports, {}, "alpha");
+  assert.equal(next.key, operations.key);
+});
+
+test("deleteProject leaves the key reusable with numbering from one", async () => {
+  await createProject(testDb.ports, { key: "TAC", name: "Tactics" });
+  await createIssue(testDb.ports, { project: "TAC", title: "Old task" });
+
+  await deleteProject(testDb.ports, { key: "TAC", confirmKey: "TAC" });
+
+  await createProject(testDb.ports, { key: "TAC", name: "Tactics again" });
+  const recreated = await createIssue(testDb.ports, { project: "TAC", title: "New task" });
+  assert.equal(recreated.key, "TAC-1");
+});
+
+test("deleteProject requires the key as confirmKey", async () => {
+  await createProject(testDb.ports, { key: "TAC", name: "Tactics" });
+
+  await assert.rejects(
+    deleteProject(testDb.ports, { key: "TAC", confirmKey: "OPS" }),
+    rejectsWithServiceCode("validation"),
+  );
+  assert.equal((await getProject(testDb.ports, "TAC")).key, "TAC");
+});
+
+test("deleteProject rejects an unknown key with not_found", async () => {
+  await assert.rejects(
+    deleteProject(testDb.ports, { key: "NOPE", confirmKey: "NOPE" }),
+    rejectsWithServiceCode("not_found"),
+  );
+});
+
+test("deleteProject forbids non-human actors", async () => {
+  await createProject(testDb.ports, { key: "TAC", name: "Tactics" });
+
+  await assert.rejects(
+    deleteProject(testDb.ports, {
+      key: "TAC",
+      confirmKey: "TAC",
+      actor: "agent",
+      agent: "bot",
+    }),
+    rejectsWithServiceCode("forbidden_transition"),
+  );
+  assert.equal((await getProject(testDb.ports, "TAC")).key, "TAC");
+});
+
+test("issue_events still rejects a raw delete outside project deletion", async () => {
+  await createProject(testDb.ports, { key: "TAC", name: "Tactics" });
+  await createIssue(testDb.ports, { project: "TAC", title: "Tactics task" });
+
+  await assert.rejects(
+    testDb.db.query("delete from issue_events"),
+    (error: unknown) => pgErrorCode(error) === "23001",
+  );
+  assert.ok((await countRows("issue_events", "kind", "created")) >= 1);
 });
 
 test("getProject reports progress across issue statuses", async () => {

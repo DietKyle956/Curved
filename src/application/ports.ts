@@ -49,6 +49,11 @@ export interface ProjectRepository {
   findByKey(key: string): Promise<Project | null>;
   findWithProgressByKey(key: string): Promise<ProjectWithProgress | null>;
   update(input: UpdateProjectRecordInput): Promise<ProjectWithProgress | null>;
+  /**
+   * Deletes the project and every row it owns: issues, timeline events, labels,
+   * label links, and blocking relations. False when the key is unknown.
+   */
+  delete(input: { key: string }): Promise<boolean>;
 }
 
 /** A stored issue row projected by the issue repository. */
@@ -108,11 +113,15 @@ export interface IssueRepository {
   unblock(input: { id: number }): Promise<void>;
   /**
    * Locks the next claim candidate and skips rows locked elsewhere: todo,
-   * unblocked, no not-done blocker, priority then number then key order.
+   * unblocked, no not-done blocker, in a non-archived project, priority then
+   * number then key order.
    */
   lockClaimCandidate(filter: { project: string | null }): Promise<{ id: number } | null>;
   findActiveClaimKey(agent: string): Promise<string | null>;
-  /** Ready rows: todo, unblocked, no not-done blocker, priority/number/key order. */
+  /**
+   * Ready rows: todo, unblocked, no not-done blocker, in a non-archived
+   * project, priority/number/key order.
+   */
   listReady(filter: { project: string | null }): Promise<IssueRecord[]>;
 }
 

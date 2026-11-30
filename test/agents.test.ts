@@ -15,7 +15,7 @@ import {
 } from "../src/application/issues.ts";
 import type { Issue, IssueEvent } from "../src/domain/types.ts";
 import { createTokenCodec } from "../src/adapters/token-codec.ts";
-import { createProject } from "../src/application/projects.ts";
+import { createProject, updateProject } from "../src/application/projects.ts";
 import {
   claimNext,
   listReady,
@@ -237,6 +237,47 @@ test("listReady filters by project and rejects an unknown project", async () => 
   await assert.rejects(
     listReady(testDb.ports, { project: "ZZZ" }),
     rejectsWithServiceCode("not_found"),
+  );
+});
+
+test("listReady and claimNext ignore issues in archived projects", async () => {
+  await seedProject("TAC");
+  await seedProject("OPS");
+  const archivedIssue = await seedIssue({
+    project: "OPS",
+    title: "Archived probe",
+    priority: 1,
+  });
+  const liveIssue = await seedIssue({
+    project: "TAC",
+    title: "Live probe",
+    priority: 3,
+  });
+  await updateProject(testDb.ports, { key: "OPS", archived: true });
+  await seedAgent("alpha");
+
+  const all = await listReady(testDb.ports);
+  assert.deepEqual(
+    all.ready.map((issue) => issue.key),
+    [liveIssue.key],
+  );
+
+  const filtered = await listReady(testDb.ports, { project: "OPS" });
+  assert.deepEqual(filtered.ready, []);
+
+  await assert.rejects(
+    claimNext(testDb.ports, { project: "OPS" }, "alpha"),
+    rejectsWithServiceCode("no_ready_issue"),
+  );
+
+  const claimed = await claimNext(testDb.ports, {}, "alpha");
+  assert.equal(claimed.key, liveIssue.key);
+
+  await updateProject(testDb.ports, { key: "OPS", archived: false });
+  const restored = await listReady(testDb.ports, { project: "OPS" });
+  assert.deepEqual(
+    restored.ready.map((issue) => issue.key),
+    [archivedIssue.key],
   );
 });
 

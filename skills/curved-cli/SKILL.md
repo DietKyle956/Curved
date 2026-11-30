@@ -2,7 +2,7 @@
 name: curved-cli
 description: >-
   Run the Curved issue tracker from a shell. Use for any Curved CLI command:
-  project add/list/show/edit/archive/restore, issue
+  project add/list/show/edit/archive/restore/delete, issue
   add/list/show/comment/move/block/unblock, agent add, ready, claim, review,
   release, and git-branch, including --json output and the DATABASE_URL and
   CURVED_AGENT_TOKEN setup. For the agent work loop and MCP tools use
@@ -34,8 +34,8 @@ directly, not over HTTP. It never runs SQL itself.
   queue.
 - Agent-only actions: claim, review, release, block. Human-only actions:
   unblock, arbitrary moves, issue edits, labels, relations, project
-  create/edit/archive. Git-only edge: `in_review -> done` on a merged pull
-  request.
+  create/edit/archive, and project delete. Git-only edge: `in_review -> done`
+  on a merged pull request.
 
 ## Setup
 
@@ -76,8 +76,10 @@ directly, not over HTTP. It never runs SQL itself.
   [--start <date|none>] [--target <date|none>]`. `none` clears priority or a
   date. Any of the six project statuses is legal at any time.
 - `project archive <KEY>` sets `archived_at`; `project restore <KEY>` clears
-  it. There is no project delete. Archived projects stay readable and their
-  issues stay writable.
+  it, so archived projects stay readable and their issues stay writable.
+- `project delete <KEY> --yes` deletes a project permanently with its issues,
+  timeline events, labels, and blocking relations. `--yes` is required, the key
+  is printed back, and there is no restore; the freed key can be created again.
 
 ## Issues
 

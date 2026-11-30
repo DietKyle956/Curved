@@ -38,8 +38,8 @@ append-only; comments are timeline events, not editable rows.
   queue.
 - Agent-only actions: claim, review, release, block. Human-only actions:
   unblock, arbitrary moves, issue edits, labels, relations, project
-  create/edit/archive. Git-only edge: `in_review -> done` on a merged pull
-  request.
+  create/edit/archive, and project delete. Git-only edge: `in_review -> done`
+  on a merged pull request.
 
 ## Connect
 

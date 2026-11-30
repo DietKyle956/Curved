@@ -594,6 +594,82 @@ test("project detail, PATCH fields, archive filtering, and validation", async ()
   );
 });
 
+test("DELETE project removes it with its issues and is human-only", async () => {
+  const issue = await seedIssue();
+  const agent = await createAgent(testDb.ports, "agent-delete");
+
+  const agentDelete = await request(app, "/api/projects/TAC", {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${agent.token}`, ...JSON_HEADERS },
+    body: JSON.stringify({ confirmKey: "TAC" }),
+  });
+  assert.equal(agentDelete.status, 403);
+  assertJson(agentDelete);
+  assert.equal(
+    (await readJson<ErrorResponse>(agentDelete)).error.code,
+    "forbidden_transition",
+  );
+
+  const missingConfirm = await request(app, "/api/projects/TAC", {
+    method: "DELETE",
+    headers: { ...HUMAN_BEARER, ...JSON_HEADERS },
+    body: JSON.stringify({}),
+  });
+  assert.equal(missingConfirm.status, 400);
+  assertJson(missingConfirm);
+  assert.equal(
+    (await readJson<ErrorResponse>(missingConfirm)).error.code,
+    "validation",
+  );
+
+  const wrongConfirm = await request(app, "/api/projects/TAC", {
+    method: "DELETE",
+    headers: { ...HUMAN_BEARER, ...JSON_HEADERS },
+    body: JSON.stringify({ confirmKey: "OPS" }),
+  });
+  assert.equal(wrongConfirm.status, 400);
+  assertJson(wrongConfirm);
+  assert.equal(
+    (await readJson<ErrorResponse>(wrongConfirm)).error.code,
+    "validation",
+  );
+
+  const unknown = await request(app, "/api/projects/ZZZ", {
+    method: "DELETE",
+    headers: { ...HUMAN_BEARER, ...JSON_HEADERS },
+    body: JSON.stringify({ confirmKey: "ZZZ" }),
+  });
+  assert.equal(unknown.status, 404);
+  assertJson(unknown);
+  assert.equal((await readJson<ErrorResponse>(unknown)).error.code, "not_found");
+
+  const deleted = await request(app, "/api/projects/TAC", {
+    method: "DELETE",
+    headers: { ...HUMAN_BEARER, ...JSON_HEADERS },
+    body: JSON.stringify({ confirmKey: "TAC" }),
+  });
+  assert.equal(deleted.status, 204);
+  assert.equal(await deleted.text(), "");
+
+  const list = await request(app, "/api/projects?includeArchived=true", {
+    headers: HUMAN_BEARER,
+  });
+  assert.deepEqual(
+    (await readJson<ProjectsResponse>(list)).projects.map((project) => project.key),
+    [],
+  );
+
+  const detail = await request(app, "/api/projects/TAC", {
+    headers: HUMAN_BEARER,
+  });
+  assert.equal(detail.status, 404);
+
+  const issueDetail = await request(app, `/api/issues/${issue.key}`, {
+    headers: HUMAN_BEARER,
+  });
+  assert.equal(issueDetail.status, 404);
+});
+
 test("issues create, list with filters, timeline read, and unknown keys", async () => {
   await seedProject();
 
