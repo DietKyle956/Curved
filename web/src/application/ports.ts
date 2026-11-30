@@ -4,12 +4,15 @@
 import type { Route } from "../domain/routes.ts";
 import type {
   Actor,
+  FeatureStatus,
   Issue,
   IssueEvent,
   IssueTimeline,
+  NewFeatureInput,
   NewProjectInput,
   PasskeySummary,
   Project,
+  ProjectFeature,
   ProjectList,
   ProjectPatch,
   ReadyQueue,
@@ -33,6 +36,19 @@ export interface ApiPort {
   /** Deletes the project and everything it owns; `confirmKey` must repeat the key. */
   deleteProject(key: string, confirmKey: string): Promise<void>;
   issues(project: string): Promise<{ issues: Issue[] }>;
+  features(
+    project: string,
+    status?: FeatureStatus,
+  ): Promise<{ features: ProjectFeature[] }>;
+  createFeature(
+    project: string,
+    input: NewFeatureInput,
+  ): Promise<{ feature: ProjectFeature }>;
+  moveFeature(
+    project: string,
+    number: number,
+    status: FeatureStatus,
+  ): Promise<{ feature: ProjectFeature }>;
   issue(key: string): Promise<IssueTimeline>;
   ready(project: string): Promise<ReadyQueue>;
   createIssue(input: {

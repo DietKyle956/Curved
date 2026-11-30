@@ -1,23 +1,23 @@
 // Workspace orchestration: auth and session state, project selection, issue,
 // ready-queue, and timeline loading, refresh and tick handling, and action
-// execution with error mapping. The hook below is implemented in this module;
-// the interface is the contract the ui layer consumes.
+// execution with error mapping; the interface is the contract the ui consumes.
 //
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols | L<start>-<end>
-// contract | AuthState, WorkspaceDeps, Workspace | L57-161
-// hook + state | useWorkspace, navigate, auth, projects, timeline | L162-215
-// toasts + session | notify, onUnauthorized, checkSession | L216-306
-// boot + projects | project, projectKeyFromRoute | L307-370
-// board + ready | refresh, load, onFocus | L371-433
-// detail + realtime | issueKey, onEventsChange | L434-495
-// navigation + create | run, openIssue, openNewIssue, createIssue | L496-626
-// project dialogs + delete | upsertProject, saveProject, archiveProject, restoreProject, deleteProject | L627-773
-// search + keyboard | selectProject, setQuery, setLabelFilter | L774-818
-// auth + passkeys | signIn, signInWithPasskey, loadPasskeys, addPasskey, removePasskey | L819-929
-// retries + palette | retrySession, retryProjects, retryDetail, togglePalette | L930-961
-// issue mutations | move, unblock, comment, updateIssue, setRelations | L962-1047
-// exports | dismissToast, allLabels | L1048-1142
+// contract | AuthState, WorkspaceDeps, Workspace | L60-170
+// hook + state | useWorkspace, navigate, auth, projects, timeline, featuresLoadedKey | L172-231
+// toasts + session | notify, onUnauthorized, checkSession | L232-318
+// boot + projects | project, projectKeyFromRoute | L319-389
+// board + ready | refresh, load, onFocus | L391-452
+// detail + realtime | issueKey, onEventsChange | L454-514
+// navigation + create | run, openIssue, openNewIssue, createIssue | L516-646
+// project dialogs + delete | upsertProject, saveProject, archiveProject, restoreProject, deleteProject | L648-793
+// search + keyboard | selectProject, setQuery, setLabelFilter | L795-837
+// auth + passkeys | signIn, signInWithPasskey, loadPasskeys, addPasskey, removePasskey | L840-949
+// retries + palette | retrySession, retryProjects, retryDetail, togglePalette | L951-981
+// features | retryFeatures, createFeature, moveFeature | L983-1088
+// issue mutations | move, unblock, comment, updateIssue, setRelations | L1090-1183
+// exports | dismissToast, allLabels | L1185-1289
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -28,7 +28,7 @@ import type {
   RealtimePort,
   ApiPort,
 } from "./ports.ts";
-import { STATUS_LABEL } from "../domain/presentation.ts";
+import { FEATURE_STATUS_LABEL, STATUS_LABEL } from "../domain/presentation.ts";
 import {
   boardPath,
   issuePath,
@@ -40,13 +40,16 @@ import {
 } from "../domain/routes.ts";
 import type { Route } from "../domain/routes.ts";
 import type {
+  FeatureStatus,
   Issue,
   IssueTimeline,
+  NewFeatureInput,
   NewIssueInput,
   NewProjectInput,
   PasskeySummary,
   Priority,
   Project,
+  ProjectFeature,
   ProjectPatch,
   ReadyQueue,
   Status,
@@ -74,6 +77,9 @@ export interface Workspace {
   ready: ReadyQueue | null;
   issuesLoading: boolean;
   issuesError: string | null;
+  features: ProjectFeature[];
+  featuresLoading: boolean;
+  featuresError: string | null;
   refreshing: boolean;
   timeline: IssueTimeline | null;
   detailLoading: boolean;
@@ -130,6 +136,7 @@ export interface Workspace {
 
   refresh(): void;
   retryDetail(): void;
+  retryFeatures(): void;
 
   setQuery(value: string): void;
   setLabelFilter(label: string | null): void;
@@ -143,6 +150,8 @@ export interface Workspace {
   openIssueKey(key: string): void;
 
   createIssue(input: NewIssueInput): Promise<boolean>;
+  createFeature(input: NewFeatureInput): Promise<boolean>;
+  moveFeature(number: number, status: FeatureStatus): Promise<boolean>;
   move(key: string, status: Status): Promise<boolean>;
   unblock(key: string): Promise<boolean>;
   comment(key: string, body: string): Promise<boolean>;
@@ -193,6 +202,13 @@ export function useWorkspace({
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailTick, setDetailTick] = useState(0);
+
+  const [features, setFeatures] = useState<ProjectFeature[]>([]);
+  const [featuresLoading, setFeaturesLoading] = useState(false);
+  const [featuresError, setFeaturesError] = useState<string | null>(null);
+  const [featuresLoadedKey, setFeaturesLoadedKey] = useState<string | null>(
+    null,
+  );
 
   const [query, setQueryState] = useState("");
   const [labelFilter, setLabelFilterState] = useState<string | null>(null);
@@ -364,6 +380,9 @@ export function useWorkspace({
     setIssues([]);
     setReady(null);
     setIssuesError(null);
+    setFeatures([]);
+    setFeaturesError(null);
+    setFeaturesLoadedKey(null);
     setTimeline(null);
     setDetailError(null);
     setIssuesLoading(true);
@@ -961,6 +980,113 @@ export function useWorkspace({
     setPaletteOpen((current) => !current);
   }, []);
 
+  const retryFeatures = useCallback((): void => {
+    setProjectsTick((current) => current + 1);
+  }, []);
+
+  useEffect(() => {
+    if (
+      auth !== "human" ||
+      route.kind !== "overview" ||
+      projectKeyFromRoute === null
+    ) {
+      return;
+    }
+    let alive = true;
+    const key = projectKeyFromRoute;
+    setFeaturesLoading(true);
+    void api
+      .features(key)
+      .then((result) => {
+        if (!alive) {
+          return;
+        }
+        setFeatures(result.features);
+        setFeaturesError(null);
+        setFeaturesLoadedKey(key);
+      })
+      .catch((error: unknown) => {
+        if (!alive) {
+          return;
+        }
+        if (isUnauthorized(error)) {
+          onUnauthorized();
+          return;
+        }
+        setFeaturesError(messageOf(error));
+        setFeaturesLoadedKey(key);
+      })
+      .finally(() => {
+        if (alive) {
+          setFeaturesLoading(false);
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [auth, route.kind, projectKeyFromRoute, projectsTick, api, onUnauthorized]);
+
+  const createFeature = useCallback(
+    async (input: NewFeatureInput): Promise<boolean> => {
+      if (project === null) {
+        return false;
+      }
+      setFeaturesError(null);
+      try {
+        const result = await api.createFeature(project.key, input);
+        setFeatures((current) =>
+          [
+            ...current.filter(
+              (feature) => feature.number !== result.feature.number,
+            ),
+            result.feature,
+          ].sort((left, right) => left.number - right.number),
+        );
+        notify("success", `Added feature F${result.feature.number}`);
+        return true;
+      } catch (error) {
+        if (isUnauthorized(error)) {
+          onUnauthorized();
+          return false;
+        }
+        notify("error", messageOf(error));
+        return false;
+      }
+    },
+    [api, notify, onUnauthorized, project],
+  );
+
+  const moveFeature = useCallback(
+    async (number: number, status: FeatureStatus): Promise<boolean> => {
+      if (project === null) {
+        return false;
+      }
+      setFeaturesError(null);
+      try {
+        const result = await api.moveFeature(project.key, number, status);
+        const moved = result.feature;
+        setFeatures((current) =>
+          current.map((feature) =>
+            feature.number === number ? moved : feature,
+          ),
+        );
+        notify(
+          "success",
+          `Moved F${number} to ${FEATURE_STATUS_LABEL[moved.status]}`,
+        );
+        return true;
+      } catch (error) {
+        if (isUnauthorized(error)) {
+          onUnauthorized();
+          return false;
+        }
+        notify("error", messageOf(error));
+        return false;
+      }
+    },
+    [api, notify, onUnauthorized, project],
+  );
+
   const move = useCallback(
     (key: string, status: Status): Promise<boolean> =>
       run(
@@ -1075,6 +1201,12 @@ export function useWorkspace({
     ready,
     issuesLoading,
     issuesError,
+    features,
+    featuresLoading:
+      featuresLoading ||
+      (projectKeyFromRoute !== null &&
+        featuresLoadedKey !== projectKeyFromRoute),
+    featuresError,
     refreshing,
     timeline,
     detailLoading,
@@ -1128,6 +1260,7 @@ export function useWorkspace({
 
     refresh,
     retryDetail,
+    retryFeatures,
 
     setQuery,
     setLabelFilter,
@@ -1141,6 +1274,8 @@ export function useWorkspace({
     openIssueKey,
 
     createIssue,
+    createFeature,
+    moveFeature,
     move,
     unblock,
     comment,

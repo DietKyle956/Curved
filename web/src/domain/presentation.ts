@@ -1,3 +1,4 @@
+import type { FeatureStatus } from "../../../src/domain/features.ts";
 import { PROJECT_STATUSES, STATUSES } from "../../../src/domain/status.ts";
 import type {
   EventKind,
@@ -57,6 +58,31 @@ export const STATUS_TONE: Record<Status, Tone> = {
     mark: "bg-oasis",
   },
 };
+
+export const FEATURE_STATUS_LABEL: Record<FeatureStatus, string> = {
+  planned: "Planned",
+  in_progress: "In progress",
+  done: "Done",
+};
+
+export const FEATURE_STATUS_TONE: Record<FeatureStatus, Tone> = {
+  planned: STATUS_TONE.backlog,
+  in_progress: STATUS_TONE.in_progress,
+  done: STATUS_TONE.done,
+};
+
+export function featureActionLabel(
+  from: FeatureStatus,
+  to: FeatureStatus,
+): string {
+  const labels: Partial<Record<string, string>> = {
+    "planned:in_progress": "Start",
+    "in_progress:planned": "Defer",
+    "in_progress:done": "Mark done",
+    "done:in_progress": "Reopen",
+  };
+  return labels[`${from}:${to}`] ?? `${from} -> ${to}`;
+}
 
 export const PRIORITY_LABEL: Record<Priority, string> = {
   1: "Urgent",

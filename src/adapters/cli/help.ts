@@ -321,6 +321,68 @@ export const COMMANDS: readonly CommandHelp[] = [
     ],
   },
   {
+    path: ["feature"],
+    summary: "Plan and track a project's numbered features",
+    synopsis: "feature <subcommand>",
+    description:
+      "Manage a project's numbered feature plan, F1, F2, and so on. Features are planned by humans and moved by humans only; every project numbers its own list.",
+  },
+  {
+    path: ["feature", "add"],
+    summary: "Add a feature to a project's plan",
+    synopsis:
+      "feature add <PROJECT> <title...> [--description <text>] [--as-agent]",
+    description:
+      "Adds the next numbered feature in `planned`. Runs as the human actor by default; `--as-agent` records the agent behind `CURVED_AGENT_TOKEN`.",
+    arguments: [
+      { name: "PROJECT", required: true, summary: "Project key" },
+      {
+        name: "title...",
+        required: true,
+        summary: "Feature title; the remaining words are joined with spaces",
+      },
+    ],
+    options: [
+      { flag: "--description", value: "<text>", summary: "Set the description" },
+      {
+        flag: "--as-agent",
+        summary: "Record the agent behind CURVED_AGENT_TOKEN as the creator",
+      },
+    ],
+  },
+  {
+    path: ["feature", "list"],
+    summary: "List a project's features in number order",
+    synopsis:
+      "feature list <PROJECT> [--status <planned|in_progress|done>]",
+    description:
+      "Lists a project's features in number order; each row is the number, status, and title. `--json` prints the mapped feature array.",
+    arguments: [{ name: "PROJECT", required: true, summary: "Project key" }],
+    options: [
+      {
+        flag: "--status",
+        value: "<planned|in_progress|done>",
+        summary: "Only list features in this status",
+      },
+    ],
+  },
+  {
+    path: ["feature", "move"],
+    summary: "Move a feature to a new status",
+    synopsis: "feature move <PROJECT> <number> <status>",
+    description:
+      "Moves a feature along a legal edge: `planned` <-> `in_progress` and `in_progress` <-> `done`. Humans only.",
+    arguments: [
+      { name: "PROJECT", required: true, summary: "Project key" },
+      { name: "number", required: true, summary: "Feature number, for example 1" },
+      {
+        name: "status",
+        required: true,
+        summary: "Target status; the move must be a legal edge",
+      },
+    ],
+  },
+  {
     path: ["agent"],
     summary: "Create agents",
     synopsis: "agent <subcommand>",

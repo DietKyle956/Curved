@@ -1,10 +1,16 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { ServiceError } from "../../domain/errors.ts";
+import { FEATURE_STATUSES } from "../../domain/features.ts";
 import { ISSUE_KEY_PATTERN, PROJECT_KEY_PATTERN } from "../../domain/keys.ts";
+import { FEATURE_TITLE_MAX_LENGTH } from "../../domain/validation.ts";
 import type { Ports } from "../../application/ports.ts";
 import { blockIssue } from "../../application/blocking.ts";
 import { commentOnIssue } from "../../application/comments.ts";
+import {
+  createFeature as createFeatureService,
+  listFeatures as listFeaturesService,
+} from "../../application/features.ts";
 import {
   createIssue as createIssueService,
   getIssueTimeline,
@@ -36,6 +42,11 @@ export const prioritySchema = z.number().int().min(1).max(4);
 export const commentBodySchema = z.string().min(1);
 export const summarySchema = z.string().min(1);
 export const blockReasonSchema = z.string().min(1);
+export const featureTitleSchema = z
+  .string()
+  .min(1)
+  .max(FEATURE_TITLE_MAX_LENGTH);
+export const featureStatusSchema = z.enum(FEATURE_STATUSES);
 
 export const claimNextInput = z.object({
   project: projectSchema.optional(),
@@ -43,6 +54,11 @@ export const claimNextInput = z.object({
 export const commentInput = z.object({
   key: issueKeySchema,
   body: commentBodySchema,
+});
+export const createFeatureInput = z.object({
+  project: projectSchema,
+  title: featureTitleSchema,
+  description: descriptionSchema.optional(),
 });
 export const createIssueInput = z.object({
   project: projectSchema,
@@ -53,6 +69,10 @@ export const createIssueInput = z.object({
 });
 export const getIssueInput = z.object({
   key: issueKeySchema,
+});
+export const listFeaturesInput = z.object({
+  project: projectSchema,
+  status: featureStatusSchema.optional(),
 });
 export const listReadyInput = z.object({
   project: projectSchema.optional(),
@@ -71,8 +91,10 @@ export const submitForReviewInput = z.object({
 
 export type ClaimNextInput = z.infer<typeof claimNextInput>;
 export type CommentInput = z.infer<typeof commentInput>;
+export type CreateFeatureInput = z.infer<typeof createFeatureInput>;
 export type CreateIssueInput = z.infer<typeof createIssueInput>;
 export type GetIssueInput = z.infer<typeof getIssueInput>;
+export type ListFeaturesInput = z.infer<typeof listFeaturesInput>;
 export type ListReadyInput = z.infer<typeof listReadyInput>;
 export type MarkBlockedInput = z.infer<typeof markBlockedInput>;
 export type ReleaseClaimInput = z.infer<typeof releaseClaimInput>;
@@ -133,6 +155,17 @@ export async function comment(deps: ToolDeps, input: CommentInput) {
   });
 }
 
+export async function createFeature(deps: ToolDeps, input: CreateFeatureInput) {
+  const agent = await deps.resolveAgent();
+  return createFeatureService(deps.ports, {
+    project: input.project,
+    title: input.title,
+    description: input.description,
+    actor: "agent",
+    agent,
+  });
+}
+
 export async function createIssue(deps: ToolDeps, input: CreateIssueInput) {
   await deps.resolveAgent();
   return createIssueService(deps.ports, {
@@ -148,6 +181,16 @@ export async function createIssue(deps: ToolDeps, input: CreateIssueInput) {
 export async function getIssue(deps: ToolDeps, input: GetIssueInput) {
   const agent = await deps.resolveAgent();
   return getIssueTimeline(deps.ports, input.key, { actor: "agent", agent });
+}
+
+export async function listFeatures(deps: ToolDeps, input: ListFeaturesInput) {
+  await deps.resolveAgent();
+  return {
+    features: await listFeaturesService(deps.ports, {
+      project: input.project,
+      status: input.status,
+    }),
+  };
 }
 
 export async function listReady(deps: ToolDeps, input: ListReadyInput) {

@@ -1,3 +1,4 @@
+import type { FeatureStatus } from "../../../src/domain/features.ts";
 import type {
   ActorType,
   EventKind,
@@ -6,7 +7,7 @@ import type {
   Status,
 } from "../../../src/domain/status.ts";
 
-export type { ActorType, EventKind, Priority, ProjectStatus, Status };
+export type { ActorType, EventKind, FeatureStatus, Priority, ProjectStatus, Status };
 
 export interface Actor {
   type: ActorType;
@@ -133,6 +134,24 @@ export interface NewIssueInput {
   blocks: string[];
   blockedBy: string[];
   parent?: string;
+}
+
+export interface ProjectFeature {
+  id: number;
+  projectId: number;
+  projectKey: string;
+  number: number;
+  title: string;
+  description: string;
+  status: FeatureStatus;
+  allowedTransitions: FeatureStatus[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NewFeatureInput {
+  title: string;
+  description: string;
 }
 
 export type ToastKind = "success" | "error" | "info";

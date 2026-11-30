@@ -1,4 +1,6 @@
 import { ServiceError } from "./errors.ts";
+import { FEATURE_STATUSES, isFeatureStatus } from "./features.ts";
+import type { FeatureStatus } from "./features.ts";
 import { PROJECT_KEY_PATTERN } from "./keys.ts";
 import {
   PROJECT_STATUSES,
@@ -245,3 +247,74 @@ export function validatePasskeyNickname(raw: string): string {
   }
   return nickname;
 }
+
+export const FEATURE_TITLE_MAX_LENGTH = 200;
+export const FEATURE_DESCRIPTION_MAX_LENGTH = 20000;
+
+/**
+ * Shared shape for the feature text fields: one upper bound, optional
+ * trimming, and whether the empty string is accepted. The returned value is
+ * what callers persist, so a trimming caller gets the normalized text back.
+ */
+function boundedText(
+  raw: string,
+  {
+    label,
+    max,
+    trim = false,
+    allowEmpty = false,
+  }: { label: string; max: number; trim?: boolean; allowEmpty?: boolean },
+): string {
+  const value = trim ? raw.trim() : raw;
+  if (!allowEmpty && value.length === 0) {
+    throw new ServiceError("validation", `${label} must not be empty`);
+  }
+  if (value.length > max) {
+    throw new ServiceError(
+      "validation",
+      `${label} must be at most ${max} characters, got ${value.length}`,
+    );
+  }
+  return value;
+}
+
+export function validateFeatureTitle(raw: string): string {
+  return boundedText(raw, {
+    label: "feature title",
+    max: FEATURE_TITLE_MAX_LENGTH,
+    trim: true,
+  });
+}
+
+/**
+ * Feature descriptions are plain text, so whitespace is preserved as written;
+ * empty is allowed and only the length is bounded.
+ */
+export function validateFeatureDescription(raw: string): string {
+  return boundedText(raw, {
+    label: "feature description",
+    max: FEATURE_DESCRIPTION_MAX_LENGTH,
+    allowEmpty: true,
+  });
+}
+
+export function validateFeatureStatus(raw: string): FeatureStatus {
+  if (!isFeatureStatus(raw)) {
+    throw new ServiceError(
+      "validation",
+      `feature status "${raw}" must be one of: ${FEATURE_STATUSES.join(", ")}`,
+    );
+  }
+  return raw;
+}
+
+export function validateFeatureNumber(raw: number): number {
+  if (!Number.isSafeInteger(raw) || raw <= 0) {
+    throw new ServiceError(
+      "validation",
+      `feature number must be a positive integer, got "${raw}"`,
+    );
+  }
+  return raw;
+}
+

@@ -16,6 +16,10 @@ The client covers the core human loop:
 - Ready queue with claim order, in-flight agents, and human unblock.
 - Issue detail with the append-only timeline, comment composer, status moves,
   field edits, label replacement, and blocking relations.
+- Project overview with the numbered feature plan: a `${done}/${total} done`
+  count, an add dialog, a status chip, and only the legal move buttons
+  (`planned` -> in progress, in progress -> planned or done, done -> in
+  progress), refreshed by the same realtime tick as the board.
 - Command palette (`Ctrl+K` or `Cmd+K`) for issue search and actions.
 - Passkey management from the topbar, the sidebar footer, or the palette action
   "Manage passkeys": add a nicknamed passkey or remove one.
@@ -103,12 +107,19 @@ Tools:
 |---|---|---|
 | `claim_next` | `{ project? }` | Claims the next ready issue, then returns `{ issue, events, children }`. |
 | `comment` | `{ key, body }` | Appends a comment event and returns it. |
+| `create_feature` | `{ project, title, description? }` | Returns the created feature, numbered next in the project. |
 | `create_issue` | `{ project, title, description?, priority?, parent? }` | Returns the created issue. |
 | `get_issue` | `{ key }` | Returns `{ issue, events, children }`. |
+| `list_features` | `{ project, status? }` | Returns `{ features }` in number order, optionally filtered to one status. |
 | `list_ready` | `{ project? }` | Returns `{ ready, busy }`. |
 | `mark_blocked` | `{ key, reason }` | Returns the issue to Todo, clears the claim, and returns it. |
 | `release_claim` | `{ key }` | Returns the issue to Todo, clears the claim, and returns it. |
 | `submit_for_review` | `{ key, summary }` | Submits the issue for review and returns it. |
+
+There are ten tools. Agents may plan a project's numbered features with
+`create_feature` and `list_features`, but there is no feature move tool:
+moves are human-only, through the UI, `curved feature move`, or
+`PATCH /api/projects/:key/features/:number`.
 
 Successful results are the payload as pretty-printed JSON in a single text
 content block. A service error becomes a text block of `<code>: <message>` with
@@ -123,8 +134,8 @@ Curved:
 
 | Skill | Use it when |
 |---|---|
-| `curved-agent` | Work a Curved issue through MCP: ready queue, claim, comment, review, block, release. |
-| `curved-cli` | Run Curved commands from a shell: projects, issues, agent setup, queue commands, `git-branch`, `--json`. |
+| `curved-agent` | Work a Curved issue through MCP: ready queue, claim, comment, review, block, release, and project feature planning. |
+| `curved-cli` | Run Curved commands from a shell: projects, features, issues, agent setup, queue commands, `git-branch`, `--json`. |
 | `curved-api` | Call the HTTP API and SSE stream directly with a `crv_` bearer token. |
 
 Install them with the [skills](https://skills.sh) CLI:

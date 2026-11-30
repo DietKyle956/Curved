@@ -7,10 +7,14 @@ import {
   claimNextInput,
   comment,
   commentInput,
+  createFeature,
+  createFeatureInput,
   createIssue,
   createIssueInput,
   getIssue,
   getIssueInput,
+  listFeatures,
+  listFeaturesInput,
   listReady,
   listReadyInput,
   markBlocked,
@@ -71,6 +75,16 @@ export function createCurvedMcpServer(deps: ToolDeps): McpServer {
   );
 
   server.registerTool(
+    "create_feature",
+    {
+      title: "Create Feature",
+      description: "Create a planned feature in a project and return it.",
+      inputSchema: createFeatureInput,
+    },
+    (input) => runTool(() => createFeature(deps, input)),
+  );
+
+  server.registerTool(
     "create_issue",
     {
       title: "Create Issue",
@@ -88,6 +102,17 @@ export function createCurvedMcpServer(deps: ToolDeps): McpServer {
       inputSchema: getIssueInput,
     },
     (input) => runTool(() => getIssue(deps, input)),
+  );
+
+  server.registerTool(
+    "list_features",
+    {
+      title: "List Features",
+      description:
+        "List a project's numbered features in number order, optionally filtered by status.",
+      inputSchema: listFeaturesInput,
+    },
+    (input) => runTool(() => listFeatures(deps, input)),
   );
 
   server.registerTool(

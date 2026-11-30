@@ -51,10 +51,11 @@ through the `agents` table. A bearer that is present but invalid is
 never silently downgraded.
 
 `DELETE /api/projects/:key` deletes a project permanently: its issues, their
-`issue_events` rows, its labels and label links, and every blocking relation that
-touched one of its issues. Human only, `204` on success, and it requires a JSON
-body whose `confirmKey` repeats the key, because there is no restore. An unknown
-key is `404 not_found`; a mismatched or missing `confirmKey` is `400 validation`.
+`issue_events` rows, its labels and label links, every blocking relation that
+touched one of its issues, and its features. Human only, `204` on success, and
+it requires a JSON body whose `confirmKey` repeats the key, because there is no
+restore. An unknown key is `404 not_found`; a mismatched or missing
+`confirmKey` is `400 validation`.
 `PATCH /api/projects/:key` edits the other fields and rejects a `key` field,
 because a project key never changes; `archived: true` stays the reversible stop,
 and an archived project stays readable, with its issues writable but never in the
@@ -104,7 +105,11 @@ owning project. `GET /api/events` is a cookie-authenticated `text/event-stream`
 that sends `ready` once the subscription exists, one `issues_changed` frame per
 notification carrying the project id as `data`, and a `ping` every 25 seconds.
 One lazily opened shared `pg.Client` per app runs a single `LISTEN
-issues_changed` and fans notifications out to that app's subscribers.
+issues_changed` and fans notifications out to that app's subscribers. Migration
+`0012` adds triggers on `project_features` that publish the same
+`issues_changed` notification with the owning project id on insert and status
+update, so an open project page refreshes its feature list on the existing
+tick.
 
 ## Specs
 
@@ -129,6 +134,33 @@ is `409 illegal_transition`. Specs are excluded from `progress`/`byStatus`,
 `GET /api/ready`, and claim selection, so `?status=in_review` never returns one.
 The GitHub webhook answers `200 {"ok":true,"ignored":true}` for a spec pull
 request and records no event.
+
+## Features
+
+A project carries a numbered feature plan: `F1`, `F2`, ... assigned per project
+at creation. A feature is independent of issues, claims, project progress, and
+the board; it exists to plan work. Its statuses are `planned`, `in_progress`, and
+`done`, with one closed graph: `planned -> in_progress`,
+`in_progress -> planned | done`, and `done -> in_progress`. A feature payload
+carries `id`, `projectId`, `projectKey`, `number`, `title`, `description`,
+`status`, `allowedTransitions`, `createdAt`, and `updatedAt`;
+`allowedTransitions` lists the successors the current status allows.
+
+Any authenticated actor, human or agent, may create and list features. `title`
+is trimmed to 1 to 200 characters and `description` is plain text, empty
+allowed, up to 20,000 characters. Only a human may move a feature: an agent or
+`git` move is `403 forbidden_transition`, as is a `git` or `system` create.
+An unknown project or feature number is `404 not_found`; an edge outside the
+graph is `409 illegal_transition`; a bad title, description, status, or missing
+field is `400 validation`. The number segment must be a positive integer, so a
+malformed segment is a route 404.
+
+`GET /api/projects/:key/features?status=planned|in_progress|done` returns
+`{ features }` in number order; the status filter is optional.
+`POST /api/projects/:key/features` takes `{ title, description? }` and returns
+`201 { feature }`. `PATCH /api/projects/:key/features/:number` takes
+`{ status }` and returns `{ feature }`; it is human only. Deleting a project
+cascades to its features.
 
 ## Labels and relations
 
@@ -161,7 +193,10 @@ Issues in archived projects are never ready.
 | `POST` | `/api/projects` | human only | `201 { project }` |
 | `GET` | `/api/projects/:key` | human or agent | `{ project }` with progress |
 | `PATCH` | `/api/projects/:key` | human only | `{ project }`; `name`, `summary`, `description`, `status`, `priority`, `startDate`, `targetDate`, `archived`; `null` clears priority or a date, and a `key` field is `validation` |
-| `DELETE` | `/api/projects/:key` | human only | `204`; body `{ confirmKey }` must repeat the key; removes the project with its issues, events, labels, and relations |
+| `DELETE` | `/api/projects/:key` | human only | `204`; body `{ confirmKey }` must repeat the key; removes the project with its issues, events, labels, relations, and features |
+| `GET` | `/api/projects/:key/features` | human or agent | `{ features }` in number order; optional `status=planned\|in_progress\|done` |
+| `POST` | `/api/projects/:key/features` | human or agent | `201 { feature }`; `{ title, description? }` |
+| `PATCH` | `/api/projects/:key/features/:number` | human only | `{ feature }`; `{ status }`, only along the closed graph |
 | `GET` | `/api/issues` | human or agent | `{ issues }`; optional `project` and `status` filters |
 | `POST` | `/api/issues` | human or agent | `201 { issue }`; `{ project, title, description?, priority?, status?, parent?, spec? }`; `spec: true` is human-only and forces `todo` |
 | `GET` | `/api/issues/:key` | human or agent | `{ issue, events, children }` |

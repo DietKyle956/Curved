@@ -40,8 +40,10 @@ const LEGACY_PASSKEY_ID = "acceptance-legacy";
 const EXPECTED_MCP_TOOLS = [
   "claim_next",
   "comment",
+  "create_feature",
   "create_issue",
   "get_issue",
+  "list_features",
   "list_ready",
   "mark_blocked",
   "release_claim",
@@ -681,6 +683,185 @@ async function cliLeg(databaseUrl) {
   );
   const alphaToken = tokenMatch[1];
 
+  // CRV-15: the numbered feature plan is a first-class CLI surface. A dedicated
+  // project keeps ${PROJECT_KEY} feature-free for the browser leg, which
+  // asserts the overview's empty state.
+  const featureProject = "FEA";
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["project", "add", featureProject, "Features"]),
+    "project add for features",
+    `created project ${featureProject} (Features)\n`,
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, [
+      "feature",
+      "add",
+      featureProject,
+      "First",
+      "feature",
+      "--description",
+      "Planned scope",
+    ]),
+    "feature add",
+    "created feature F1 (First feature)\n",
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["feature", "add", featureProject, "Second", "feature"]),
+    "feature add second",
+    "created feature F2 (Second feature)\n",
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["feature", "list", featureProject]),
+    "feature list",
+    "F1\tplanned\tFirst feature\nF2\tplanned\tSecond feature\n",
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, [
+      "feature",
+      "list",
+      featureProject,
+      "--status",
+      "planned",
+    ]),
+    "feature list --status",
+    "F1\tplanned\tFirst feature\nF2\tplanned\tSecond feature\n",
+  );
+  const listedFeatures = readCliJson(
+    leg,
+    await runCli(databaseUrl, ["feature", "list", featureProject, "--json"]),
+    "feature list --json",
+  );
+  assert(
+    leg,
+    Array.isArray(listedFeatures) && listedFeatures.length === 2,
+    `feature list --json returned ${JSON.stringify(truncate(JSON.stringify(listedFeatures)))}`,
+  );
+  assert(
+    leg,
+    listedFeatures[0]?.number === 1 &&
+      listedFeatures[0]?.status === "planned" &&
+      listedFeatures[0]?.title === "First feature" &&
+      listedFeatures[0]?.description === "Planned scope" &&
+      listedFeatures[0]?.projectKey === featureProject &&
+      JSON.stringify(listedFeatures[0]?.allowedTransitions) ===
+        JSON.stringify(["in_progress"]) &&
+      listedFeatures[1]?.number === 2 &&
+      listedFeatures[1]?.title === "Second feature",
+    `feature list --json returned ${JSON.stringify(truncate(JSON.stringify(listedFeatures)))}`,
+  );
+
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, [
+      "feature",
+      "move",
+      featureProject,
+      "1",
+      "in_progress",
+    ]),
+    "feature move in_progress",
+    "moved F1 to in_progress\n",
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["feature", "move", featureProject, "1", "done"]),
+    "feature move done",
+    "moved F1 to done\n",
+  );
+  expectFailure(
+    leg,
+    await runCli(databaseUrl, ["feature", "move", featureProject, "2", "done"]),
+    "feature move planned to done",
+    1,
+    "illegal_transition:",
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, [
+      "feature",
+      "list",
+      featureProject,
+      "--status",
+      "done",
+    ]),
+    "feature list --status done",
+    "F1\tdone\tFirst feature\n",
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, [
+      "feature",
+      "list",
+      featureProject,
+      "--status",
+      "planned",
+    ]),
+    "feature list --status planned after move",
+    "F2\tplanned\tSecond feature\n",
+  );
+  expectStdout(
+    leg,
+    await runCli(
+      databaseUrl,
+      [
+        "feature",
+        "add",
+        featureProject,
+        "Agent",
+        "plan",
+        "--as-agent",
+      ],
+      alphaToken,
+    ),
+    "feature add --as-agent",
+    "created feature F3 (Agent plan)\n",
+  );
+  const movedFeature = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "feature",
+      "move",
+      featureProject,
+      "3",
+      "in_progress",
+      "--json",
+    ]),
+    "feature move --json",
+  );
+  assert(
+    leg,
+    movedFeature?.number === 3 &&
+      movedFeature?.status === "in_progress" &&
+      JSON.stringify(movedFeature?.allowedTransitions) ===
+        JSON.stringify(["planned", "done"]),
+    `feature move --json returned ${JSON.stringify(truncate(JSON.stringify(movedFeature)))}`,
+  );
+  expectFailure(
+    leg,
+    await runCli(databaseUrl, [
+      "feature",
+      "move",
+      featureProject,
+      "nope",
+      "in_progress",
+    ]),
+    "feature move with a bad number",
+    2,
+    "feature number must be a positive integer",
+  );
+  expectFailure(
+    leg,
+    await runCli(databaseUrl, ["feature", "move", featureProject, "0", "done"]),
+    "feature move with a zero number",
+    2,
+    "feature number must be a positive integer",
+  );
+
   expectStdout(
     leg,
     await runCli(databaseUrl, [
@@ -1147,6 +1328,43 @@ async function mcpLeg(databaseUrl, alphaToken) {
     `get_issue parent children were ${JSON.stringify(mcpChildKeys)}, expected ${mcpChild.key}`,
   );
 
+  // CRV-15: an agent extends and reads a project's plan without touching its
+  // issues. No move tool exists, so the tool list assertion stays the only
+  // move authority the MCP surface could offer.
+  const mcpFeature = toolPayload(
+    await callTool(6, "create_feature", {
+      project: mcpProject,
+      title: "MCP planned feature",
+      description: "Added through the feature tool",
+    }),
+    "create_feature",
+  );
+  assert(
+    leg,
+    mcpFeature?.projectKey === mcpProject &&
+      mcpFeature?.number === 1 &&
+      mcpFeature?.status === "planned" &&
+      mcpFeature?.description === "Added through the feature tool" &&
+      JSON.stringify(mcpFeature?.allowedTransitions) ===
+        JSON.stringify(["in_progress"]),
+    `create_feature returned ${JSON.stringify(truncate(JSON.stringify(mcpFeature)))}`,
+  );
+  const mcpFeatures = toolPayload(
+    await callTool(7, "list_features", {
+      project: mcpProject,
+      status: "planned",
+    }),
+    "list_features",
+  );
+  const mcpFeatureNumbers = Array.isArray(mcpFeatures?.features)
+    ? mcpFeatures.features.map((feature) => feature?.number)
+    : [];
+  assert(
+    leg,
+    JSON.stringify(mcpFeatureNumbers) === JSON.stringify([1]),
+    `list_features returned ${JSON.stringify(truncate(JSON.stringify(mcpFeatures)))}`,
+  );
+
   child.stdin.end();
   let exit;
   try {
@@ -1376,7 +1594,7 @@ async function closeSseStream(state) {
   await state.loop.catch(() => {});
 }
 
-async function httpLeg(server, databaseUrl) {
+async function httpLeg(server, databaseUrl, alphaToken) {
   const leg = "http+sse";
   const { baseUrl, uiToken } = server;
   const bearer = { authorization: `Bearer ${uiToken}` };
@@ -1474,8 +1692,245 @@ async function httpLeg(server, databaseUrl) {
       body: JSON.stringify({ key, name }),
       signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
     });
-    return { status: response.status, raw: await response.text() };
+    const raw = await response.text();
+    let body = null;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      body = null;
+    }
+    return { status: response.status, body, raw };
   };
+
+  // CRV-15: the feature routes share the issues_changed channel. This project
+  // holds the feature checks so ${PROJECT_KEY} stays feature-free for the
+  // browser leg's empty-state assertion, while both a feature insert and a
+  // status move still prove they wake the open stream with their project id.
+  const postFeature = async (projectKey, body, headers = bearer) => {
+    const response = await fetch(
+      `${baseUrl}/api/projects/${projectKey}/features`,
+      {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+      },
+    );
+    const raw = await response.text();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+    return { status: response.status, body: parsed, raw };
+  };
+  const patchFeature = async (projectKey, number, status, headers = bearer) => {
+    const response = await fetch(
+      `${baseUrl}/api/projects/${projectKey}/features/${number}`,
+      {
+        method: "PATCH",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ status }),
+        signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+      },
+    );
+    const raw = await response.text();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+    return { status: response.status, body: parsed, raw };
+  };
+
+  const featureProject = "HFE";
+  const featureProjectCreated = await createProject(featureProject, "Http features");
+  assert(
+    leg,
+    featureProjectCreated.status === 201,
+    `POST /api/projects ${featureProject} returned ${featureProjectCreated.status}: ${truncate(featureProjectCreated.raw)}`,
+  );
+  const featureProjectId = featureProjectCreated.body?.project?.id;
+  assert(
+    leg,
+    Number.isInteger(featureProjectId),
+    `POST /api/projects ${featureProject} returned no id: ${truncate(featureProjectCreated.raw)}`,
+  );
+
+  const featureCreateStartedAt = performance.now();
+  const featureCreated = await postFeature(featureProject, {
+    title: "Http planned feature",
+    description: "Feature description",
+  });
+  const featureCreateFinishedAt = performance.now();
+  assert(
+    leg,
+    featureCreated.status === 201,
+    `POST /api/projects/${featureProject}/features returned ${featureCreated.status}: ${truncate(featureCreated.raw)}`,
+  );
+  const createdFeature = featureCreated.body?.feature;
+  assert(
+    leg,
+    createdFeature?.projectId === featureProjectId &&
+      createdFeature?.projectKey === featureProject &&
+      createdFeature?.number === 1 &&
+      createdFeature?.title === "Http planned feature" &&
+      createdFeature?.description === "Feature description" &&
+      createdFeature?.status === "planned" &&
+      JSON.stringify(createdFeature?.allowedTransitions) ===
+        JSON.stringify(["in_progress"]) &&
+      typeof createdFeature?.createdAt === "string" &&
+      typeof createdFeature?.updatedAt === "string",
+    `POST /api/projects/${featureProject}/features returned ${JSON.stringify(truncate(JSON.stringify(createdFeature)))}`,
+  );
+  await waitForFrame(
+    stream,
+    (frame) =>
+      frame.event === "issues_changed" &&
+      frame.data.trim() === String(featureProjectId) &&
+      frame.at >= featureCreateStartedAt,
+    leg,
+    `issues_changed(${featureProjectId}) after the feature create`,
+    {
+      deadlineAt: featureCreateFinishedAt + SSE_CHANGE_TIMEOUT_MS,
+      timeoutMs: SSE_CHANGE_TIMEOUT_MS,
+    },
+  );
+
+  const cookieFeatureList = await fetch(
+    `${baseUrl}/api/projects/${featureProject}/features`,
+    {
+      headers: { cookie: cookiePair },
+      signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+    },
+  );
+  assert(
+    leg,
+    cookieFeatureList.status === 200,
+    `GET /api/projects/${featureProject}/features (session cookie) returned ${cookieFeatureList.status}`,
+  );
+  const cookieFeatureListBody = await cookieFeatureList.json();
+  assert(
+    leg,
+    Array.isArray(cookieFeatureListBody?.features) &&
+      cookieFeatureListBody.features.length === 1 &&
+      cookieFeatureListBody.features[0]?.number === 1,
+    `GET /api/projects/${featureProject}/features returned ${JSON.stringify(truncate(JSON.stringify(cookieFeatureListBody)))}`,
+  );
+
+  const plannedFeatureList = await fetch(
+    `${baseUrl}/api/projects/${featureProject}/features?status=planned`,
+    { headers: bearer, signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS) },
+  );
+  assert(
+    leg,
+    plannedFeatureList.status === 200,
+    `GET /api/projects/${featureProject}/features?status=planned returned ${plannedFeatureList.status}`,
+  );
+  const plannedFeatureListBody = await plannedFeatureList.json();
+  assert(
+    leg,
+    Array.isArray(plannedFeatureListBody?.features) &&
+      plannedFeatureListBody.features.length === 1,
+    `GET /api/projects/${featureProject}/features?status=planned returned ${JSON.stringify(truncate(JSON.stringify(plannedFeatureListBody)))}`,
+  );
+  const doneFeatureList = await fetch(
+    `${baseUrl}/api/projects/${featureProject}/features?status=done`,
+    { headers: bearer, signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS) },
+  );
+  assert(
+    leg,
+    doneFeatureList.status === 200,
+    `GET /api/projects/${featureProject}/features?status=done returned ${doneFeatureList.status}`,
+  );
+  const doneFeatureListBody = await doneFeatureList.json();
+  assert(
+    leg,
+    Array.isArray(doneFeatureListBody?.features) &&
+      doneFeatureListBody.features.length === 0,
+    `GET /api/projects/${featureProject}/features?status=done returned ${JSON.stringify(truncate(JSON.stringify(doneFeatureListBody)))}`,
+  );
+
+  const featureMoveStartedAt = performance.now();
+  const featureMoved = await patchFeature(featureProject, 1, "in_progress");
+  const featureMoveFinishedAt = performance.now();
+  assert(
+    leg,
+    featureMoved.status === 200,
+    `PATCH /api/projects/${featureProject}/features/1 returned ${featureMoved.status}: ${truncate(featureMoved.raw)}`,
+  );
+  assert(
+    leg,
+    featureMoved.body?.feature?.status === "in_progress" &&
+      JSON.stringify(featureMoved.body?.feature?.allowedTransitions) ===
+        JSON.stringify(["planned", "done"]),
+    `PATCH /api/projects/${featureProject}/features/1 returned ${JSON.stringify(truncate(JSON.stringify(featureMoved.body?.feature)))}`,
+  );
+  await waitForFrame(
+    stream,
+    (frame) =>
+      frame.event === "issues_changed" &&
+      frame.data.trim() === String(featureProjectId) &&
+      frame.at >= featureMoveStartedAt,
+    leg,
+    `issues_changed(${featureProjectId}) after the feature move`,
+    {
+      deadlineAt: featureMoveFinishedAt + SSE_CHANGE_TIMEOUT_MS,
+      timeoutMs: SSE_CHANGE_TIMEOUT_MS,
+    },
+  );
+
+  const agentFeature = await postFeature(
+    featureProject,
+    { title: "Agent planned feature" },
+    { authorization: `Bearer ${alphaToken}` },
+  );
+  assert(
+    leg,
+    agentFeature.status === 201,
+    `POST /api/projects/${featureProject}/features (agent) returned ${agentFeature.status}: ${truncate(agentFeature.raw)}`,
+  );
+  assert(
+    leg,
+    agentFeature.body?.feature?.number === 2 &&
+      agentFeature.body?.feature?.status === "planned",
+    `POST /api/projects/${featureProject}/features (agent) returned ${JSON.stringify(truncate(JSON.stringify(agentFeature.body?.feature)))}`,
+  );
+
+  const agentFeatureMove = await patchFeature(
+    featureProject,
+    2,
+    "done",
+    { authorization: `Bearer ${alphaToken}` },
+  );
+  assert(
+    leg,
+    agentFeatureMove.status === 403 &&
+      agentFeatureMove.body?.error?.code === "forbidden_transition",
+    `PATCH /api/projects/${featureProject}/features/2 (agent) returned ${agentFeatureMove.status}: ${truncate(agentFeatureMove.raw)}`,
+  );
+
+  const malformedFeatureNumber = await patchFeature(
+    featureProject,
+    "abc",
+    "in_progress",
+  );
+  assert(
+    leg,
+    malformedFeatureNumber.status === 404 &&
+      malformedFeatureNumber.body?.error?.code === "not_found",
+    `PATCH /api/projects/${featureProject}/features/abc returned ${malformedFeatureNumber.status}: ${truncate(malformedFeatureNumber.raw)}`,
+  );
+
+  const illegalFeatureMove = await patchFeature(featureProject, 2, "done");
+  assert(
+    leg,
+    illegalFeatureMove.status === 409 &&
+      illegalFeatureMove.body?.error?.code === "illegal_transition",
+    `PATCH /api/projects/${featureProject}/features/2 from planned to done returned ${illegalFeatureMove.status}: ${truncate(illegalFeatureMove.raw)}`,
+  );
 
   const hierarchyProject = "HIE";
   const hierarchyProjectCreated = await createProject(hierarchyProject, "Hierarchy");
@@ -1837,6 +2292,12 @@ async function httpLeg(server, databaseUrl) {
     tempIssue.code === 0,
     `issue add TMP exited ${tempIssue.code}: ${describe(tempIssue)}`,
   );
+  const tempFeature = await postFeature("TMP", { title: "Doomed feature" });
+  assert(
+    leg,
+    tempFeature.status === 201 && tempFeature.body?.feature?.number === 1,
+    `POST /api/projects/TMP/features returned ${tempFeature.status}: ${truncate(tempFeature.raw)}`,
+  );
 
   const tempDeleteResponse = await fetch(`${baseUrl}/api/projects/TMP`, {
     method: "DELETE",
@@ -1864,6 +2325,15 @@ async function httpLeg(server, databaseUrl) {
     leg,
     deletedIssue.status === 404,
     `GET /api/issues/TMP-1 after delete returned ${deletedIssue.status}`,
+  );
+  const deletedFeatureList = await fetch(
+    `${baseUrl}/api/projects/TMP/features`,
+    { headers: bearer, signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS) },
+  );
+  assert(
+    leg,
+    deletedFeatureList.status === 404,
+    `GET /api/projects/TMP/features after delete returned ${deletedFeatureList.status}`,
   );
   const tempRecreateResponse = await fetch(`${baseUrl}/api/projects`, {
     method: "POST",
@@ -2467,7 +2937,10 @@ async function main() {
     gate.currentLeg = "cli";
     let legChecks = checks;
     const alphaToken = await cliLeg(acceptanceUrl);
-    pass("cli", `${checks - legChecks} checks: queue lifecycle, busy lines, exit codes`);
+    pass(
+      "cli",
+      `${checks - legChecks} checks: queue lifecycle, busy lines, feature plan add/list/move, exit codes`,
+    );
 
     gate.currentLeg = "mcp";
     legChecks = checks;
@@ -2481,10 +2954,10 @@ async function main() {
 
     gate.currentLeg = "http+sse";
     legChecks = checks;
-    await httpLeg(server, acceptanceUrl);
+    await httpLeg(server, acceptanceUrl, alphaToken);
     pass(
       "http+sse",
-      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed for ${PROJECT_KEY}, project detail/PATCH/archive/DELETE`,
+      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE`,
     );
 
     gate.currentLeg = "webhook";
