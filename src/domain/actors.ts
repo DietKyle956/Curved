@@ -1,7 +1,11 @@
 import { ServiceError } from "./errors.ts";
 import { isActorType } from "./status.ts";
 import type { ActorType, Status } from "./status.ts";
-import { LEGAL_EDGES, TRANSITIONS } from "./transition.ts";
+import {
+  LEGAL_EDGES,
+  SPEC_LEGAL_EDGES,
+  transitionsFor,
+} from "./transition.ts";
 import type { StatusEdge } from "./transition.ts";
 
 /**
@@ -28,12 +32,27 @@ export const ACTOR_TRANSITIONS: Readonly<
   system: [],
 };
 
+/**
+ * Spec edges are human-only: agents and git never move a spec, and the system
+ * actor never moves anything.
+ */
+export const SPEC_ACTOR_TRANSITIONS: Readonly<
+  Record<ActorType, readonly StatusEdge[]>
+> = {
+  human: SPEC_LEGAL_EDGES,
+  agent: [],
+  git: [],
+  system: [],
+};
+
 export function actorMayTransition(
   actor: ActorType,
   from: Status,
   to: Status,
+  isSpec = false,
 ): boolean {
-  return ACTOR_TRANSITIONS[actor].some(
+  const matrix = isSpec ? SPEC_ACTOR_TRANSITIONS : ACTOR_TRANSITIONS;
+  return matrix[actor].some(
     ([edgeFrom, edgeTo]) => edgeFrom === from && edgeTo === to,
   );
 }
@@ -42,29 +61,32 @@ export interface TransitionContext {
   actor: ActorType;
   agent?: string | null;
   claimedBy?: string | null;
+  isSpec?: boolean;
 }
 
 /**
  * The legal successors of `from` that this actor may actually take now.
  * Agents see the claim edge only while the issue is unclaimed, and every other
- * agent edge only once the issue is claimed by that same agent.
+ * agent edge only once the issue is claimed by that same agent. Spec issues
+ * expose only the human spec graph.
  */
 export function allowedTransitions(
   from: Status,
   context: TransitionContext,
 ): Status[] {
+  const isSpec = context.isSpec === true;
   const agent = context.agent ?? null;
   const claimedBy = context.claimedBy ?? null;
   const agentOwns = agent !== null && claimedBy !== null && claimedBy === agent;
 
-  return TRANSITIONS[from].filter((to) => {
-    if (context.actor === "agent") {
+  return transitionsFor(isSpec)[from].filter((to) => {
+    if (!isSpec && context.actor === "agent") {
       if (from === "todo" && to === "in_progress") {
         return agent !== null && claimedBy === null;
       }
       return agentOwns && actorMayTransition("agent", from, to);
     }
-    return actorMayTransition(context.actor, from, to);
+    return actorMayTransition(context.actor, from, to, isSpec);
   });
 }
 

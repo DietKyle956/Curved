@@ -12,6 +12,12 @@ import {
 import type { Issue, IssueEvent } from "../src/domain/types.ts";
 import { createProject } from "../src/application/projects.ts";
 import type { Status } from "../src/domain/status.ts";
+import {
+  actorMayTransition,
+  allowedTransitions,
+} from "../src/domain/actors.ts";
+import { SPEC_TRANSITIONS } from "../src/domain/spec.ts";
+import { isLegalTransition } from "../src/domain/transition.ts";
 import { openTestDatabase, type TestDatabase } from "./helpers/db.ts";
 
 let testDb: TestDatabase;
@@ -457,4 +463,69 @@ test("moveIssue rejects unknown keys, statuses, actors, and mismatched agent ide
 
   const events = await testDb.ports.events.list(issue.id);
   assert.equal(events.length, 1);
+});
+
+test("the spec graph is exactly the three-status matrix with no backlog or review edges", () => {
+  assert.deepEqual(SPEC_TRANSITIONS.todo, ["in_progress"]);
+  assert.deepEqual(SPEC_TRANSITIONS.in_progress, ["todo", "done"]);
+  assert.deepEqual(SPEC_TRANSITIONS.done, ["todo"]);
+  assert.deepEqual(SPEC_TRANSITIONS.backlog, []);
+  assert.deepEqual(SPEC_TRANSITIONS.in_review, []);
+
+  assert.equal(isLegalTransition("todo", "in_progress", true), true);
+  assert.equal(isLegalTransition("in_progress", "done", true), true);
+  assert.equal(isLegalTransition("done", "todo", true), true);
+  assert.equal(isLegalTransition("todo", "backlog", true), false);
+  assert.equal(isLegalTransition("in_progress", "in_review", true), false);
+  assert.equal(isLegalTransition("in_review", "done", true), false);
+});
+
+test("spec edges belong to humans only for the domain actor matrix", () => {
+  for (const [from, to] of [
+    ["todo", "in_progress"],
+    ["in_progress", "todo"],
+    ["in_progress", "done"],
+    ["done", "todo"],
+  ] as const) {
+    assert.equal(actorMayTransition("human", from, to, true), true);
+    assert.equal(actorMayTransition("agent", from, to, true), false);
+    assert.equal(actorMayTransition("git", from, to, true), false);
+    assert.equal(actorMayTransition("system", from, to, true), false);
+  }
+});
+
+test("allowedTransitions hides every spec edge from agents and git", () => {
+  assert.deepEqual(
+    allowedTransitions("todo", {
+      actor: "human",
+      isSpec: true,
+      claimedBy: null,
+    }),
+    ["in_progress"],
+  );
+  assert.deepEqual(
+    allowedTransitions("in_progress", {
+      actor: "human",
+      isSpec: true,
+      claimedBy: null,
+    }),
+    ["todo", "done"],
+  );
+  assert.deepEqual(
+    allowedTransitions("todo", {
+      actor: "agent",
+      agent: "agent-1",
+      isSpec: true,
+      claimedBy: null,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    allowedTransitions("in_progress", {
+      actor: "git",
+      isSpec: true,
+      claimedBy: null,
+    }),
+    [],
+  );
 });

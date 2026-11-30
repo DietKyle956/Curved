@@ -11,11 +11,15 @@ export function mayMove(
   from: Status,
   to: Status,
   claimedBy: string | null,
+  isSpec = false,
 ): boolean {
   if (actor === "human") {
     return true;
   }
   if (actor === "agent") {
+    if (isSpec) {
+      return false;
+    }
     if (from === "todo" && to === "in_progress" && claimedBy === null) {
       return agent !== null;
     }
@@ -29,5 +33,5 @@ export function mayMove(
   if (actor === "system") {
     return false;
   }
-  return actorMayTransition(actor, from, to);
+  return actorMayTransition(actor, from, to, isSpec);
 }

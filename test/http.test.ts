@@ -843,6 +843,117 @@ test("PATCH updates an issue for humans and forbids agents", async () => {
   );
 });
 
+test("spec creation and PATCH rules over HTTP, plus progress exclusion", async () => {
+  await seedProject();
+
+  const created = await request(app, "/api/issues", {
+    method: "POST",
+    headers: { ...HUMAN_BEARER, ...JSON_HEADERS },
+    body: JSON.stringify({ project: "TAC", title: "Spec plan", spec: true }),
+  });
+  assert.equal(created.status, 201);
+  const spec = (await readJson<IssueResponse>(created)).issue;
+  assert.equal(spec.status, "todo");
+  assert.equal(spec.isSpec, true);
+  assert.deepEqual(spec.allowedTransitions, ["in_progress"]);
+
+  const badStatus = await request(app, "/api/issues", {
+    method: "POST",
+    headers: { ...HUMAN_BEARER, ...JSON_HEADERS },
+    body: JSON.stringify({
+      project: "TAC",
+      title: "Backlog spec",
+      spec: true,
+      status: "backlog",
+    }),
+  });
+  assert.equal(badStatus.status, 400);
+  assert.equal((await readJson<ErrorResponse>(badStatus)).error.code, "validation");
+
+  const agent = await createAgent(testDb.ports, "agent-1");
+  const agentSpec = await request(app, "/api/issues", {
+    method: "POST",
+    headers: { authorization: `Bearer ${agent.token}`, ...JSON_HEADERS },
+    body: JSON.stringify({ project: "TAC", title: "Agent spec", spec: true }),
+  });
+  assert.equal(agentSpec.status, 403);
+  assert.equal(
+    (await readJson<ErrorResponse>(agentSpec)).error.code,
+    "forbidden_transition",
+  );
+
+  const regular = await request(app, "/api/issues", {
+    method: "POST",
+    headers: { ...HUMAN_BEARER, ...JSON_HEADERS },
+    body: JSON.stringify({ project: "TAC", title: "Regular work" }),
+  });
+  assert.equal(regular.status, 201);
+  const regularIssue = (await readJson<IssueResponse>(regular)).issue;
+  assert.equal(regularIssue.isSpec, false);
+
+  const marked = await request(app, `/api/issues/${regularIssue.key}`, {
+    method: "PATCH",
+    headers: { ...HUMAN_BEARER, ...JSON_HEADERS },
+    body: JSON.stringify({ spec: true }),
+  });
+  assert.equal(marked.status, 200);
+  const markedIssue = (await readJson<IssueResponse>(marked)).issue;
+  assert.equal(markedIssue.isSpec, true);
+  assert.equal(markedIssue.status, "todo");
+  const markedTimeline = await readJson<IssueTimelineResponse>(
+    await request(app, `/api/issues/${regularIssue.key}`, {
+      headers: HUMAN_BEARER,
+    }),
+  );
+  assert.deepEqual(
+    markedTimeline.events.map((event) => event.kind),
+    ["created", "spec", "status"],
+  );
+
+  const unmark = await request(app, `/api/issues/${regularIssue.key}`, {
+    method: "PATCH",
+    headers: { ...HUMAN_BEARER, ...JSON_HEADERS },
+    body: JSON.stringify({ spec: false }),
+  });
+  assert.equal(unmark.status, 200);
+  const unmarkedIssue = (await readJson<IssueResponse>(unmark)).issue;
+  assert.equal(unmarkedIssue.isSpec, false);
+  assert.equal(unmarkedIssue.status, "todo");
+
+  const review = await createIssue(testDb.ports, {
+    project: "TAC",
+    title: "Review target",
+    status: "todo",
+  });
+  await request(app, `/api/issues/${review.key}/transition`, {
+    method: "POST",
+    headers: { ...HUMAN_BEARER, ...JSON_HEADERS },
+    body: JSON.stringify({ to: "in_progress" }),
+  });
+  await request(app, `/api/issues/${review.key}/transition`, {
+    method: "POST",
+    headers: { ...HUMAN_BEARER, ...JSON_HEADERS },
+    body: JSON.stringify({ to: "in_review" }),
+  });
+  const reviewSpec = await request(app, `/api/issues/${review.key}`, {
+    method: "PATCH",
+    headers: { ...HUMAN_BEARER, ...JSON_HEADERS },
+    body: JSON.stringify({ spec: true }),
+  });
+  assert.equal(reviewSpec.status, 400);
+  assert.equal(
+    (await readJson<ErrorResponse>(reviewSpec)).error.code,
+    "validation",
+  );
+
+  const project = await readJson<ProjectResponse>(
+    await request(app, "/api/projects/TAC", { headers: HUMAN_BEARER }),
+  );
+  assert.equal(project.project.progress.total, 2);
+  assert.equal(project.project.progress.byStatus.todo, 1);
+  assert.equal(project.project.progress.byStatus.in_review, 1);
+});
+
 test("transition moves an issue along legal edges and rejects illegal ones", async () => {
   await seedIssue("todo");
 

@@ -66,6 +66,7 @@ export interface IssueRecord {
   title: string;
   description: string;
   status: Status;
+  isSpec: boolean;
   priority: Priority;
   parentId: number | null;
   parentKey: string | null;
@@ -79,6 +80,7 @@ export interface IssueRecord {
 export interface LockedIssueRecord {
   id: number;
   status: Status;
+  isSpec: boolean;
   claimedBy: string | null;
   blockedReason: string | null;
 }
@@ -92,6 +94,7 @@ export interface IssueRepository {
     status: Status;
     priority: Priority;
     parentId: number | null;
+    isSpec: boolean;
   }): Promise<IssueRecord | null>;
   findById(id: number): Promise<IssueRecord | null>;
   findByKey(key: string): Promise<IssueRecord | null>;
@@ -105,6 +108,8 @@ export interface IssueRepository {
     description: string | null;
     priority: Priority | null;
   }): Promise<{ id: number } | null>;
+  /** Sets the spec flag without touching status or history. */
+  updateSpec(input: { id: number; isSpec: boolean }): Promise<void>;
   /** Sets status and claim column; a one-active-claim fence violation becomes ActiveClaimConflict. */
   updateStatus(input: { id: number; status: Status; claimedBy: string | null }): Promise<void>;
   /** Sets status todo, clears the claim, and records the blocked reason in one statement. */

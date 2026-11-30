@@ -47,13 +47,20 @@ Bare `curved help`, `curved --help`, and `curved -h` print the top-level usage.
   permanently, with its issues, timeline events, labels, and blocking relations;
   `--yes` is required and there is no restore, and the freed key can be reused.
 - `node src/composition/cli.ts issue add <PROJECT> <title...>
-  [--description <text>] [--priority <1-4>] [--status <status>] [--parent <KEY>]`
-  - create an issue; keys are assigned atomically.
+  [--description <text>] [--priority <1-4>] [--status <status>] [--parent <KEY>]
+  [--spec]` - create an issue; keys are assigned atomically. `--spec` creates a
+  human-owned spec in `todo`; any other explicit status is rejected.
 - `node src/composition/cli.ts issue list [PROJECT]` - list issues, optionally
-  scoped to one project; the fifth column is the blocked reason or `-`.
-- `node src/composition/cli.ts issue show <KEY>` - print the issue and its
-  timeline in ascending event order, plus its `labels`, `blocks`, and
-  `blocked_by`.
+  scoped to one project; the fifth column is the blocked reason or `-`, and the
+  sixth is `spec` or `-`.
+- `node src/composition/cli.ts issue show <KEY>` - print the issue, its `spec`
+  flag, and its timeline in ascending event order, plus its `labels`, `blocks`,
+  and `blocked_by`.
+- `node src/composition/cli.ts issue spec <KEY>` - mark a human-owned spec; a
+  Backlog issue moves to Todo in the same transaction, and In Review must move
+  first.
+- `node src/composition/cli.ts issue unspec <KEY>` - clear the spec flag and
+  leave the status unchanged.
 - `node src/composition/cli.ts issue comment <KEY> ( <body...> |
   --body-file <path> ) [--as-agent | --actor <type> [--agent <name>]]` - append
   a comment event to the timeline. `--body-file` reads the body from a file,
@@ -63,7 +70,9 @@ Bare `curved help`, `curved --help`, and `curved -h` print the top-level usage.
   `--actor`/`--agent`.
 - `node src/composition/cli.ts issue move <KEY> <status> [--body <text>]
   [--actor <type>] [--agent <name>]` - move an issue along a legal edge for the
-  given actor.
+  given actor. A spec allows only `todo -> in_progress`, `in_progress -> todo |
+  done`, and `done -> todo`, for humans; it cannot enter Done while a direct
+  child is open.
 - `node src/composition/cli.ts issue block <KEY> <reason...>` - block a claimed
   issue with a reason; returns it to `todo`, clears the claim, and appends a
   `blocked` event; requires `CURVED_AGENT_TOKEN`.

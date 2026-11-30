@@ -448,6 +448,11 @@ test("getProject reports progress across issue statuses", async () => {
 
   await createIssue(testDb.ports, { project: "TAC", title: "Backlog" });
   await createIssue(testDb.ports, { project: "TAC", title: "Todo", status: "todo" });
+  await createIssue(testDb.ports, {
+    project: "TAC",
+    title: "Spec plan",
+    spec: true,
+  });
 
   const inProgress = await createIssue(testDb.ports, {
     project: "TAC",

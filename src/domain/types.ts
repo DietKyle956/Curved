@@ -15,6 +15,8 @@ export interface Issue {
   title: string;
   description: string;
   status: Status;
+  /** True for a planning spec: human-only moves and no agent claims. */
+  isSpec: boolean;
   /** Transitions the reading actor may take from `status` right now. */
   allowedTransitions: Status[];
   priority: Priority;

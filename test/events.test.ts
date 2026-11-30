@@ -121,3 +121,23 @@ test("issue_events rejects deletes with SQLSTATE 23001 and keeps every event", a
     before.map((event) => event.id),
   );
 });
+
+test("the database accepts a spec event kind", async () => {
+  const issueId = await seedIssue();
+
+  const spec = await testDb.ports.events.append({
+    issueId,
+    kind: "spec",
+    actorType: "human",
+    body: "marked as spec",
+  });
+
+  const events = await testDb.ports.events.list(issueId);
+  const stored = events.find((event) => event.id === spec.id);
+  assert.ok(stored, "spec event missing from history");
+  assert.equal(stored.kind, "spec");
+  assert.equal(stored.actorType, "human");
+  assert.equal(stored.fromStatus, null);
+  assert.equal(stored.toStatus, null);
+  assert.equal(stored.body, "marked as spec");
+});

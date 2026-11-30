@@ -106,6 +106,30 @@ notification carrying the project id as `data`, and a `ping` every 25 seconds.
 One lazily opened shared `pg.Client` per app runs a single `LISTEN
 issues_changed` and fans notifications out to that app's subscribers.
 
+## Specs
+
+Issues carry `isSpec`. `POST /api/issues` accepts `spec: true` for a human, and
+`PATCH /api/issues/:key` accepts `spec: true|false` for a human. A spec is
+created in `todo`; any other explicit status is `400 validation`, and an agent
+token sending `spec: true` is `403 forbidden_transition`. Marking an existing
+issue keeps `todo`, `in_progress`, or `done`, moves a `backlog` issue to `todo`
+in the same transaction, and rejects `in_review` with `400 validation`. Marking a
+Done issue keeps it Done and seals its children against reopening until the spec
+is unmarked.
+Unmarking is allowed from any status and leaves the status unchanged. Both mark
+and unmark append a `spec` event; the backlog normalization then appends its own
+`status` event.
+
+A spec's legal moves are `todo -> in_progress`, `in_progress -> todo | done`, and
+`done -> todo`, for humans only. An agent or `git` move on a spec is
+`403 forbidden_transition`. A spec cannot enter `done` while a direct child is
+not `done` (`409 illegal_transition`, message lists the child keys); a new child
+under a `done` spec is `400 validation`, and reopening a child of a `done` spec
+is `409 illegal_transition`. Specs are excluded from `progress`/`byStatus`,
+`GET /api/ready`, and claim selection, so `?status=in_review` never returns one.
+The GitHub webhook answers `200 {"ok":true,"ignored":true}` for a spec pull
+request and records no event.
+
 ## Labels and relations
 
 Labels are per project: a label name is unique within its project, trimmed, 1 to
@@ -139,9 +163,9 @@ Issues in archived projects are never ready.
 | `PATCH` | `/api/projects/:key` | human only | `{ project }`; `name`, `summary`, `description`, `status`, `priority`, `startDate`, `targetDate`, `archived`; `null` clears priority or a date, and a `key` field is `validation` |
 | `DELETE` | `/api/projects/:key` | human only | `204`; body `{ confirmKey }` must repeat the key; removes the project with its issues, events, labels, and relations |
 | `GET` | `/api/issues` | human or agent | `{ issues }`; optional `project` and `status` filters |
-| `POST` | `/api/issues` | human or agent | `{ issue }` |
-| `GET` | `/api/issues/:key` | human or agent | `{ issue, events }` |
-| `PATCH` | `/api/issues/:key` | human only | `{ issue }`; `title`, `description`, `priority` |
+| `POST` | `/api/issues` | human or agent | `201 { issue }`; `{ project, title, description?, priority?, status?, parent?, spec? }`; `spec: true` is human-only and forces `todo` |
+| `GET` | `/api/issues/:key` | human or agent | `{ issue, events, children }` |
+| `PATCH` | `/api/issues/:key` | human only | `{ issue }`; `title`, `description`, `priority`, `spec`; `spec` appends a `spec` event and `project` is rejected |
 | `POST` | `/api/issues/:key/transition` | human or agent | `{ issue }` |
 | `POST` | `/api/issues/:key/comments` | human or agent | `{ event }` |
 | `POST` | `/api/issues/:key/block` | agent only | `{ issue }` |
@@ -215,8 +239,8 @@ Review; a draft is ignored until it is ready; `closed` moves it to Done only
 when the pull request merged. `closed` without a merge, every other action, and
 every other event are acknowledged with `200 {"ok":true,"ignored":true}` so
 GitHub does not retry the delivery. The same ignored response covers an unknown
-issue key, a key whose issue cannot take the move, and a replay of a move
-already made.
+issue key, a spec issue, a key whose issue cannot take the move, and a replay of
+a move already made.
 
 The issue key is read case-insensitively from the pull request branch
 (`head.ref`) first and from the pull request title second, taking the first

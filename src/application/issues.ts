@@ -7,7 +7,9 @@ import { nextClaimedBy } from "../domain/claim.ts";
 import { ServiceError } from "../domain/errors.ts";
 import { parseIssueKey } from "../domain/keys.ts";
 import { mayMove } from "../domain/move-policy.ts";
+import { isSealedSpec, unfinishedChildren } from "../domain/spec.ts";
 import { DEFAULT_PRIORITY, DEFAULT_STATUS } from "../domain/status.ts";
+import type { Status } from "../domain/status.ts";
 import { isLegalTransition } from "../domain/transition.ts";
 import { emptyMeta } from "../domain/types.ts";
 import type { Issue, IssueEvent, IssueRef } from "../domain/types.ts";
@@ -19,7 +21,7 @@ import {
 } from "../domain/validation.ts";
 import { hydrateIssue, toIssue } from "./issue-read-model.ts";
 import { ActiveClaimConflict } from "./ports.ts";
-import type { Ports, TransactionPorts } from "./ports.ts";
+import type { LockedIssueRecord, Ports, TransactionPorts } from "./ports.ts";
 
 export interface CreateIssueInput {
   project: string;
@@ -28,6 +30,8 @@ export interface CreateIssueInput {
   priority?: number;
   status?: string;
   parent?: string;
+  /** Creates a planning spec, which is human-only and always starts in todo. */
+  spec?: boolean;
   actor?: string;
 }
 
@@ -39,8 +43,29 @@ export async function createIssue(
   const title = validateTitle(input.title);
   const description = input.description ?? "";
   const priority = validatePriority(input.priority ?? DEFAULT_PRIORITY);
-  const status = validateStatus(input.status ?? DEFAULT_STATUS);
   const actor = validateActor(input.actor ?? "human");
+  const spec = input.spec === true;
+
+  let status: Status;
+  if (spec) {
+    if (actor !== "human") {
+      throw new ServiceError(
+        "forbidden_transition",
+        `actor "${actor}" may not create a spec issue`,
+      );
+    }
+    const requested =
+      input.status === undefined ? "todo" : validateStatus(input.status);
+    if (requested !== "todo") {
+      throw new ServiceError(
+        "validation",
+        `a spec issue must start in "todo", not "${requested}"`,
+      );
+    }
+    status = "todo";
+  } else {
+    status = validateStatus(input.status ?? DEFAULT_STATUS);
+  }
 
   return ports.transaction(async (tx) => {
     let parentId: number | null = null;
@@ -66,6 +91,15 @@ export async function createIssue(
           `parent issue "${parentKey}" is in project "${parent.projectKey}", not "${project}"`,
         );
       }
+      // Lock the parent before the insert so a concurrent spec-to-done move
+      // and a new child serialize instead of interleaving.
+      const lockedParent = await tx.issues.lockByKey(parentKey);
+      if (lockedParent !== null && isSealedSpec(lockedParent)) {
+        throw new ServiceError(
+          "validation",
+          `cannot add a child to spec "${parentKey}" while it is done`,
+        );
+      }
       parentId = parent.id;
     }
 
@@ -76,6 +110,7 @@ export async function createIssue(
       status,
       priority,
       parentId,
+      isSpec: spec,
     });
     if (created === null) {
       throw new ServiceError("not_found", `project "${project}" not found`);
@@ -129,13 +164,16 @@ export interface UpdateIssueInput {
   title?: string;
   description?: string;
   priority?: number;
+  /** Marks (true) or unmarks (false) the issue as a spec; humans only. */
+  spec?: boolean;
   actor?: string;
   agent?: string;
 }
 
 /**
  * Edits an issue's mutable fields. Field edits are not status history, so no
- * event is appended. Only humans may edit.
+ * event is appended; marking or unmarking a spec appends one `spec` event.
+ * Only humans may edit.
  */
 export async function updateIssue(
   ports: Ports,
@@ -151,11 +189,12 @@ export async function updateIssue(
   if (
     input.title === undefined &&
     input.description === undefined &&
-    input.priority === undefined
+    input.priority === undefined &&
+    input.spec === undefined
   ) {
     throw new ServiceError(
       "validation",
-      "at least one of title, description, or priority is required",
+      "at least one of title, description, priority, or spec is required",
     );
   }
 
@@ -166,6 +205,54 @@ export async function updateIssue(
   const key = parseIssueKey(input.key).key;
 
   return ports.transaction(async (tx) => {
+    const locked = await tx.issues.lockByKey(key);
+    if (locked === null) {
+      throw new ServiceError("not_found", `issue "${key}" not found`);
+    }
+
+    if (input.spec === true && !locked.isSpec) {
+      if (locked.status === "in_review") {
+        throw new ServiceError(
+          "validation",
+          `issue "${key}" cannot become a spec from "in_review"; move it first`,
+        );
+      }
+      await tx.issues.updateSpec({ id: locked.id, isSpec: true });
+      await tx.events.append({
+        issueId: locked.id,
+        kind: "spec",
+        actorType: "human",
+        fromStatus: null,
+        toStatus: null,
+        body: "marked as spec",
+      });
+      if (locked.status === "backlog") {
+        await tx.issues.updateStatus({
+          id: locked.id,
+          status: "todo",
+          claimedBy: nextClaimedBy("human", null, "todo", locked.claimedBy),
+        });
+        await tx.events.append({
+          issueId: locked.id,
+          kind: "status",
+          actorType: "human",
+          fromStatus: "backlog",
+          toStatus: "todo",
+          body: null,
+        });
+      }
+    } else if (input.spec === false && locked.isSpec) {
+      await tx.issues.updateSpec({ id: locked.id, isSpec: false });
+      await tx.events.append({
+        issueId: locked.id,
+        kind: "spec",
+        actorType: "human",
+        fromStatus: null,
+        toStatus: null,
+        body: "unmarked",
+      });
+    }
+
     const updated = await tx.issues.updateFields({
       key,
       title,
@@ -247,23 +334,70 @@ export async function moveIssue(
 
   try {
     return await ports.transaction(async (tx) => {
+      // Read the child's parent before locking so a reopen takes the parent
+      // lock first; the spec done guard takes the same order.
+      const pre = await tx.issues.findByKey(key);
+      if (pre === null) {
+        throw new ServiceError("not_found", `issue "${key}" not found`);
+      }
+      let parentLocked: LockedIssueRecord | null = null;
+      let parentKey: string | null = null;
+      if (to === "todo" && pre.parentId !== null) {
+        const parent = await tx.issues.findById(pre.parentId);
+        if (parent !== null) {
+          parentKey = parent.key;
+          parentLocked = await tx.issues.lockByKey(parent.key);
+        }
+      }
+
       const locked = await tx.issues.lockByKey(key);
       if (locked === null) {
         throw new ServiceError("not_found", `issue "${key}" not found`);
       }
 
       const from = locked.status;
-      if (!isLegalTransition(from, to)) {
+      if (locked.isSpec && actor !== "human") {
+        const who = agent === null ? actor : `${actor} "${agent}"`;
+        throw new ServiceError(
+          "forbidden_transition",
+          `${who} may not move spec issue "${key}"`,
+        );
+      }
+      if (!isLegalTransition(from, to, locked.isSpec)) {
         throw new ServiceError(
           "illegal_transition",
           `issue "${key}" cannot move from "${from}" to "${to}"`,
         );
       }
-      if (!mayMove(actor, agent, from, to, locked.claimedBy)) {
+      if (!mayMove(actor, agent, from, to, locked.claimedBy, locked.isSpec)) {
         const who = agent === null ? actor : `${actor} "${agent}"`;
         throw new ServiceError(
           "forbidden_transition",
           `${who} may not move issue "${key}" from "${from}" to "${to}"`,
+        );
+      }
+
+      if (locked.isSpec && to === "done") {
+        const unfinished = unfinishedChildren(
+          await tx.issues.listChildren(locked.id),
+        );
+        if (unfinished.length > 0) {
+          throw new ServiceError(
+            "illegal_transition",
+            `spec issue "${key}" cannot move to "done" while child issues ${unfinished.join(", ")} are not done`,
+          );
+        }
+      }
+      if (
+        from === "done" &&
+        to === "todo" &&
+        parentKey !== null &&
+        parentLocked !== null &&
+        isSealedSpec(parentLocked)
+      ) {
+        throw new ServiceError(
+          "illegal_transition",
+          `issue "${key}" cannot reopen while its parent spec "${parentKey}" is done`,
         );
       }
 

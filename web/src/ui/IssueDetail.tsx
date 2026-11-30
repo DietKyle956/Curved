@@ -1,8 +1,8 @@
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols | L<start>-<end>
-// timeline + skeleton | EventIcon, TimelineEvent, DetailSkeleton | L54-154
-// detail panel | IssueDetailProps, IssueDetail | L156-730
-// relation rows | RelationRow, IssueChildrenRow | L732-814
+// timeline + skeleton | EventIcon, TimelineEvent, DetailSkeleton | L55-158
+// detail panel | IssueDetailProps, IssueDetail | L159-799
+// relation rows | RelationRow, IssueChildrenRow | L800-886
 
 import {
   ArrowUUpLeft,
@@ -25,6 +25,7 @@ import {
   EVENT_LABEL,
   EVENT_TONE,
   PRIORITY_LABEL,
+  SPEC_BADGE,
   STATUS_LABEL,
   absoluteTime,
   eventDetail,
@@ -74,6 +75,8 @@ function EventIcon({ kind }: { kind: EventKind }) {
       return <Tag className={className} aria-hidden="true" />;
     case "relation":
       return <LinkSimple className={className} aria-hidden="true" />;
+    case "spec":
+      return <Sparkle className={className} aria-hidden="true" />;
   }
 }
 
@@ -176,6 +179,7 @@ interface IssueDetailProps {
     relations: { blocks: string[]; blockedBy: string[] },
   ) => Promise<boolean>;
   onUnblock: (key: string) => Promise<boolean>;
+  onSetSpec: (key: string, spec: boolean) => Promise<boolean>;
 }
 
 export function IssueDetail({
@@ -195,6 +199,7 @@ export function IssueDetail({
   onSetLabels,
   onSaveRelations,
   onUnblock,
+  onSetSpec,
 }: IssueDetailProps) {
   const reduce = useReducedMotion();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -212,8 +217,13 @@ export function IssueDetail({
   const [savingLabels, setSavingLabels] = useState(false);
   const [editingRelations, setEditingRelations] = useState(false);
   const [unblocking, setUnblocking] = useState(false);
+  const [savingSpec, setSavingSpec] = useState(false);
 
   const issue = timeline?.issue ?? null;
+  const children = timeline?.children ?? [];
+  const unfinishedChildren = children.filter((child) => child.status !== "done");
+  const doneChildren = children.length - unfinishedChildren.length;
+  const doneBlocked = issue?.isSpec === true && unfinishedChildren.length > 0;
 
   useEffect(() => {
     setEditing(false);
@@ -305,6 +315,15 @@ export function IssueDetail({
     setUnblocking(false);
   }
 
+  async function toggleSpec(): Promise<void> {
+    if (issue === null) {
+      return;
+    }
+    setSavingSpec(true);
+    await onSetSpec(issue.key, !issue.isSpec);
+    setSavingSpec(false);
+  }
+
   return (
     <Modal
       open
@@ -316,6 +335,14 @@ export function IssueDetail({
     >
       <header className="flex min-h-12 shrink-0 items-center gap-2 border-b border-line px-4 pt-[env(safe-area-inset-top)] sm:min-h-14 sm:pt-0">
         <span className="font-mono text-[11px] text-fg">{issueKey}</span>
+        {issue?.isSpec === true ? (
+          <span
+            data-testid="issue-detail-spec-badge"
+            className="rounded-ui border border-spice/30 bg-spice/10 px-1 py-px font-mono text-[9px] leading-none tracking-[0.06em] text-spice uppercase"
+          >
+            {SPEC_BADGE}
+          </span>
+        ) : null}
         {issue !== null ? <StatusChip status={issue.status} /> : null}
         <div className="ml-auto flex items-center gap-1">
           {issue !== null && !editing ? (
@@ -429,7 +456,11 @@ export function IssueDetail({
                     </button>
                   )}
                   <PriorityMark priority={issue.priority} showLabel />
-                  {issue.claimedBy !== null ? (
+                  {issue.isSpec ? (
+                    <span className="ml-auto font-mono text-[9.5px] text-fg-muted">
+                      {doneChildren}/{children.length} children done
+                    </span>
+                  ) : issue.claimedBy !== null ? (
                     <span className="ml-auto inline-flex items-center gap-1.5">
                       <AgentMark name={issue.claimedBy} active />
                       <span className="text-[10.5px] text-fg-secondary">
@@ -504,7 +535,17 @@ export function IssueDetail({
                           variant="secondary"
                           size="sm"
                           loading={moving === status}
-                          disabled={moving !== null}
+                          disabled={
+                            moving !== null ||
+                            (status === "done" && doneBlocked)
+                          }
+                          title={
+                            status === "done" && doneBlocked
+                              ? `Children not done: ${unfinishedChildren
+                                  .map((child) => child.key)
+                                  .join(", ")}`
+                              : undefined
+                          }
                           onClick={() => void transition(status)}
                           data-testid={"transition-" + status}
                           data-status={status}
@@ -514,6 +555,33 @@ export function IssueDetail({
                       ))
                     )}
                   </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      loading={savingSpec}
+                      disabled={moving !== null}
+                      onClick={() => void toggleSpec()}
+                      data-testid="issue-spec-toggle"
+                    >
+                      {issue.isSpec ? "Unmark spec" : "Mark as spec"}
+                    </Button>
+                    {issue.isSpec && children.length > 0 ? (
+                      <span className="font-mono text-[9px] text-fg-muted">
+                        {children.filter((child) => child.status === "done").length}/
+                        {children.length} children done
+                      </span>
+                    ) : null}
+                  </div>
+                  {doneBlocked ? (
+                    <p
+                      data-testid="issue-spec-done-guard"
+                      className="mt-2 text-[10.5px] leading-relaxed text-fg-muted"
+                    >
+                      Done is available once every child is done:
+                      {unfinishedChildren.map((child) => ` ${child.key}`).join(",")}
+                    </p>
+                  ) : null}
                   <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[9px] text-fg-muted">
                     <span>created {relativeTime(issue.createdAt)}</span>
                     <span>updated {relativeTime(issue.updatedAt)}</span>
@@ -651,7 +719,7 @@ export function IssueDetail({
                       onOpen={onOpenIssueKey}
                     />
                     <IssueChildrenRow
-                      children={timeline?.children ?? []}
+                      children={children}
                       onOpen={onOpenIssueKey}
                     />
                   </div>
@@ -790,6 +858,10 @@ function IssueChildrenRow({
         <span className="text-[11px] text-fg-muted">None</span>
       ) : (
         <div className="flex flex-col gap-1">
+          <span className="font-mono text-[9.5px] text-fg-muted">
+            {children.filter((child) => child.status === "done").length}/
+            {children.length} done
+          </span>
           {children.map((child) => (
             <button
               key={child.key}

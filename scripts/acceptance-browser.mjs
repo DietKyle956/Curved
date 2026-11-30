@@ -11,10 +11,10 @@
 // reporting | fail, success | L973-1053
 // polling assertions | waitForBodyMatch, assertStatusTabs, waitForStableBox, readPaletteOptions, runPaletteAction, goToBoardFor | L1055-1418
 // sign-in only | signinOnlyFlow | L1420-1475
-// main: setup + projects | main, phase:"validate environment"@1478, phase:"sign in"@1526, phase:"check mobile board"@1532, phase:"archived project hidden from switcher"@1561, phase:"create project"@1656, phase:"edit project status"@1692, phase:"archive project for delete"@1785, phase:"delete project"@1793 | L1477-1809
-// main: palette + issue | phase:"palette key search"@1819, phase:"create issue"@1948, phase:"add block through relations dialog"@2034, phase:"remove blocker through relations dialog"@2084 | L1810-2153
-// main: realtime + passkeys | phase:"comment propagation"@2155, phase:"open parent from hierarchy"@2178, phase:"register passkey"@2198, phase:"passkey sign-in"@2258 | L2154-2305
-// entry point | line:"hard timeout after"@2307, line:"main().catch"@2310 | L2306-2312
+// main: setup + projects | main, phase:"validate environment"@1478, phase:"sign in"@1528, phase:"check mobile board"@1534, phase:"archived project hidden from switcher"@1563, phase:"create project"@1658, phase:"edit project status"@1694, phase:"archive project for delete"@1787, phase:"delete project"@1795 | L1477-1812
+// main: palette + issue | phase:"palette key search"@1821, phase:"create issue"@1950, phase:"add block through relations dialog"@2036, phase:"remove blocker through relations dialog"@2086 | L1813-2155
+// main: realtime + passkeys | phase:"comment propagation"@2157, phase:"open parent from hierarchy"@2180, phase:"check spec detail"@2199, phase:"register passkey"@2257, phase:"passkey sign-in"@2317 | L2156-2350
+// entry point | line:"hard timeout after"@2366, line:"main().catch"@2369 | L2351-2371
 // Browser leg of the LAS-155 acceptance gate.
 //
 // A dependency-free Chromium driver over the DevTools Protocol. It signs in,
@@ -1482,6 +1482,8 @@ async function main() {
   const signinOnly = process.env.ACCEPTANCE_SIGNIN_ONLY === "1";
   const uiToken = signinOnly ? "" : readEnv("ACCEPTANCE_UI_TOKEN");
   const projectKey = signinOnly ? "" : readEnv("ACCEPTANCE_PROJECT_KEY");
+  const specKey = signinOnly ? "" : readEnv("ACCEPTANCE_SPEC_KEY");
+  const specChildKey = signinOnly ? "" : readEnv("ACCEPTANCE_SPEC_CHILD_KEY");
 
   state.phase = "launch chromium";
   const webSocketUrl = await launchChromium();
@@ -2191,6 +2193,63 @@ async function main() {
     );
     await sleep(50);
   }
+
+  // CRV-13: a spec renders its badge, offers only the three-status graph, and
+  // disables Done while a direct child is unfinished.
+  state.phase = "check spec detail";
+  await tabA.navigate(
+    `${baseUrl}/p/${encodeURIComponent(projectKey)}/i/${encodeURIComponent(specKey)}`,
+  );
+  await tabA.waitFor(ISSUE_DETAIL, 20_000);
+  await tabA.waitFor('[data-testid="issue-detail-spec-badge"]', 10_000);
+  const specBadgeText = String(
+    await tabA.text('[data-testid="issue-detail-spec-badge"]'),
+  );
+  assert(
+    specBadgeText.toLowerCase().includes("spec"),
+    `spec badge read ${JSON.stringify(specBadgeText)}, expected it to name a spec`,
+  );
+  const specControls = await tabA.evaluate(
+    `(() => {
+      const buttons = Array.from(
+        document.querySelectorAll('[data-testid^="transition-"]'),
+      );
+      return {
+        statuses: buttons.map((button) => button.getAttribute("data-status")),
+        doneDisabled:
+          document.querySelector('[data-testid="transition-done"]')?.disabled ??
+          null,
+        guard: String(
+          document.querySelector('[data-testid="issue-spec-done-guard"]')
+            ?.textContent ?? "",
+        ),
+      };
+    })()`,
+  );
+  assert(
+    specControls !== null && typeof specControls === "object",
+    "could not read the spec status controls",
+  );
+  const specStatuses = Array.isArray(specControls.statuses)
+    ? specControls.statuses
+    : [];
+  assert(
+    specStatuses.length === 2 &&
+      specStatuses.includes("todo") &&
+      specStatuses.includes("done") &&
+      !specStatuses.includes("in_review") &&
+      !specStatuses.includes("backlog"),
+    `spec detail offered statuses ${JSON.stringify(specStatuses)}, expected exactly todo and done`,
+  );
+  assert(
+    specControls.doneDisabled === true,
+    `spec Done button disabled state was ${JSON.stringify(specControls.doneDisabled)}, expected true while ${specChildKey} is open`,
+  );
+  assert(
+    typeof specControls.guard === "string" &&
+      specControls.guard.includes(specChildKey),
+    `spec Done guard text ${JSON.stringify(specControls.guard)} omits the open child ${specChildKey}`,
+  );
 
   // Passkey leg: register a credential through the CDP virtual authenticator,
   // sign out, then sign back in without the UI token. The board is reloaded

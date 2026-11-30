@@ -143,6 +143,7 @@ export const EVENT_LABEL: Record<EventKind, string> = {
   unblocked: "unblocked this issue",
   labels: "changed labels",
   relation: "changed a relation",
+  spec: "changed the spec flag",
 };
 
 export const EVENT_TONE: Record<EventKind, string> = {
@@ -156,7 +157,11 @@ export const EVENT_TONE: Record<EventKind, string> = {
   unblocked: "text-oasis",
   labels: "text-fg-muted",
   relation: "text-fg-muted",
+  spec: "text-fg-muted",
 };
+
+/** Badge text for a spec card and detail header. */
+export const SPEC_BADGE = "spec";
 
 export function initials(name: string): string {
   const words = name
@@ -284,6 +289,9 @@ export function eventDetail(event: {
     return event.body;
   }
   if (event.kind === "review_submitted") {
+    return event.body;
+  }
+  if (event.kind === "spec") {
     return event.body;
   }
   if (event.kind === "status" && event.fromStatus !== null && event.toStatus !== null) {

@@ -151,6 +151,7 @@ export interface Workspace {
     fields: { title?: string; description?: string; priority?: Priority },
   ): Promise<boolean>;
   setLabels(key: string, labels: string[]): Promise<boolean>;
+  setSpec(key: string, spec: boolean): Promise<boolean>;
   setRelations(
     key: string,
     relations: { blocks: string[]; blockedBy: string[] },
@@ -576,6 +577,7 @@ export function useWorkspace({
           priority: input.priority,
           status: input.status,
           parent: input.parent,
+          spec: input.spec,
         });
         if (input.labels.length > 0) {
           try {
@@ -995,6 +997,15 @@ export function useWorkspace({
     [api, run],
   );
 
+  const setSpec = useCallback(
+    (key: string, spec: boolean): Promise<boolean> =>
+      run(
+        () => api.updateIssue(key, { spec }),
+        spec ? `Marked ${key} as a spec` : `Unmarked ${key} as a spec`,
+      ),
+    [api, run],
+  );
+
   const setRelations = useCallback(
     async (
       key: string,
@@ -1135,6 +1146,7 @@ export function useWorkspace({
     comment,
     updateIssue,
     setLabels,
+    setSpec,
     setRelations,
 
     dismissToast,

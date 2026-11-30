@@ -19,6 +19,7 @@ interface IssueRow extends QueryResultRow {
   title: string;
   description: string;
   status: Status;
+  is_spec: boolean;
   priority: Priority;
   parent_id: number | null;
   parent_key: string | null;
@@ -38,6 +39,7 @@ interface IssueRefRow extends QueryResultRow {
 interface LockedIssueRow extends QueryResultRow {
   id: number;
   status: Status;
+  is_spec: boolean;
   claimed_by: string | null;
   blocked_reason: string | null;
 }
@@ -51,7 +53,7 @@ interface KeyRow extends QueryResultRow {
 }
 
 const ISSUE_COLUMNS = `i.id, i.project_id, p.key as project_key, i.number, i.key, i.title, i.description,
-       i.status, i.priority, i.parent_id, pi.key as parent_key, i.blocked_reason, i.claimed_by,
+       i.status, i.is_spec, i.priority, i.parent_id, pi.key as parent_key, i.blocked_reason, i.claimed_by,
        i.created_at, i.updated_at`;
 
 function toRecord(row: IssueRow): IssueRecord {
@@ -64,6 +66,7 @@ function toRecord(row: IssueRow): IssueRecord {
     title: row.title,
     description: row.description,
     status: row.status,
+    isSpec: row.is_spec,
     priority: row.priority,
     parentId: row.parent_id,
     parentKey: row.parent_key,
@@ -78,6 +81,7 @@ function toLockedRecord(row: LockedIssueRow): LockedIssueRecord {
   return {
     id: row.id,
     status: row.status,
+    isSpec: row.is_spec,
     claimedBy: row.claimed_by,
     blockedReason: row.blocked_reason,
   };
@@ -93,11 +97,11 @@ export function createIssueRepository(db: Db): IssueRepository {
          where key = $1
          returning id, key, next_number - 1 as number
        )
-       insert into issues (project_id, number, key, title, description, status, priority, parent_id)
+       insert into issues (project_id, number, key, title, description, status, priority, parent_id, is_spec)
        select allocated.id,
               allocated.number,
               allocated.key || '-' || allocated.number,
-              $2, $3, $4, $5, $6
+              $2, $3, $4, $5, $6, $7
        from allocated
        returning id`,
         [
@@ -107,6 +111,7 @@ export function createIssueRepository(db: Db): IssueRepository {
           input.status,
           input.priority,
           input.parentId,
+          input.isSpec,
         ],
       );
       if (created === null) {
@@ -164,7 +169,7 @@ export function createIssueRepository(db: Db): IssueRepository {
 
     async lockByKey(key: string): Promise<LockedIssueRecord | null> {
       const row = await db.one<LockedIssueRow>(
-        `select id, status, claimed_by, blocked_reason from issues where key = $1 for update`,
+        `select id, status, is_spec, claimed_by, blocked_reason from issues where key = $1 for update`,
         [key],
       );
       return row === null ? null : toLockedRecord(row);
@@ -196,6 +201,13 @@ export function createIssueRepository(db: Db): IssueRepository {
         [input.key, input.title, input.description, input.priority],
       );
       return updated === null ? null : { id: updated.id };
+    },
+
+    async updateSpec(input): Promise<void> {
+      await db.query(
+        `update issues set is_spec = $2, updated_at = now() where id = $1`,
+        [input.id, input.isSpec],
+      );
     },
 
     async updateStatus(input): Promise<void> {
@@ -230,6 +242,7 @@ export function createIssueRepository(db: Db): IssueRepository {
      join projects p on p.id = i.project_id
      left join issues pi on pi.id = i.parent_id
      where i.status = 'todo'
+       and not i.is_spec
        and p.archived_at is null
        and i.blocked_reason is null
        and not exists (
@@ -251,6 +264,7 @@ export function createIssueRepository(db: Db): IssueRepository {
   from issues i
   join projects p on p.id = i.project_id
   where i.status = 'todo'
+    and not i.is_spec
     and p.archived_at is null
     and i.blocked_reason is null
     and not exists (

@@ -25,6 +25,12 @@ directly, not over HTTP. It never runs SQL itself.
 - Agents may take only `todo -> in_progress` (claim an unclaimed issue),
   `in_progress -> in_review`, and `in_progress -> todo` on their own claim.
   Every other edge belongs to a human or to git.
+- Specs are human-only planning issues (`isSpec`). A spec allows only
+  `todo -> in_progress`, `in_progress -> todo | done`, and `done -> todo`;
+  agents and git cannot create, mark, move, review, or claim one. A spec cannot
+  enter Done while a direct child is not Done, a Done spec rejects new children,
+  and a child of a Done spec cannot be reopened. Specs never appear in
+  `list_ready`/`claim_next`, project progress, or board counts.
 - One active claim per agent, globally: an issue in `in_progress` or
   `in_review` claimed by you blocks a second claim with `agent_busy` naming
   that key.
@@ -84,16 +90,22 @@ directly, not over HTTP. It never runs SQL itself.
 ## Issues
 
 - `issue add <PROJECT> <title...> [--description <text>] [--priority <1-4>]
-  [--status <status>] [--parent <KEY>]` creates an issue. Title is trimmed to
-  1..500; status defaults to `backlog`; priority defaults to 3; `--status todo`
-  is what makes an issue claimable; a parent must be in the same project.
+  [--status <status>] [--parent <KEY>] [--spec]` creates an issue. Title is
+  trimmed to 1..500; status defaults to `backlog`; priority defaults to 3;
+  `--status todo` is what makes an issue claimable; a parent must be in the
+  same project. `--spec` is human-only, starts in `todo`, and rejects any other
+  explicit status.
 - `issue list [PROJECT]` prints tab-separated
-  `key status priority title blocked_reason`, with `-` for no reason.
-- `issue show <KEY>` prints `key`, `status`, `priority`, `title`,
+  `key status priority title blocked_reason spec`, with `-` for no reason or
+  not a spec.
+- `issue show <KEY>` prints `key`, `status`, `spec`, `priority`, `title`,
   `description`, `parent`, `children` and one indented row per child,
   `labels`, `blocks`, `blocked_by`, `blocked_reason`, `claimed_by`,
   `created_at`, `updated_at`, then `timeline:` and one row per event as
   `id kind actor_type created_at body` with `-` for a null body.
+- `issue spec <KEY>` marks a human-owned spec; a Backlog issue normalizes to
+  Todo in the same transaction, and an In Review issue must move first.
+- `issue unspec <KEY>` clears the spec flag and leaves status unchanged.
 - `issue comment <KEY> ( <body...> | --body-file <path> ) [--as-agent | --actor
   <agent|human|git|system> [--agent <name>]]` appends a comment event. The
   default actor is `human`; the body is trimmed and must not be empty.
@@ -104,7 +116,9 @@ directly, not over HTTP. It never runs SQL itself.
 - `issue move <KEY> <status> [--body <text>] [--actor <agent|human|git|system>]
   [--agent <name>]` takes only a legal edge and only an edge the actor may
   take. The default actor is `human`; an agent actor may take only the three
-  agent edges and only on its own claim.
+  agent edges and only on its own claim. A spec takes only the three spec edges
+  and only from a human; its Done edge is rejected while a direct child is
+  open.
 - `issue block <KEY> <reason...>` is agent-only and needs
   `CURVED_AGENT_TOKEN`. It requires the caller's `in_progress` claim; the
   trimmed reason is 1..2000; the issue returns to `todo`, the claim clears, and

@@ -248,6 +248,7 @@ export function AppView({ workspace }: { workspace: Workspace }) {
                 onSetLabels={workspace.setLabels}
                 onSaveRelations={workspace.setRelations}
                 onUnblock={workspace.unblock}
+                onSetSpec={workspace.setSpec}
               />
             ) : null}
           </div>

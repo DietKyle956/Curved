@@ -65,7 +65,9 @@ runs every leg against it:
   `project delete` with its `--yes` refusal and a freed key, then `agent add`,
   `issue add`, `ready` with its busy
   line, `claim`, a second claim returning `agent_busy`, `review`, a human
-  `issue move` to done, and the `no_ready_issue` exit code.
+  `issue move` to done, and the `no_ready_issue` exit code; then `issue add
+  --spec` with a child, the child-key error when moving the spec to Done early,
+  the child's normal completion, and the spec's Done move.
 - `mcp` - the eight tools over NDJSON stdio, checked against the expected
   `tools/list` names.
 - `server` - `npm start` on a free port until it prints its listening line, with
@@ -76,9 +78,14 @@ runs every leg against it:
   and `DELETE` with the key confirmed, plus the built SPA.
 - `webhook` - a signed `pull_request` delivery moves an issue to `in_review`, and
   the replay answers `ignored` without adding a second event.
+- `palette-seed` - creates 24 Backlog fillers plus a spec with one open child
+  over the human bearer, then hands both spec keys to the browser leg.
 - `browser` - `scripts/acceptance-browser.mjs` drives Chromium at 390x844 through
-  sign-in, the five status tabs, palette-driven issue creation, a comment, and a
-  second tab that updates in under 1100ms. It registers a passkey through
+  sign-in, the five status tabs (spec cards excluded from counts), palette-driven
+  issue creation, a comment, and a second tab that updates in under 1100ms. It
+  opens the seeded spec and asserts the spec badge, exactly the Todo and Done
+  controls, a disabled Done with the unfinished child key in the guard text, then
+  completes the seeded child and moves the spec to Done. It registers a passkey through
   Chromium's CDP virtual authenticator and signs in with it, printing `PASS
   browser: passkey registered ...` and `PASS browser: passkey sign-in reached the
   board ...`; the driver enables focus emulation because headless tabs otherwise

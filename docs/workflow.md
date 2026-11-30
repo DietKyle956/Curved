@@ -15,6 +15,30 @@ claim column is set when an agent claims an issue into `in_progress`, kept for
 Every issue payload carries `allowedTransitions`: the successors the requesting
 actor may take right now.
 
+## Specs
+
+A spec is a planning container for a group of child issues, marked by the human
+owner (`issues.is_spec`). It uses a closed three-status graph:
+`todo -> in_progress`, `in_progress -> todo` and `in_progress -> done`, and
+`done -> todo`. Backlog and In Review are closed to a spec for every actor, and
+agents and the `git` actor cannot move, review, or claim a spec at all.
+
+Creation (`spec: true` / `--spec`) is human-only and starts in `todo`; any other
+explicit status is a validation error. Marking an existing issue is human-only:
+from `todo`, `in_progress`, or `done` the status is kept, from `backlog` it
+normalizes to `todo` in the same transaction, and from `in_review` the request
+is rejected. Marking a Done issue keeps it Done; any child that is not Done can
+still be worked on, but it cannot be reopened until the spec is unmarked. Unmarking is reversible and leaves the status alone. Both mark and
+unmark append a `spec` event; the backlog normalization appends its own `status`
+event after it.
+
+A spec can enter Done only when every direct child is `done` (zero children is
+allowed). A Done spec rejects a new child, and a child of a Done spec cannot be
+reopened to `todo`. Specs are absent from `list_ready`/`claim_next`, from
+project `progress`/`byStatus`, and from the board's status counts, though a spec
+card still renders in its real column. The GitHub webhook acknowledges a spec
+pull request with `200` and records nothing.
+
 ## Agents and claims
 
 Agent identities live in an `agents` table. `agent add <name>` mints a `crv_`

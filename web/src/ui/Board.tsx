@@ -7,6 +7,7 @@ import {
 import { useState } from "react";
 
 import {
+  SPEC_BADGE,
   STATUS_LABEL,
   STATUS_ORDER,
   STATUS_TONE,
@@ -70,6 +71,14 @@ export function IssueCard({
       >
         <div className="flex items-center gap-2">
           <span className="font-mono text-[10px] text-fg-muted">{issue.key}</span>
+          {issue.isSpec ? (
+            <span
+              data-testid={`issue-spec-badge-${issue.key}`}
+              className="rounded-ui border border-spice/30 bg-spice/10 px-1 py-px font-mono text-[9px] leading-none tracking-[0.06em] text-spice uppercase"
+            >
+              {SPEC_BADGE}
+            </span>
+          ) : null}
           <PriorityMark priority={issue.priority} />
           {issue.blockedReason !== null ? (
             <span
@@ -207,7 +216,8 @@ export function Board({
       matchesQuery(issue, query) &&
       (labelFilter === null || issue.labels.includes(labelFilter)),
   );
-  const counts = countByStatus(visible);
+  const counted = visible.filter((issue) => !issue.isSpec);
+  const counts = countByStatus(counted);
   const mobileIssues =
     mobileStatus === "all"
       ? sortForMobile(visible)
@@ -255,7 +265,7 @@ export function Board({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-2 lg:hidden">
         <span className="font-mono text-[10px] text-fg-muted">
           {mobileStatus === "all"
-            ? `${visible.length} visible`
+            ? `${counted.length} visible`
             : `${STATUS_LABEL[mobileStatus]} · ${counts[mobileStatus]}`}
         </span>
         {labelFilter !== null ? (
@@ -422,7 +432,7 @@ export function Board({
                   {STATUS_LABEL[status]}
                 </h2>
                 <span className="font-mono text-[10px] text-fg-muted">
-                  {columnIssues.length}
+                  {counts[status]}
                 </span>
                 {status === "backlog" || status === "todo" ? (
                   <IconButton

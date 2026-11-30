@@ -559,3 +559,33 @@ test("applyPullRequestEvent ignores payloads without a pull_request object", asy
   }
   assert.equal(await issueStatus("TAC-1"), "in_progress");
 });
+
+test("a pull request for a spec is acknowledged with 200 and records nothing", async () => {
+  await seedProject();
+  const spec = await createIssue(testDb.ports, {
+    project: "TAC",
+    title: "Spec plan",
+    spec: true,
+  });
+  await testDb.ports.issues.updateStatus({
+    id: spec.id,
+    status: "in_progress",
+    claimedBy: null,
+  });
+  const before = await testDb.ports.events.list(spec.id);
+
+  const payload = pullRequestPayload({
+    title: "opened",
+    headRef: branchNameForIssue(spec.key, spec.title),
+  });
+  const response = await postWebhook(app, payload);
+  assert.equal(response.status, 200);
+  const body = await readJson<WebhookResponse>(response);
+  assert.equal(body.ok, true);
+  assert.equal(body.ignored, true);
+
+  const stored = await getIssue(testDb.ports, spec.key);
+  assert.equal(stored.status, "in_progress");
+  const after = await testDb.ports.events.list(spec.id);
+  assert.equal(after.length, before.length);
+});
