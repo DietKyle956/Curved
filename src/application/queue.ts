@@ -3,7 +3,10 @@ import type { IssueContext, ResolvedContext } from "../domain/actors.ts";
 import { ServiceError } from "../domain/errors.ts";
 import { parseIssueKey } from "../domain/keys.ts";
 import type { Issue } from "../domain/types.ts";
-import { validateReviewSummary } from "../domain/validation.ts";
+import {
+  validateProjectKey,
+  validateReviewSummary,
+} from "../domain/validation.ts";
 import { ensureAgentExists } from "./agents.ts";
 import { hydrateIssue, toIssue } from "./issue-read-model.ts";
 import { ActiveClaimConflict } from "./ports.ts";
@@ -26,11 +29,12 @@ async function resolveProjectFilter(
   if (raw === undefined) {
     return null;
   }
-  const existing = await ports.projects.findByKey(raw);
+  const project = validateProjectKey(raw);
+  const existing = await ports.projects.findByKey(project);
   if (existing === null) {
-    throw new ServiceError("not_found", `project "${raw}" not found`);
+    throw new ServiceError("not_found", `project "${project}" not found`);
   }
-  return raw;
+  return project;
 }
 
 /** Reads the agent's one active claim, if it holds one. */

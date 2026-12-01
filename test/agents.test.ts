@@ -240,6 +240,30 @@ test("listReady filters by project and rejects an unknown project", async () => 
   );
 });
 
+test("listReady rejects a malformed project key before the lookup", async () => {
+  await assert.rejects(
+    listReady(testDb.ports, { project: "tac" }),
+    rejectsWithServiceCode("validation"),
+  );
+  await assert.rejects(
+    listReady(testDb.ports, { project: "ZZZ" }),
+    rejectsWithServiceCode("not_found"),
+  );
+});
+
+test("claimNext validates the project key before the lookup", async () => {
+  await seedAgent("alpha");
+
+  await assert.rejects(
+    claimNext(testDb.ports, { project: "tac" }, "alpha"),
+    rejectsWithServiceCode("validation"),
+  );
+  await assert.rejects(
+    claimNext(testDb.ports, { project: "ZZZ" }, "alpha"),
+    rejectsWithServiceCode("not_found"),
+  );
+});
+
 test("listReady and claimNext ignore issues in archived projects", async () => {
   await seedProject("TAC");
   await seedProject("OPS");

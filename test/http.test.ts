@@ -1107,6 +1107,54 @@ test("agent claim, busy, ready, release, block, and unblock flow", async () => {
   assert.equal((await readJson<IssueResponse>(humanUnblock)).issue.blockedReason, null);
 });
 
+test("ready queue rejects a malformed project key with 400 and an unknown project with 404 while a valid filter is unchanged", async () => {
+  const malformed = await request(app, "/api/ready?project=tac", {
+    headers: HUMAN_BEARER,
+  });
+  assert.equal(malformed.status, 400);
+  assertJson(malformed);
+  assert.equal((await readJson<ErrorResponse>(malformed)).error.code, "validation");
+
+  const unknown = await request(app, "/api/ready?project=ZZZ", {
+    headers: HUMAN_BEARER,
+  });
+  assert.equal(unknown.status, 404);
+  assert.equal((await readJson<ErrorResponse>(unknown)).error.code, "not_found");
+
+  await seedIssue("todo");
+  const valid = await request(app, "/api/ready?project=TAC", {
+    headers: HUMAN_BEARER,
+  });
+  assert.equal(valid.status, 200);
+  assertJson(valid);
+  const queue = await readJson<ReadyResponse>(valid);
+  assert.equal(queue.busy, null);
+  assert.deepEqual(
+    queue.ready.map((entry) => entry.key),
+    ["TAC-1"],
+  );
+});
+
+test("claims next validates the project key before the lookup", async () => {
+  const created = await createAgent(testDb.ports, "agent-1");
+  const agent = { authorization: `Bearer ${created.token}` };
+
+  const malformed = await request(app, "/api/claims/next?project=tac", {
+    method: "POST",
+    headers: agent,
+  });
+  assert.equal(malformed.status, 400);
+  assertJson(malformed);
+  assert.equal((await readJson<ErrorResponse>(malformed)).error.code, "validation");
+
+  const unknown = await request(app, "/api/claims/next?project=ZZZ", {
+    method: "POST",
+    headers: agent,
+  });
+  assert.equal(unknown.status, 404);
+  assert.equal((await readJson<ErrorResponse>(unknown)).error.code, "not_found");
+});
+
 test("issue labels are human-only, sorted, replaced, and recorded once", async () => {
   await seedIssue("todo");
 
