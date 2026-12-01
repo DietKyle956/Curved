@@ -3,10 +3,7 @@ import { ServiceError } from "../../domain/errors.ts";
 import { applyPullRequestEvent } from "../../application/github.ts";
 import { parseGithubPayload, readGithubRawBody } from "../github/payload.ts";
 import { verifyGithubSignature } from "../github/signature.ts";
-
-const NOT_FOUND_BODY = {
-  error: { code: "not_found", message: "route not found" },
-} as const;
+import { NOT_FOUND_BODY } from "./errors.ts";
 
 export interface GithubWebhookOptions {
   ports: Ports;

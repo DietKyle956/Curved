@@ -1,16 +1,16 @@
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols or anchors | L<start>-<end>
-// constants + types | JSON_BODY_LIMIT_BYTES, DEFAULT_WEBAUTHN, CreateAppOptions, App | L70-96
-// request helpers | json, stringField, optionalStringField, objectField, stringArrayField, queryParam | L97-228
-// auth + body | issueContext, requireHuman, requireAgent, readJsonBody | L229-300
-// createApp setup | createApp | L301-314
-// api routes: identity | line:"if (resource === "events")"@335, line:"if (resource === "session")"@350, line:"if (resource === "passkeys")"@422, line:"if (resource === "me")"@468 | L315-475
-// api routes: work | line:"if (resource === "projects")"@476, line:"if (action === "features")"@504, line:"if (resource === "issues")"@605, line:"if (resource === "ready")"@757, line:"if (resource === "claims")"@770 | L476-780
-// webhook + spa + errors | handle | L781-815
+// constants + types | JSON_BODY_LIMIT_BYTES, DEFAULT_WEBAUTHN, CreateAppOptions, App | L70-93
+// request helpers | json, stringField, optionalStringField, objectField, stringArrayField, queryParam | L94-225
+// auth + body | issueContext, requireHuman, requireAgent, readJsonBody | L226-297
+// createApp setup | createApp | L298-311
+// api routes: identity | line:"if (resource === "events")"@332, line:"if (resource === "session")"@347, line:"if (resource === "passkeys")"@419, line:"if (resource === "me")"@465 | L312-472
+// api routes: work | line:"if (resource === "projects")"@473, line:"if (action === "features")"@501, line:"if (resource === "issues")"@602, line:"if (resource === "ready")"@754, line:"if (resource === "claims")"@767 | L473-777
+// webhook + spa + errors | handle | L778-809
 
 import { resolve } from "node:path";
 import { ServiceError } from "../../domain/errors.ts";
-import { errorBody, httpStatusFor } from "./errors.ts";
+import { errorBody, httpStatusFor, NOT_FOUND_BODY } from "./errors.ts";
 import { blockIssue, unblockIssue } from "../../application/blocking.ts";
 import { commentOnIssue } from "../../application/comments.ts";
 import {
@@ -68,9 +68,6 @@ import { createEventStreamResponse } from "../sse/stream.ts";
 import { handleGithubWebhook } from "./webhook.ts";
 
 const JSON_BODY_LIMIT_BYTES = 1024 * 1024;
-const NOT_FOUND_BODY = {
-  error: { code: "not_found", message: "route not found" },
-} as const;
 
 /** Local development origins; composition overrides this in production. */
 const DEFAULT_WEBAUTHN: WebAuthnConfig = {
@@ -806,10 +803,7 @@ export function createApp(options: CreateAppOptions): App {
         return json(errorBody(error), httpStatusFor(error.code));
       }
       logger(error);
-      return json(
-        { error: { code: "internal", message: "Internal server error" } },
-        500,
-      );
+      return json(errorBody(error), 500);
     }
   }
 

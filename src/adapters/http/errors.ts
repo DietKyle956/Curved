@@ -25,6 +25,10 @@ export interface ErrorBody {
   };
 }
 
+export const NOT_FOUND_BODY = {
+  error: { code: "not_found", message: "route not found" },
+} as const;
+
 export function errorBody(error: unknown): ErrorBody {
   if (error instanceof ServiceError) {
     return { error: { code: error.code, message: error.message } };
