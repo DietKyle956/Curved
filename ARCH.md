@@ -152,9 +152,13 @@ imports the matrix; that keeps the domain import graph acyclic.
   `src/services/issues.ts`, `KEY_PATTERN` in the deleted
   `src/services/projects.ts`, and `ISSUE_KEY_IN_TEXT` in the deleted
   `src/services/github.ts` (its use case is now `src/application/github.ts`,
-  which imports `issueKeyFromText`). Each site imported from
-  `src/domain/keys.ts` while it existed; a future adapter that needs a key
-  format imports it too and never declares its own.
+  which imports `issueKeyFromText`). The web-side `KEY_PATTERN` copies in
+  `web/src/ui/ProjectSetup.tsx` and `web/src/ui/ProjectDialog.tsx` are gone
+  too: the web imports `PROJECT_KEY_PATTERN` through
+  `web/src/domain/project-key.ts` (`isProjectKey`), which imports
+  `src/domain/keys.ts`. Each site imported from `src/domain/keys.ts` while it
+  existed; a future adapter that needs a key format imports it too and never
+  declares its own.
 
 ### How legitimate mirrors are bounded
 
@@ -178,8 +182,11 @@ imports the matrix; that keeps the domain import graph acyclic.
   maps (`STATUS_LABEL`, `STATUS_TONE`, `PRIORITY_LABEL`, `EVENT_LABEL`) are
   display data, not a copy of the contract, and are allowed in the web domain.
   The allowlist is the limit: the only backend modules a web module may import
-  are `src/domain/status.ts` and `src/domain/features.ts` (the feature status
-  contract). Importing any other backend module is forbidden.
+  are `src/domain/status.ts`, `src/domain/features.ts` (the feature status
+  contract), and `src/domain/keys.ts` (the project key pattern). Both project
+  creation surfaces call `isProjectKey` from `web/src/domain/project-key.ts`,
+  and no second key regex exists in the web tree. Importing any other backend
+  module is forbidden.
 - **Adapter pre-filters.** MCP zod schemas and HTTP field checks may restate a
   numeric bound to produce a fast, well-shaped error at the edge. They may not
   restate a pattern: a zod schema or adapter check that needs a key or name
@@ -457,7 +464,7 @@ became `web/src/application/workspace.ts` (orchestration) plus
 
 | Layer | Owns | Forbidden | Home |
 |---|---|---|---|
-| Domain | `Issue`, `Project`, `ProjectFeature`, `IssueEvent`, `ReadyQueue`, `Actor`, `IssueTimeline`, `ProjectList`, `NewIssueInput`, `NewFeatureInput`, `ToastKind`, and `ToastItem` types; status/priority/event label and tone maps; feature status label/tone maps; `STATUS_ORDER`; formatting and filtering rules (`initials`, `matchesQuery`, `sortForColumn`, `countByStatus`, `relativeTime`, `absoluteTime`, `eventDetail`); pure route parsing and path builders; imports the backend status and feature status contracts | React, network APIs (`fetch`, `EventSource`), `history`/`window`, adapters, application, UI, browser storage, any backend module except `src/domain/status.ts` and `src/domain/features.ts` | `web/src/domain/` (`types.ts`, `presentation.ts`, `routes.ts`) |
+| Domain | `Issue`, `Project`, `ProjectFeature`, `IssueEvent`, `ReadyQueue`, `Actor`, `IssueTimeline`, `ProjectList`, `NewIssueInput`, `NewFeatureInput`, `ToastKind`, and `ToastItem` types; status/priority/event label and tone maps; feature status label/tone maps; `STATUS_ORDER`; formatting and filtering rules (`initials`, `matchesQuery`, `sortForColumn`, `countByStatus`, `relativeTime`, `absoluteTime`, `eventDetail`); pure route parsing and path builders; `isProjectKey`, the single project-key validator both creation surfaces use; imports the backend status, feature status, and project key contracts | React, network APIs (`fetch`, `EventSource`), `history`/`window`, adapters, application, UI, browser storage, any backend module except `src/domain/status.ts`, `src/domain/features.ts`, and `src/domain/keys.ts` | `web/src/domain/` (`types.ts`, `presentation.ts`, `routes.ts`, `project-key.ts`) |
 | Application | `ApiPort`, `RealtimePort`, `NavigationPort`, and `IssuesChangedOptions`; `ApplicationError` and its guards; `useWorkspace` orchestration: auth and session state, project selection, issue/ready/timeline loading, refresh and tick handling, action execution with error mapping, the Ctrl/Cmd+K listener | Adapters, UI, JSX or components, `fetch`, `EventSource`, history writes, backend modules. It may import React hooks (`react` state, effect, memo, callback) but renders nothing | `web/src/application/` (`ports.ts`, `errors.ts`, `workspace.ts`) |
 | Adapters | `createApiClient(): ApiPort` over `fetch`; `useIssuesChanged` and `realtime: RealtimePort` over one `EventSource`; `useHistoryRouter(): NavigationPort` over `pushState`/`replaceState`/`popstate` | UI, domain I/O; application modules other than `ports.ts` and `errors.ts` | `web/src/adapters/` (`api-client.ts`, `realtime.ts`, `history.ts`) |
 | UI | React components and styles only; receives data and callbacks; `ProjectOverview.tsx` renders the project overview, including the numbered Features section, and `FeatureDialog.tsx` creates a feature | `fetch`, `EventSource`, `history`, adapters, domain I/O | `web/src/ui/` (`AppView.tsx`, `Board.tsx`, `Boot.tsx`, `CommandPalette.tsx`, `DeleteProjectDialog.tsx`, `Dialog.tsx`, `FeatureDialog.tsx`, `IssueDetail.tsx`, `Modal.tsx`, `NewIssueDialog.tsx`, `PasskeysDialog.tsx`, `ProjectDialog.tsx`, `ProjectOverview.tsx`, `ProjectSetup.tsx`, `ProjectsPage.tsx`, `Queue.tsx`, `RelationSelect.tsx`, `RelationsDialog.tsx`, `Shell.tsx`, `SignIn.tsx`, `Toasts.tsx`, `ui.tsx`, `styles.css`) |
@@ -489,7 +496,7 @@ Web tree:
 
 ```
 web/src/
-  domain/       types.ts  presentation.ts  routes.ts
+  domain/       types.ts  presentation.ts  routes.ts  project-key.ts
   application/  ports.ts  errors.ts  workspace.ts
   adapters/     api-client.ts  realtime.ts  history.ts
   ui/           AppView.tsx  Board.tsx  Boot.tsx  CommandPalette.tsx
@@ -626,7 +633,7 @@ against the repository root, and applies nine rules:
 | `application-boundary` | `src/application/**` | `src/adapters/**`, `src/composition/**`, `pg`, `node:*`, `react`, `react-dom` |
 | `adapter-boundary` | `src/adapters/**` | `src/composition/**`, and any other adapter directory outside the sanctioned set `http` -> `github`, `sse`, `static` |
 | `pg-import` | all of `src/**` outside `src/adapters/postgres/**` | `pg` |
-| `web-backend-import` | `web/src/**` | every backend module except exactly `src/domain/status.ts` and `src/domain/features.ts` |
+| `web-backend-import` | `web/src/**` | every backend module except exactly `src/domain/status.ts`, `src/domain/features.ts`, and `src/domain/keys.ts` |
 | `web-domain-layer` | `web/src/domain/**` | `react`, `react-dom`, web adapters, web application, web ui |
 | `web-application-layer` | `web/src/application/**` | web adapters, web ui |
 | `web-ui-layer` | `web/src/ui/**` | web adapters |
@@ -641,10 +648,12 @@ It prints one line per violation, `path: forbidden import "specifier" (rule)`,
 and exits 1; on success it prints `architecture: ok (<N> files)` and exits 0; a
 bad argument exits 2. `--root <dir>` points the walker at another tree, which is
 how `test/architecture.test.ts` runs it: one case proves the real repository
-passes, and five fixture trees prove a violation fails for application ->
+passes, and six fixture trees: five prove a violation fails for application ->
 adapter, domain -> `pg`, web ui -> web adapter, web application -> web adapter,
 and web domain -> backend module (`web/src/domain/bad.ts` importing
-`src/application/ports.ts`).
+`src/application/ports.ts`), and one proves a web domain module may import the
+project key contract (`web/src/domain/good.ts` importing
+`src/domain/keys.ts` passes).
 
 The `pg` rule is scoped to production code under `src/**`; `test/` is outside
 the walk. The test tree's pg-error assertions import `pgErrorCode` and

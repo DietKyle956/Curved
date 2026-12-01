@@ -133,3 +133,17 @@ test("web domain code may only import the backend status contract", async () => 
     },
   );
 });
+
+test("web domain code may import the backend project-key module", async () => {
+  await withFixture(
+    {
+      "web/src/domain/good.ts":
+        'import { PROJECT_KEY_PATTERN } from "../../../src/domain/keys.ts";\nexport const pattern = PROJECT_KEY_PATTERN;\n',
+    },
+    async (root) => {
+      const result = await runChecker(root);
+      assert.equal(result.code, 0);
+      assert.match(result.stdout, /architecture: ok/);
+    },
+  );
+});

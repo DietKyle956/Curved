@@ -90,7 +90,8 @@ const RULES = [
     forbids: (file, target) =>
       under(target, "src/") &&
       target !== "src/domain/status.ts" &&
-      target !== "src/domain/features.ts",
+      target !== "src/domain/features.ts" &&
+      target !== "src/domain/keys.ts",
   },
   {
     name: "web-domain-layer",

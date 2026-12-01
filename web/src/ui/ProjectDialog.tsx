@@ -7,6 +7,7 @@ import {
   PROJECT_STATUS_LABEL,
   PROJECT_STATUS_ORDER,
 } from "../domain/presentation.ts";
+import { isProjectKey } from "../domain/project-key.ts";
 import type {
   NewProjectInput,
   Priority,
@@ -15,8 +16,6 @@ import type {
 } from "../domain/types.ts";
 import { Dialog } from "./Dialog.tsx";
 import { Button, Field } from "./ui.tsx";
-
-const KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
 
 function isDateValue(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -77,7 +76,7 @@ export function ProjectDialog({
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     const normalizedKey = key.trim().toUpperCase();
-    if (!editing && !KEY_PATTERN.test(normalizedKey)) {
+    if (!editing && !isProjectKey(normalizedKey)) {
       setError("Project key must be 2 to 10 characters, starting with a letter.");
       return;
     }
