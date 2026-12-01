@@ -1,6 +1,6 @@
 // History adapter: owns window.history and popstate, exposes the current route.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NavigationPort } from "../application/ports.ts";
 import { parseRoute, type Route } from "../domain/routes.ts";
 
@@ -21,11 +21,17 @@ function dispatchNavigate(path: string, replace: boolean): void {
 
 export function useHistoryRouter(): NavigationPort {
   const [route, setRoute] = useState<Route>(() => parseRoute(window.location.pathname));
+  // navigate() is often called from an async continuation that resumes before
+  // React commits the setRoute() update, so the latest route is mirrored here
+  // synchronously and the port reads it at call time instead of at render time.
+  const routeRef = useRef<Route>(route);
 
   useEffect(() => {
     const onPopState = (): void => {
       const path = window.location.pathname;
-      setRoute(parseRoute(path));
+      const next = parseRoute(path);
+      routeRef.current = next;
+      setRoute(next);
       dispatchNavigate(path, false);
     };
     window.addEventListener("popstate", onPopState);
@@ -42,14 +48,25 @@ export function useHistoryRouter(): NavigationPort {
       } else {
         window.history.pushState(null, "", path);
       }
-      setRoute(parseRoute(path));
+      const next = parseRoute(path);
+      routeRef.current = next;
+      setRoute(next);
       dispatchNavigate(path, replace);
     },
     [],
   );
 
   return useMemo<NavigationPort>(
-    () => ({ route, navigate }),
+    () => ({
+      // A getter so ports captured in earlier renders still report the route
+      // that navigate()/popstate has already applied, not their stale render.
+      get route(): Route {
+        return routeRef.current;
+      },
+      navigate,
+    }),
+    // The port object is recreated when route changes so consumers that read
+    // `port.route` during render observe the committed route.
     [route, navigate],
   );
 }

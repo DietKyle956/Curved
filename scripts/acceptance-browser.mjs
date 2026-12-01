@@ -13,9 +13,9 @@
 // sign-in only | signinOnlyFlow | L1461-1504
 // main: setup + projects | main, phase:"validate environment"@1507, phase:"sign in"@1557, phase:"check mobile board"@1563, phase:"archived project hidden from switcher"@1592, phase:"create project"@1687, phase:"edit project status"@1761, phase:"archive project for delete"@1859, phase:"delete project"@1867 | L1506-1882
 // main: project features | phase:"open seeded project overview"@1894, phase:"create throwaway project for feature cascade"@2018, phase:"delete project with feature"@2048, phase:"return to board"@2094 | L1883-2096
-// main: palette + issue | phase:"palette key search"@2102, phase:"create issue"@2231, phase:"add block through relations dialog"@2317, phase:"remove blocker through relations dialog"@2367 | L2097-2409
-// main: realtime + passkeys | phase:"comment propagation"@2438, phase:"open parent from hierarchy"@2461, phase:"check spec detail"@2480, phase:"register passkey"@2538, phase:"passkey sign-in"@2598 | L2410-2647
-// entry point | line:"hard timeout after"@2651, line:"main().catch"@2654 | L2648-2655
+// main: palette + issue | phase:"palette key search"@2102, phase:"close new issue dialog from new route"@2226, phase:"create issue"@2284, phase:"add block through relations dialog"@2386, phase:"remove blocker through relations dialog"@2436 | L2097-2478
+// main: realtime + passkeys | phase:"comment propagation"@2507, phase:"open parent from hierarchy"@2530, phase:"check spec detail"@2549, phase:"register passkey"@2607, phase:"passkey sign-in"@2667 | L2479-2713
+// entry point | line:"hard timeout after"@2720, line:"main().catch"@2723 | L2715-2725
 // Browser leg of the LAS-155 acceptance gate.
 //
 // A dependency-free Chromium driver over the DevTools Protocol. It signs in,
@@ -2220,6 +2220,59 @@ async function main() {
   await tabA.pressKey(ESCAPE_KEY);
   await waitForSelectorGone(tabA, PALETTE, 5000);
 
+  // CRV-24: the dialog opens over the board at /p/KEY/new. Closing it must pop
+  // that entry back to the board instead of pushing a fresh board entry, so the
+  // back button never lands the user on an empty second board.
+  state.phase = "close new issue dialog from new route";
+  const closeDialogBoardPath = `/p/${encodeURIComponent(projectKey)}`;
+  const closeDialogPathBefore = String(
+    await tabA.evaluate("window.location.pathname"),
+  );
+  assert(
+    closeDialogPathBefore === closeDialogBoardPath,
+    `expected the board at ${JSON.stringify(closeDialogBoardPath)} before opening the new issue dialog, got ${JSON.stringify(closeDialogPathBefore)}`,
+  );
+  const closeDialogHistoryBefore = Number(
+    await tabA.evaluate("window.history.length"),
+  );
+  await tabA.pressKey(CTRL_K);
+  await tabA.waitFor(PALETTE, 5000);
+  await tabA.setValue(PALETTE_INPUT, "new issue");
+  await tabA.waitFor("#palette-new-issue", 5000);
+  await tabA.pressKey(ENTER_KEY);
+  await tabA.waitFor(NEW_ISSUE_TITLE, 10_000);
+  const closeDialogNewPath = String(
+    await tabA.evaluate("window.location.pathname"),
+  );
+  assert(
+    closeDialogNewPath === `${closeDialogBoardPath}/new`,
+    `new issue dialog opened at ${JSON.stringify(closeDialogNewPath)}, expected ${JSON.stringify(`${closeDialogBoardPath}/new`)}`,
+  );
+  const closeDialogHistoryOpen = Number(
+    await tabA.evaluate("window.history.length"),
+  );
+  assert(
+    closeDialogHistoryOpen === closeDialogHistoryBefore + 1,
+    `opening the new issue dialog moved history length from ${closeDialogHistoryBefore} to ${closeDialogHistoryOpen}, expected exactly one new entry`,
+  );
+  await tabA.pressKey(ESCAPE_KEY);
+  await waitForSelectorGone(tabA, NEW_ISSUE_TITLE, 5000);
+  const closeDialogPathAfter = String(
+    await tabA.evaluate("window.location.pathname"),
+  );
+  assert(
+    closeDialogPathAfter === closeDialogBoardPath,
+    `closing the new issue dialog from ${JSON.stringify(closeDialogNewPath)} left the page at ${JSON.stringify(closeDialogPathAfter)}, expected the board ${JSON.stringify(closeDialogBoardPath)}`,
+  );
+  const closeDialogHistoryAfter = Number(
+    await tabA.evaluate("window.history.length"),
+  );
+  // CRV-24: an unchanged length proves the close used replace, not push.
+  assert(
+    closeDialogHistoryAfter === closeDialogHistoryOpen,
+    `closing the new issue dialog changed history length from ${closeDialogHistoryOpen} to ${closeDialogHistoryAfter}; the close must replace the /new entry instead of pushing a board entry`,
+  );
+
   state.phase = "open command palette";
   await tabA.pressKey(CTRL_K);
   await tabA.waitFor(PALETTE, 5000);
@@ -2312,6 +2365,22 @@ async function main() {
   assert(
     routeProject === projectKey,
     `created issue route is for project ${routeProject}, expected ${projectKey}`,
+  );
+  // CRV-24: createIssue navigates to the issue detail route and only then does
+  // the dialog close. The close callback must leave that path in place; a close
+  // that routed back to the board here would silently discard the new issue.
+  await waitForSelectorGone(tabA, NEW_ISSUE_TITLE, 10_000);
+  const createClosePath = String(
+    await tabA.evaluate("window.location.pathname"),
+  );
+  assert(
+    createClosePath === issuePath,
+    `closing the new issue dialog after create left the page at ${JSON.stringify(createClosePath)}, expected the issue route ${JSON.stringify(issuePath)}`,
+  );
+  const createCloseBoardPath = `/p/${encodeURIComponent(projectKey)}`;
+  assert(
+    issuePath !== createCloseBoardPath,
+    `created issue route ${JSON.stringify(issuePath)} is the board path ${JSON.stringify(createCloseBoardPath)}, so the close check could not tell the routes apart`,
   );
 
   state.phase = "add block through relations dialog";
