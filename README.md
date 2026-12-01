@@ -28,14 +28,16 @@ nobody can say who did what when. Curved moves those rules out of the prompt.
 - **Per-project keys, allocated atomically.** Issues are `TAC-14`, never a global
   counter.
 - **A human board.** A responsive SPA with five lanes, a ready queue, issue detail
-  with the timeline, and a `Ctrl/Cmd+K` palette. Sign in with a passkey; the UI
-  token is the fallback and how you add the first one.
+  with markdown descriptions, comments, and the timeline, and a `Ctrl/Cmd+K`
+  palette. Sign in with a passkey; the UI token is the fallback and how you add
+  the first one.
 - **Realtime updates.** One SSE stream carries `issues_changed` per project, so
   the board and an open issue refresh without polling.
-- **Projects and their details.** Summary, description, six statuses, priority,
-  dates, per-status progress, archive, and a human-only delete that takes the
-  project and its history with it. Sub-issues, per-project labels, blocking
-  relations, and a numbered feature plan (`F1`, `F2`, ...) round out the model.
+- **Projects and their details.** Summary, markdown description, six statuses,
+  priority, dates, per-status progress, archive, and a human-only delete that
+  takes the project and its history with it. Sub-issues, per-project labels,
+  blocking relations, and a numbered feature plan (`F1`, `F2`, ...) round out
+  the model.
 - **A numbered feature plan per project.** Features carry `planned`,
   `in_progress`, and `done` with only legal edges, sit independently of issues
   and claims, and are refreshed over the same realtime tick. Humans and agents

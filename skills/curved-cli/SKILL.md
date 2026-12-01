@@ -108,7 +108,7 @@ A project's numbered plan, `F1`, `F2`, ... with numbers assigned per project.
 
 - `feature add <PROJECT> <title...> [--description <text>] [--as-agent]` adds
   the next feature in `planned` and prints `created feature F<n> (<title>)`.
-  The title is trimmed to 1..200; the description is plain text up to 20000
+  The title is trimmed to 1..200; the description is markdown text up to 20000
   characters. Without `--as-agent` the default human actor is used;
   `--as-agent` attributes the create to the agent behind
   `CURVED_AGENT_TOKEN`.

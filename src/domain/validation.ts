@@ -93,8 +93,8 @@ export function validateProjectSummary(raw: string): string {
 }
 
 /**
- * Project descriptions are plain text, so whitespace is preserved as written;
- * only the length is bounded.
+ * Project descriptions are markdown text, stored verbatim with whitespace
+ * preserved; only the length is bounded.
  */
 export function validateProjectDescription(raw: string): string {
   if (raw.length > PROJECT_DESCRIPTION_MAX_LENGTH) {
@@ -287,8 +287,8 @@ export function validateFeatureTitle(raw: string): string {
 }
 
 /**
- * Feature descriptions are plain text, so whitespace is preserved as written;
- * empty is allowed and only the length is bounded.
+ * Feature descriptions are markdown text, stored verbatim with whitespace
+ * preserved; empty is allowed and only the length is bounded.
  */
 export function validateFeatureDescription(raw: string): string {
   return boundedText(raw, {

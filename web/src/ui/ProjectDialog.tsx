@@ -15,6 +15,7 @@ import type {
   ProjectStatus,
 } from "../domain/types.ts";
 import { Dialog } from "./Dialog.tsx";
+import { MarkdownField } from "./MarkdownField.tsx";
 import { Button, Field } from "./ui.tsx";
 
 function isDateValue(value: string): boolean {
@@ -198,14 +199,12 @@ export function ProjectDialog({
 
         <Field label="Description">
           {(id) => (
-            <textarea
+            <MarkdownField
               id={id}
-              data-testid="project-description"
+              testId="project-description"
               value={description}
-              onChange={(event) => {
-                setDescription(event.target.value);
-              }}
-              className="field-input min-h-24 resize-y leading-relaxed"
+              onChange={setDescription}
+              className="min-h-24 resize-y leading-relaxed"
               placeholder="Scope, context, and constraints."
               maxLength={20000}
             />

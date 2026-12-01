@@ -147,7 +147,7 @@ carries `id`, `projectId`, `projectKey`, `number`, `title`, `description`,
 `allowedTransitions` lists the successors the current status allows.
 
 Any authenticated actor, human or agent, may create and list features. `title`
-is trimmed to 1 to 200 characters and `description` is plain text, empty
+is trimmed to 1 to 200 characters and `description` is markdown text, empty
 allowed, up to 20,000 characters. Only a human may move a feature: an agent or
 `git` move is `403 forbidden_transition`, as is a `git` or `system` create.
 An unknown project or feature number is `404 not_found`; an edge outside the
@@ -161,6 +161,10 @@ malformed segment is a route 404.
 `201 { feature }`. `PATCH /api/projects/:key/features/:number` takes
 `{ status }` and returns `{ feature }`; it is human only. Deleting a project
 cascades to its features.
+
+Project, feature, and issue `description` fields, and comment bodies, are
+markdown text stored verbatim; the web client renders them as markdown and
+never renders raw HTML.
 
 ## Labels and relations
 
