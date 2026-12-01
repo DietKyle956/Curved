@@ -1474,7 +1474,44 @@ test("unknown API routes return JSON 404 instead of HTML", async () => {
   });
   assert.equal(response.status, 404);
   assert.match(response.headers.get("content-type") ?? "", /application\/json/);
-  assert.equal((await readJson<ErrorResponse>(response)).error.code, "not_found");
+  const body = await readJson<ErrorResponse>(response);
+  assert.deepEqual(body, {
+    error: { code: "not_found", message: "route not found" },
+  });
+});
+
+test("an unexpected non-service error returns 500 through the shared internal body", async () => {
+  const logged: unknown[] = [];
+  const failingApp = createApp({
+    ports: {
+      ...testDb.ports,
+      projects: {
+        ...testDb.ports.projects,
+        list: async () => {
+          throw new Error("boom");
+        },
+      },
+    },
+    events: hub,
+    uiToken: UI_TOKEN,
+    logger: (error) => {
+      logged.push(error);
+    },
+  });
+
+  const response = await request(failingApp, "/api/projects", {
+    headers: HUMAN_BEARER,
+  });
+  assert.equal(response.status, 500);
+  assertJson(response);
+  const body = await readJson<ErrorResponse>(response);
+  assert.deepEqual(body, {
+    error: { code: "internal", message: "Internal server error" },
+  });
+  assert.equal(logged.length, 1);
+  const error = logged[0];
+  assert.ok(error instanceof Error);
+  assert.equal(error.message, "boom");
 });
 
 test("SPA serving uses the fixture build, caches by kind, and rejects traversal", async () => {
