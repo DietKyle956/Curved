@@ -106,6 +106,12 @@ export interface RealtimePort {
 }
 
 export interface NavigationPort {
+  /**
+   * A call-time read of the route already applied to the address bar, not a
+   * render-time snapshot: callbacks such as the new-issue close run after a
+   * navigation but before React commits. Adapters must update it synchronously
+   * in `navigate` and in the `popstate` handler.
+   */
   route: Route;
   navigate(path: string, options?: { replace?: boolean }): void;
 }

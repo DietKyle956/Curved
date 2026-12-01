@@ -25,20 +25,22 @@ export function useHistoryRouter(): NavigationPort {
   // React commits the setRoute() update, so the latest route is mirrored here
   // synchronously and the port reads it at call time instead of at render time.
   const routeRef = useRef<Route>(route);
+  const commit = useCallback((next: Route): void => {
+    routeRef.current = next;
+    setRoute(next);
+  }, []);
 
   useEffect(() => {
     const onPopState = (): void => {
       const path = window.location.pathname;
-      const next = parseRoute(path);
-      routeRef.current = next;
-      setRoute(next);
+      commit(parseRoute(path));
       dispatchNavigate(path, false);
     };
     window.addEventListener("popstate", onPopState);
     return () => {
       window.removeEventListener("popstate", onPopState);
     };
-  }, []);
+  }, [commit]);
 
   const navigate = useCallback(
     (path: string, options?: { replace?: boolean }): void => {
@@ -48,12 +50,10 @@ export function useHistoryRouter(): NavigationPort {
       } else {
         window.history.pushState(null, "", path);
       }
-      const next = parseRoute(path);
-      routeRef.current = next;
-      setRoute(next);
+      commit(parseRoute(path));
       dispatchNavigate(path, replace);
     },
-    [],
+    [commit],
   );
 
   return useMemo<NavigationPort>(

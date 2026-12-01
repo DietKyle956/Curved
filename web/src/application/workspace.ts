@@ -10,14 +10,14 @@
 // boot + projects | project, projectKeyFromRoute | L318-388
 // board + ready | refresh, load, onFocus | L390-451
 // detail + realtime | issueKey, onEventsChange | L453-513
-// navigation + create | run, openIssue, openNewIssue, createIssue | L515-645
-// project dialogs + delete | upsertProject, saveProject, archiveProject, restoreProject, deleteProject | L647-792
-// search + keyboard | selectProject, setQuery, setLabelFilter | L794-836
-// auth + passkeys | signIn, signInWithPasskey, loadPasskeys, addPasskey, removePasskey | L839-948
-// retries + palette | retrySession, retryProjects, retryDetail, togglePalette | L950-980
-// features | retryFeatures, createFeature, moveFeature | L982-1087
-// issue mutations | move, unblock, comment, updateIssue, setRelations | L1089-1182
-// exports | dismissToast, allLabels | L1184-1288
+// navigation + create | run, openIssue, openNewIssue, createIssue | L515-648
+// project dialogs + delete | upsertProject, saveProject, archiveProject, restoreProject, deleteProject | L650-795
+// search + keyboard | selectProject, setQuery, setLabelFilter | L797-839
+// auth + passkeys | signIn, signInWithPasskey, loadPasskeys, addPasskey, removePasskey | L842-951
+// retries + palette | retrySession, retryProjects, retryDetail, togglePalette | L953-983
+// features | retryFeatures, createFeature, moveFeature | L985-1090
+// issue mutations | move, unblock, comment, updateIssue, setRelations | L1092-1185
+// exports | dismissToast, allLabels | L1187-1291
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -567,11 +567,14 @@ export function useWorkspace({
     if (projectKeyFromRoute === null) {
       return;
     }
+    // Read the port, not the render-captured route: the dialog calls this from
+    // a submit closure captured before createIssue navigated to the issue
+    // route, and the port's live getter returns the applied route.
     if (navigation.route.kind !== "new") {
       return;
     }
     navigate(boardPath(projectKeyFromRoute), { replace: true });
-  }, [navigate, navigation, projectKeyFromRoute]);
+  }, [navigate, projectKeyFromRoute]);
 
   const signOut = useCallback(async (): Promise<void> => {
     try {

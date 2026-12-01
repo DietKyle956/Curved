@@ -475,9 +475,11 @@ turns a network failure into `ApplicationError(0, "network", ...)` and a non-ok
 response into `ApplicationError(status, code, message)`; `realtime.ts` filters
 `issues_changed` frames by project id and reconnects after 1s; `history.ts` owns
 `pushState`/`replaceState` and `popstate`, holds the parsed route in state, and
-dispatches a `navigate` `CustomEvent` on every change, exposing only
-`NavigationPort`. The paths, verbs, and bodies the client sends are unchanged
-from before the split.
+mirrors the latest route in a ref so `NavigationPort.route` is a call-time getter
+of the route already applied to the address bar: an async continuation that
+resumes before React commits still reads the applied route. It dispatches a
+`navigate` `CustomEvent` on every change, exposing only `NavigationPort`. The
+paths, verbs, and bodies the client sends are unchanged from before the split.
 
 Rules:
 

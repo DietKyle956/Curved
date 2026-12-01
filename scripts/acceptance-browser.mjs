@@ -9,13 +9,13 @@
 // tabs + pages | Tab, openTab, enableVirtualAuthenticator | L615-820
 // chromium | launchChromium, findOnPath, resolveChromium, waitForDevTools, cleanup | L826-983
 // reporting | fail, success | L989-1065
-// polling assertions | waitForBodyMatch, assertStatusTabs, waitForStableBox, readPaletteOptions, runPaletteAction, goToBoardFor | L1071-1447
-// sign-in only | signinOnlyFlow | L1461-1504
-// main: setup + projects | main, phase:"validate environment"@1507, phase:"sign in"@1557, phase:"check mobile board"@1563, phase:"archived project hidden from switcher"@1592, phase:"create project"@1687, phase:"edit project status"@1761, phase:"archive project for delete"@1859, phase:"delete project"@1867 | L1506-1882
-// main: project features | phase:"open seeded project overview"@1894, phase:"create throwaway project for feature cascade"@2018, phase:"delete project with feature"@2048, phase:"return to board"@2094 | L1883-2096
-// main: palette + issue | phase:"palette key search"@2102, phase:"close new issue dialog from new route"@2226, phase:"create issue"@2284, phase:"add block through relations dialog"@2386, phase:"remove blocker through relations dialog"@2436 | L2097-2478
-// main: realtime + passkeys | phase:"comment propagation"@2507, phase:"open parent from hierarchy"@2530, phase:"check spec detail"@2549, phase:"register passkey"@2607, phase:"passkey sign-in"@2667 | L2479-2713
-// entry point | line:"hard timeout after"@2720, line:"main().catch"@2723 | L2715-2725
+// polling assertions | waitForBodyMatch, assertStatusTabs, waitForStableBox, readPaletteOptions, runPaletteAction, openNewIssueFromPalette, goToBoardFor | L1071-1461
+// sign-in only | signinOnlyFlow | L1475-1518
+// main: setup + projects | main, phase:"validate environment"@1521, phase:"sign in"@1571, phase:"check mobile board"@1577, phase:"archived project hidden from switcher"@1606, phase:"create project"@1701, phase:"edit project status"@1775, phase:"archive project for delete"@1873, phase:"delete project"@1881 | L1520-1896
+// main: project features | phase:"open seeded project overview"@1908, phase:"create throwaway project for feature cascade"@2032, phase:"delete project with feature"@2062, phase:"return to board"@2108 | L1897-2110
+// main: palette + issue | phase:"palette key search"@2116, phase:"close new issue dialog from new route"@2240, phase:"create issue"@2305, phase:"add block through relations dialog"@2407, phase:"remove blocker through relations dialog"@2457 | L2111-2499
+// main: realtime + passkeys | phase:"comment propagation"@2528, phase:"open parent from hierarchy"@2551, phase:"check spec detail"@2570, phase:"register passkey"@2628, phase:"passkey sign-in"@2688 | L2500-2734
+// entry point | line:"hard timeout after"@2741, line:"main().catch"@2744 | L2736-2746
 // Browser leg of the LAS-155 acceptance gate.
 //
 // A dependency-free Chromium driver over the DevTools Protocol. It signs in,
@@ -1419,6 +1419,20 @@ async function runPaletteAction(tab, query, optionId) {
   await waitForSelectorGone(tab, PALETTE, 5000);
 }
 
+/**
+ * Opens the new issue dialog through the palette "new issue" action. The
+ * action routes to /p/KEY/new with pushState, so the dialog mounts on its own
+ * route instead of over an unchanged board URL.
+ */
+async function openNewIssueFromPalette(tab) {
+  await tab.pressKey(CTRL_K);
+  await tab.waitFor(PALETTE, 5000);
+  await tab.setValue(PALETTE_INPUT, "new issue");
+  await tab.waitFor("#palette-new-issue", 5000);
+  await tab.pressKey(ENTER_KEY);
+  await tab.waitFor(NEW_ISSUE_TITLE, 10_000);
+}
+
 async function goToProjects(tab) {
   await runPaletteAction(tab, "projects", PALETTE_PROJECTS_OPTION);
   await tab.waitFor(PROJECTS_PAGE, 20_000);
@@ -2232,28 +2246,13 @@ async function main() {
     closeDialogPathBefore === closeDialogBoardPath,
     `expected the board at ${JSON.stringify(closeDialogBoardPath)} before opening the new issue dialog, got ${JSON.stringify(closeDialogPathBefore)}`,
   );
-  const closeDialogHistoryBefore = Number(
-    await tabA.evaluate("window.history.length"),
-  );
-  await tabA.pressKey(CTRL_K);
-  await tabA.waitFor(PALETTE, 5000);
-  await tabA.setValue(PALETTE_INPUT, "new issue");
-  await tabA.waitFor("#palette-new-issue", 5000);
-  await tabA.pressKey(ENTER_KEY);
-  await tabA.waitFor(NEW_ISSUE_TITLE, 10_000);
+  await openNewIssueFromPalette(tabA);
   const closeDialogNewPath = String(
     await tabA.evaluate("window.location.pathname"),
   );
   assert(
     closeDialogNewPath === `${closeDialogBoardPath}/new`,
     `new issue dialog opened at ${JSON.stringify(closeDialogNewPath)}, expected ${JSON.stringify(`${closeDialogBoardPath}/new`)}`,
-  );
-  const closeDialogHistoryOpen = Number(
-    await tabA.evaluate("window.history.length"),
-  );
-  assert(
-    closeDialogHistoryOpen === closeDialogHistoryBefore + 1,
-    `opening the new issue dialog moved history length from ${closeDialogHistoryBefore} to ${closeDialogHistoryOpen}, expected exactly one new entry`,
   );
   await tabA.pressKey(ESCAPE_KEY);
   await waitForSelectorGone(tabA, NEW_ISSUE_TITLE, 5000);
@@ -2264,22 +2263,44 @@ async function main() {
     closeDialogPathAfter === closeDialogBoardPath,
     `closing the new issue dialog from ${JSON.stringify(closeDialogNewPath)} left the page at ${JSON.stringify(closeDialogPathAfter)}, expected the board ${JSON.stringify(closeDialogBoardPath)}`,
   );
-  const closeDialogHistoryAfter = Number(
-    await tabA.evaluate("window.history.length"),
-  );
-  // CRV-24: an unchanged length proves the close used replace, not push.
+  // If the close had pushed a board entry instead of replacing the /new entry,
+  // Back would land on /new and reopen the dialog. The pathname alone cannot
+  // prove which one happened: it already reads as the board before the popstate
+  // lands. So this waits for the history adapter's `navigate` event, whose
+  // detail.path is the route popstate applied: a push-based close records the
+  // /new route, a replace-based close records the board entry.
+  await tabA.evaluate(`(() => {
+    window.__crv24BackPath = null;
+    const onNavigate = (event) => {
+      window.__crv24BackPath = event.detail.path;
+      window.removeEventListener("navigate", onNavigate);
+    };
+    window.addEventListener("navigate", onNavigate);
+    window.history.back();
+  })()`);
+  const closeDialogBackStarted = Date.now();
+  let closeDialogBackPath = null;
+  while (
+    closeDialogBackPath === null &&
+    Date.now() - closeDialogBackStarted < 2000
+  ) {
+    await sleep(50);
+    closeDialogBackPath = await tabA.evaluate("window.__crv24BackPath");
+  }
   assert(
-    closeDialogHistoryAfter === closeDialogHistoryOpen,
-    `closing the new issue dialog changed history length from ${closeDialogHistoryOpen} to ${closeDialogHistoryAfter}; the close must replace the /new entry instead of pushing a board entry`,
+    closeDialogBackPath === closeDialogBoardPath,
+    `after closing the new issue dialog, Back applied the route ${JSON.stringify(closeDialogBackPath)} instead of the board ${JSON.stringify(closeDialogBoardPath)}; the close must replace the /new entry instead of pushing a board entry, which would record ${JSON.stringify(`${closeDialogBoardPath}/new`)}`,
+  );
+  // React commits the popped route a frame after the event; wait briefly before
+  // proving the dialog stayed closed.
+  await sleep(100);
+  assert(
+    (await tabA.count(NEW_ISSUE_TITLE)) === 0,
+    `after closing the new issue dialog, Back applied ${JSON.stringify(closeDialogBackPath)} with ${NEW_ISSUE_TITLE} rendered again; the close must replace the /new entry instead of pushing a board entry`,
   );
 
   state.phase = "open command palette";
-  await tabA.pressKey(CTRL_K);
-  await tabA.waitFor(PALETTE, 5000);
-  await tabA.setValue(PALETTE_INPUT, "new issue");
-  await tabA.waitFor("#palette-new-issue", 5000);
-  await tabA.pressKey(ENTER_KEY);
-  await tabA.waitFor(NEW_ISSUE_TITLE, 10_000);
+  await openNewIssueFromPalette(tabA);
 
   state.phase = "create issue";
   await tabA.setValue(NEW_ISSUE_TITLE, "Browser acceptance task");
