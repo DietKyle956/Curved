@@ -5,8 +5,8 @@
 // auth + body | issueContext, requireHuman, requireAgent, readJsonBody | L226-297
 // createApp setup | createApp | L298-311
 // api routes: identity | line:"if (resource === "events")"@332, line:"if (resource === "session")"@347, line:"if (resource === "passkeys")"@417, line:"if (resource === "me")"@463 | L312-470
-// api routes: work | line:"if (resource === "projects")"@471, line:"if (action === "features")"@499, line:"if (resource === "issues")"@600, line:"if (resource === "ready")"@763, line:"if (resource === "claims")"@776 | L471-786
-// webhook + spa + errors | handle | L787-818
+// api routes: work | line:"if (resource === "projects")"@471, line:"if (action === "features")"@499, line:"if (resource === "issues")"@596, line:"if (resource === "ready")"@759, line:"if (resource === "claims")"@772 | L471-782
+// webhook + spa + errors | handle | L783-814
 
 import { resolve } from "node:path";
 import { ServiceError } from "../../domain/errors.ts";
@@ -497,10 +497,6 @@ export function createApp(options: CreateAppOptions): App {
       }
 
       if (action === "features") {
-        if (key === undefined) {
-          return json(NOT_FOUND_BODY, 404);
-        }
-
         if (segments.length === 3) {
           if (method === "GET") {
             await auth();
