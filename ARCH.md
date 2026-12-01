@@ -8,8 +8,8 @@ web layering (LAS-175), the import-direction gate (LAS-174), and the completion
 gate (LAS-176). `src/` and `web/src/` are both in their final layouts: every
 path named below as a home exists today, and section 9's check enforces the
 import rules on it. LAS-176 closed the refactor on 2026-11-17 by re-running the
-baseline and clean-state gates, the 195-test suite, the architecture check over
-74 files, and real entry-point smoke tests, with no observable product behavior
+baseline and clean-state gates, the test suite, the architecture check, and
+real entry-point smoke tests, with no observable product behavior
 change; section 10 records that evidence. No path or layer in this file is
 described as future work.
 
@@ -29,10 +29,10 @@ composition roots ->  adapters + application + domain
 
 | Layer | Owns | May import | Home |
 |---|---|---|---|
-| Domain | Pure rules and types: status contract, transition graph, actor matrix, claim policy, validation, key parsing, feature status graph, domain errors, shared record types | Nothing but TypeScript and other domain modules | `src/domain/` (`status.ts`, `transition.ts`, `actors.ts`, `claim.ts`, `move-policy.ts`, `validation.ts`, `keys.ts`, `features.ts`, `errors.ts`, `types.ts`) |
-| Application | Use cases, ports, transaction boundaries, authorization sequencing, error translation policy, the issue read model, the `EventHub` port | Domain and its own ports | `src/application/` (`ports.ts`, `projects.ts`, `issues.ts`, `issue-read-model.ts`, `features.ts`, `agents.ts`, `queue.ts`, `blocking.ts`, `comments.ts`, `labels.ts`, `relations.ts`, `github.ts`) |
-| Outbound adapters | Implement ports: Postgres repositories, the pool and pg error helpers, the migration runner, the LISTEN event hub, token codec, constant-time comparison | Domain; application (ports and use cases) | `src/adapters/postgres/` (`ports.ts`, `pool.ts`, `migrate.ts`, `event-hub.ts`, `repositories/`: `projects.ts`, `features.ts`, `issues.ts`, `issue-events.ts`, `issue-meta.ts`, `agents.ts`, `labels.ts`, `relations.ts`), `src/adapters/token-codec.ts`, `src/adapters/timing-safe.ts` |
-| Inbound adapters | Translate external formats: HTTP routing plus cookies, the Node request/response bridge, MCP schemas plus results, CLI argv plus output, GitHub signature verification, SSE frames, static SPA files | Domain; application (ports and use cases); sanctioned peer adapters only | `src/adapters/http/` (`app.ts`, `transport.ts`, `auth.ts`, `errors.ts`, `webhook.ts`), `src/adapters/mcp/` (`server.ts`, `tools.ts`), `src/adapters/cli/cli.ts`, `src/adapters/github/` (`signature.ts`, `payload.ts`), `src/adapters/sse/stream.ts`, `src/adapters/static/spa.ts` |
+| Domain | Pure rules and types: status contract, transition graph, actor matrix, claim policy, validation, key parsing, feature status graph, domain errors, shared record types | Nothing but TypeScript and other domain modules | `src/domain/` (`status.ts`, `transition.ts`, `actors.ts`, `claim.ts`, `move-policy.ts`, `validation.ts`, `keys.ts`, `features.ts`, `errors.ts`, `types.ts`, `spec.ts`) |
+| Application | Use cases, ports, transaction boundaries, authorization sequencing, error translation policy, the issue read model, the `EventHub` port | Domain and its own ports | `src/application/` (`ports.ts`, `projects.ts`, `issues.ts`, `issue-read-model.ts`, `features.ts`, `agents.ts`, `queue.ts`, `blocking.ts`, `comments.ts`, `labels.ts`, `relations.ts`, `github.ts`, `sessions.ts`, `passkeys.ts`) |
+| Outbound adapters | Implement ports: Postgres repositories, the pool and pg error helpers, the migration runner, the LISTEN event hub, token codec, constant-time comparison | Domain; application (ports and use cases) | `src/adapters/postgres/` (`ports.ts`, `pool.ts`, `migrate.ts`, `event-hub.ts`, `repositories/`: `projects.ts`, `features.ts`, `issues.ts`, `issue-events.ts`, `issue-meta.ts`, `agents.ts`, `labels.ts`, `relations.ts`, `passkeys.ts`, `passkey-challenges.ts`, `auth-sessions.ts`), `src/adapters/token-codec.ts`, `src/adapters/timing-safe.ts` |
+| Inbound adapters | Translate external formats: HTTP routing plus cookies, the Node request/response bridge, MCP schemas plus results, CLI argv plus output, GitHub signature verification, SSE frames, static SPA files | Domain; application (ports and use cases); sanctioned peer adapters only | `src/adapters/http/` (`app.ts`, `transport.ts`, `auth.ts`, `errors.ts`, `webhook.ts`), `src/adapters/mcp/` (`server.ts`, `tools.ts`), `src/adapters/cli/` (`cli.ts`, `help.ts`), `src/adapters/github/` (`signature.ts`, `payload.ts`), `src/adapters/sse/stream.ts`, `src/adapters/static/spa.ts` |
 | Composition roots | Read environment, create the pool and the event hub, construct adapters, wire ports into use cases, own shutdown | Everything inward | `src/composition/` (`config.ts`, `server.ts`, `cli.ts`, `mcp.ts`, `migrate.ts`) |
 
 Server tree:
@@ -41,14 +41,19 @@ Server tree:
 src/
   domain/                 status.ts  transition.ts  actors.ts  claim.ts
                           move-policy.ts  validation.ts  keys.ts  features.ts
-                          errors.ts  types.ts
+                          errors.ts  types.ts  spec.ts
   application/
-    ports.ts              ProjectRepository, IssueRepository, IssueEventRepository,
-                          FeatureRepository, IssueMetaRepository, AgentRepository,
+    ports.ts              ProjectRepository, IssueRepository,
+                          IssueEventRepository, FeatureRepository,
+                          IssueMetaRepository, AgentRepository,
                           LabelRepository, RelationRepository, TokenCodec,
-                          EventHub, Ports, TransactionPorts, ActiveClaimConflict
+                          AuthSessionRepository,
+                          WebAuthnChallengeRepository, PasskeyRepository,
+                          EventHub, Ports, TransactionPorts,
+                          ActiveClaimConflict
     projects.ts  issues.ts  issue-read-model.ts  features.ts  agents.ts
     queue.ts  comments.ts  blocking.ts  labels.ts  relations.ts  github.ts
+    sessions.ts  passkeys.ts
   adapters/
     postgres/             ports.ts  pool.ts  migrate.ts  event-hub.ts
                           repositories/*.ts
@@ -56,7 +61,7 @@ src/
     http/                 app.ts  transport.ts  auth.ts  errors.ts
                           webhook.ts
     mcp/                  server.ts  tools.ts
-    cli/                  cli.ts
+    cli/                  cli.ts  help.ts
     github/               signature.ts  payload.ts
     sse/                  stream.ts
     static/               spa.ts
@@ -107,6 +112,15 @@ translation. `src/composition/server.ts` reads config, requires
 own pool. `src/composition/config.ts` holds `loadConfig`; it is imported by the
 composition entrypoints and by the `test/` helper, never by an adapter or use
 case.
+
+### Inventory maintenance
+
+This file is the inventory, not a snapshot. Adding, removing, renaming, or
+moving any file under `src/` or `web/src/`, or adding or removing a member of a
+port in `src/application/ports.ts`, updates the matching layer table row, the
+server or web tree, the ports prose, the repository inventory, and the
+`TransactionPorts` snippet in the same change. A change that leaves one of
+those lists stale is incomplete.
 
 ## 2. Where the rules live, and no second copy
 
@@ -228,9 +242,9 @@ The migration was expand-contract, one step per work item:
 | 2. Extract domain | Done (LAS-169, 2026-11-17): created `src/domain/`, moved the pure rules, made the services import them | Met: no domain rule remained defined outside `src/domain/`; tests changed only their import paths |
 | 3. Ports and Postgres | Done (LAS-170 to LAS-173, 2026-11-17): ports module, project, issue, agent, label, and relation repositories, the issue read model, and every resource use case; `src/services/` deleted | Met: every resource sits behind ports and `createApp` takes no `db`; the last item, event-hub construction, moved to `src/composition/server.ts` in step 4 (LAS-174) |
 | 4. Rewire inbound adapters, delete old modules | Done (LAS-174, 2026-11-17): HTTP, MCP, CLI, GitHub, SSE, static moved under `src/adapters/`; `src/composition/` added; `src/db.ts`, `src/config.ts`, `src/migrate.ts`, `src/server.ts`, `src/cli.ts`, `src/http/`, and `src/mcp/` deleted; event-hub construction moved to `src/composition/server.ts` | Met: no import of a deleted path; behavior unchanged; the suite green |
-| 5. Web layering | Done (LAS-175, 2026-11-17): `web/src` split into `domain/`, `application/`, `adapters/`, and `ui/`; orchestration moved out of `app.tsx` into `web/src/application/workspace.ts`; `api` imports removed from components; `web/src/app.tsx`, `web/src/lib/`, `web/src/components/`, and `web/src/styles.css` deleted | Met: typecheck and build green; components import no transport; no module imports `web/src/lib/`; 195 tests green; browser pass at 390x844 and desktop |
+| 5. Web layering | Done (LAS-175, 2026-11-17): `web/src` split into `domain/`, `application/`, `adapters/`, and `ui/`; orchestration moved out of `app.tsx` into `web/src/application/workspace.ts`; `api` imports removed from components; `web/src/app.tsx`, `web/src/lib/`, `web/src/components/`, and `web/src/styles.css` deleted | Met: typecheck and build green; components import no transport; no module imports `web/src/lib/`; the test suite green; browser pass at 390x844 and desktop |
 | 6. Completion gate | Done (LAS-174, 2026-11-17): `scripts/check-architecture.mjs` and `npm run check:arch`, wired into `npm run check`, with five failing fixture trees | Met: `npm run check` green with no undocumented exception |
-| 7. Completion gate | Done (LAS-176, 2026-11-17): baseline and clean-state gates, 195 tests, `architecture: ok (74 files)`, CLI, MCP stdio with a real agent token, HTTP+SSE in Chromium at 1440x900 and 390x844 with cross-tab updates and reconnect, the GitHub webhook through the HTTP app, and the built SPA served by the HTTP process | Met: every acceptance item verified; no unrecorded behavior difference |
+| 7. Completion gate | Done (LAS-176, 2026-11-17): baseline and clean-state gates, the test suite and the architecture check, CLI, MCP stdio with a real agent token, HTTP+SSE in Chromium at 1440x900 and 390x844 with cross-tab updates and reconnect, the GitHub webhook through the HTTP app, and the built SPA served by the HTTP process | Met: every acceptance item verified; no unrecorded behavior difference |
 
 Step 4's rewiring was mechanical: adapter import paths changed, `createApp`
 takes `{ ports, events, uiToken, ... }` where `events` is an injected
@@ -255,11 +269,12 @@ Rules that hold for every move, and for every change after them:
 
 Ports are declared in `src/application/ports.ts` and implemented in
 `src/adapters/postgres/`. Every resource port exists: projects, features,
-issues, events, meta, agents, labels, relations, and tokens. The Postgres
-executor, pool, and pg error helpers live in `src/adapters/postgres/pool.ts`;
-repositories take a `Db` executor from it. `src/application/ports.ts` also declares `EventHub`
-(`subscribe`, `stats`, `close`): it is not part of `Ports` or
-`TransactionPorts`, `src/adapters/postgres/event-hub.ts` implements it, and
+issues, events, meta, agents, labels, relations, tokens, passkeys, sessions,
+and challenges. The Postgres executor, pool, and pg error helpers live in
+`src/adapters/postgres/pool.ts`; repositories take a `Db` executor from it.
+`src/application/ports.ts` also declares `EventHub` (`subscribe`, `stats`,
+`close`): it is not part of `Ports` or `TransactionPorts`,
+`src/adapters/postgres/event-hub.ts` implements it, and
 `src/composition/server.ts` creates it, injects it into `createApp`, and closes
 it during shutdown before the server and the pool.
 
@@ -267,7 +282,7 @@ it during shutdown before the server and the pool.
   `ActiveClaimConflict` error, alongside `Ports` and `TransactionPorts`; every
   port it declares is implemented.
 - Naming convention: `<Noun>Repository` for persistence, `TokenCodec` for token
-  mint/verify, `EventHub` for the LISTEN fan-out. No `Service`, `Gateway`,
+  mint/hash, `EventHub` for the LISTEN fan-out. No `Service`, `Gateway`,
   `Provider`, or `Manager` suffix.
 - A `Ports` aggregate exposes the repositories plus `transaction(fn)`. The
   callback receives `TransactionPorts`: the same repositories bound to the
@@ -276,14 +291,17 @@ it during shutdown before the server and the pool.
 ```ts
 interface TransactionPorts {
   projects: ProjectRepository;
-  features: FeatureRepository;
   issues: IssueRepository;
-  agents: AgentRepository;
+  features: FeatureRepository;
   events: IssueEventRepository;
   meta: IssueMetaRepository;
+  agents: AgentRepository;
   labels: LabelRepository;
   relations: RelationRepository;
   tokens: TokenCodec;
+  passkeys: PasskeyRepository;
+  sessions: AuthSessionRepository;
+  challenges: WebAuthnChallengeRepository;
 }
 
 interface Ports extends TransactionPorts {
@@ -298,28 +316,38 @@ connection. With no `transaction` member on `TransactionPorts`, a nested
 transaction cannot type-check. The `EventHub` is not created there: only the
 composition root knows the database URL for its own `LISTEN` client.
 
-The landed ports are `ProjectRepository` (create, list, findByKey),
+The landed ports are `ProjectRepository` (create, list, findByKey,
+findWithProgressByKey, update, delete),
 `FeatureRepository` (create with atomic per-project numbering, list,
 lockByNumber, updateStatus),
-`IssueRepository` (create with allocation, findById, findByKey, lockByKey, list,
-updateFields, updateSpec, updateStatus, block, unblock, lockClaimCandidate,
-findActiveClaims, listReady), `IssueEventRepository` (append, list),
-`IssueMetaRepository` (loadForIds), `AgentRepository` (create, findByTokenHash,
-findByName, acquireClaimLock), `LabelRepository` (replace), `RelationRepository`
-(add), `TokenCodec` (mint, hash), and `EventHub` (subscribe, stats, close).
+`IssueRepository` (create with allocation, findById, findByKey, listChildren,
+lockByKey, list, updateFields, updateSpec, updateStatus, block, unblock,
+lockClaimCandidate, findActiveClaims, listReady), `IssueEventRepository`
+(append, list), `IssueMetaRepository` (loadForIds), `AgentRepository` (create,
+findByTokenHash, findByName, acquireClaimLock), `LabelRepository` (replace),
+`RelationRepository` (add, remove), `TokenCodec` (mint, hash, mintNonce),
+`EventHub` (subscribe, stats, close), `AuthSessionRepository` (create,
+findByTokenHash, deleteByTokenHash, deleteExpired),
+`WebAuthnChallengeRepository` (create, consume, deleteExpired), and
+`PasskeyRepository` (create, list, count, listForRpId, countForRpId, findById,
+updateCounter, delete).
 
 Repository inventories:
 
 | Repository | Operations |
 |---|---|
-| `ProjectRepository` | create (duplicate-key translation), list ordered by key, find by key |
+| `ProjectRepository` | create (duplicate-key translation), list ordered by key, find by key, find with progress by key, update mutable fields including the archived flag, delete the project and every row it owns (false when the key is unknown) |
 | `FeatureRepository` | create with atomic per-project numbering (project row lock, then `max(number) + 1`), list ordered by number with an optional status filter, lock by number, update status |
-| `IssueRepository` | create with atomic per-project number allocation and the spec flag; find by id; find by key; lock by key; list with project and status filters ordered by project then number; update mutable fields; update the spec flag; update status and claim column; block in one statement (status `todo`, claim cleared, reason recorded); unblock in one statement (reason cleared, status and claim untouched); lock the next claim candidate with `for update ... skip locked`, excluding projects where the agent already holds a claim; find an agent's active claims with their project keys; list ready issues with blocker filtering and priority/number ordering |
+| `IssueRepository` | create with atomic per-project number allocation and the spec flag; find by id; find by key; list direct children ascending by number; lock by key; list with project and status filters ordered by project then number; update mutable fields; update the spec flag; update status and claim column; block in one statement (status `todo`, claim cleared, reason recorded); unblock in one statement (reason cleared, status and claim untouched); lock the next claim candidate with `for update ... skip locked`, excluding projects where the agent already holds a claim; find an agent's active claims with their project keys; list ready issues with blocker filtering and priority/number ordering |
 | `AgentRepository` | create (duplicate-name translation), find by token hash, find by name, per-agent advisory claim lock (`acquireClaimLock`) |
 | `IssueEventRepository` | append one row and return it; list by issue ordered by id |
 | `IssueMetaRepository` | batch-load label names and relations for a set of issue ids in at most two statements |
 | `LabelRepository` | replace an issue's label set, scoped to its project (upsert the project's labels by name, then replace the set) |
-| `RelationRepository` | add a blocking edge idempotently, returning true only when a row was created |
+| `RelationRepository` | add a blocking edge idempotently, returning true only when a row was created; remove a blocking edge, returning true only when a row was removed |
+| `TokenCodec` | mint a fresh agent token; hash a presented token for lookup; mint an unprefixed opaque base64url nonce for cookies and challenge ids |
+| `AuthSessionRepository` | create a session row (token hash, method, credential id, expiry); find by token hash, never returning expired rows; delete by token hash; delete expired rows |
+| `WebAuthnChallengeRepository` | create a challenge (id, challenge, kind, expiry); consume atomically by id and kind, returning the challenge or null when the row is unknown, of another kind, or expired; delete expired rows |
+| `PasskeyRepository` | create a credential (duplicate id becomes `duplicate`); list every credential; count every credential; list and count credentials for an RP ID; find by id; update the counter and stamp `lastUsedAt` in one statement; delete, returning true when a row was removed |
 | `EventHub` | subscribe a listener and return its release; report subscriber and client counts; close the `LISTEN` client |
 
 Transactions:
@@ -455,8 +483,9 @@ The web client is layered: four layers importing one way,
 `adapters -> application ports and errors + domain`, plus the composition
 entrypoint. `web/src/main.tsx` is the only module that imports both `ui` and
 `application`, and the only one that wires adapters: it creates the fetch
-client, calls the history and realtime adapter hooks, injects the three ports
-into `useWorkspace`, and renders `AppView`. `ui` is imported only by that
+client and the passkeys adapter, calls the history router hook, uses the
+realtime adapter, injects the four ports into `useWorkspace`, and renders
+`AppView`. `ui` is imported only by that
 entrypoint and by other ui modules. `web/src/app.tsx`, `web/src/lib/`, and
 `web/src/components/` are deleted with no shims; the old 786-line `app.tsx`
 became `web/src/application/workspace.ts` (orchestration) plus
@@ -465,10 +494,10 @@ became `web/src/application/workspace.ts` (orchestration) plus
 | Layer | Owns | Forbidden | Home |
 |---|---|---|---|
 | Domain | `Issue`, `Project`, `ProjectFeature`, `IssueEvent`, `ReadyQueue`, `Actor`, `IssueTimeline`, `ProjectList`, `NewIssueInput`, `NewFeatureInput`, `ToastKind`, and `ToastItem` types; status/priority/event label and tone maps; feature status label/tone maps; `STATUS_ORDER`; formatting and filtering rules (`initials`, `matchesQuery`, `sortForColumn`, `countByStatus`, `relativeTime`, `absoluteTime`, `eventDetail`); pure route parsing and path builders; `isProjectKey`, the single project-key validator both creation surfaces use; imports the backend status, feature status, and project key contracts | React, network APIs (`fetch`, `EventSource`), `history`/`window`, adapters, application, UI, browser storage, any backend module except `src/domain/status.ts`, `src/domain/features.ts`, and `src/domain/keys.ts` | `web/src/domain/` (`types.ts`, `presentation.ts`, `routes.ts`, `project-key.ts`) |
-| Application | `ApiPort`, `RealtimePort`, `NavigationPort`, and `IssuesChangedOptions`; `ApplicationError` and its guards; `useWorkspace` orchestration: auth and session state, project selection, issue/ready/timeline loading, refresh and tick handling, action execution with error mapping, the Ctrl/Cmd+K listener | Adapters, UI, JSX or components, `fetch`, `EventSource`, history writes, backend modules. It may import React hooks (`react` state, effect, memo, callback) but renders nothing | `web/src/application/` (`ports.ts`, `errors.ts`, `workspace.ts`) |
-| Adapters | `createApiClient(): ApiPort` over `fetch`; `useIssuesChanged` and `realtime: RealtimePort` over one `EventSource`; `useHistoryRouter(): NavigationPort` over `pushState`/`replaceState`/`popstate` | UI, domain I/O; application modules other than `ports.ts` and `errors.ts` | `web/src/adapters/` (`api-client.ts`, `realtime.ts`, `history.ts`) |
+| Application | `ApiPort`, `RealtimePort`, `NavigationPort`, `PasskeyPort`, and `IssuesChangedOptions`; `ApplicationError` and its guards; `useWorkspace` orchestration: auth and session state, project selection, issue/ready/timeline loading, refresh and tick handling, action execution with error mapping, the Ctrl/Cmd+K listener | Adapters, UI, JSX or components, `fetch`, `EventSource`, history writes, backend modules. It may import React hooks (`react` state, effect, memo, callback) but renders nothing | `web/src/application/` (`ports.ts`, `errors.ts`, `workspace.ts`) |
+| Adapters | `createApiClient(): ApiPort` over `fetch`; `useIssuesChanged` and `realtime: RealtimePort` over one `EventSource`; `useHistoryRouter(): NavigationPort` over `pushState`/`replaceState`/`popstate`; `createPasskeysAdapter(): PasskeyPort` over `@simplewebauthn/browser` (WebAuthn registration and sign-in ceremonies) | UI, domain I/O; application modules other than `ports.ts` and `errors.ts` | `web/src/adapters/` (`api-client.ts`, `realtime.ts`, `history.ts`, `passkeys.ts`) |
 | UI | React components and styles only; receives data and callbacks; `ProjectOverview.tsx` renders the project overview, including the numbered Features section, and `FeatureDialog.tsx` creates a feature | `fetch`, `EventSource`, `history`, adapters, domain I/O | `web/src/ui/` (`AppView.tsx`, `Board.tsx`, `Boot.tsx`, `CommandPalette.tsx`, `DeleteProjectDialog.tsx`, `Dialog.tsx`, `FeatureDialog.tsx`, `IssueDetail.tsx`, `Modal.tsx`, `NewIssueDialog.tsx`, `PasskeysDialog.tsx`, `ProjectDialog.tsx`, `ProjectOverview.tsx`, `ProjectSetup.tsx`, `ProjectsPage.tsx`, `Queue.tsx`, `RelationSelect.tsx`, `RelationsDialog.tsx`, `Shell.tsx`, `SignIn.tsx`, `Toasts.tsx`, `ui.tsx`, `styles.css`) |
-| Composition | Mount the app: wire the adapters, call the history and realtime hooks, inject the three ports into `useWorkspace`, render `AppView` | Business rules, transport, domain I/O | `web/src/main.tsx` |
+| Composition | Mount the app: wire the adapters, call the history hook and use the realtime adapter, inject the four ports into `useWorkspace`, render `AppView` | Business rules, transport, domain I/O | `web/src/main.tsx` |
 
 Adapters translate transport into the application vocabulary: `api-client.ts`
 turns a network failure into `ApplicationError(0, "network", ...)` and a non-ok
@@ -500,7 +529,7 @@ Web tree:
 web/src/
   domain/       types.ts  presentation.ts  routes.ts  project-key.ts
   application/  ports.ts  errors.ts  workspace.ts
-  adapters/     api-client.ts  realtime.ts  history.ts
+  adapters/     api-client.ts  realtime.ts  history.ts  passkeys.ts
   ui/           AppView.tsx  Board.tsx  Boot.tsx  CommandPalette.tsx
                 DeleteProjectDialog.tsx  Dialog.tsx  FeatureDialog.tsx
                 IssueDetail.tsx  Modal.tsx  NewIssueDialog.tsx
@@ -535,7 +564,7 @@ the repository has no dependency on it.
 Tests prove exterior behavior. They call the seam an end user or agent hits, not
 a private function, not SQL text, not the module graph.
 
-The existing suites are the regression contract: 342 tests in 26 files under
+The existing suites are the regression contract: 362 tests in 28 files under
 `test/`, run by `npm test`
 (`node --test --test-concurrency=1 test/*.test.ts`).
 They need the Postgres from `docker compose` on port 55432: `bash scripts/db.sh`
@@ -614,11 +643,15 @@ For a new module or a moved one:
       `adapters`, `ui`), with ports declared in `application/ports.ts` and
       components free of transport (`fetch`, `EventSource`, `history`, adapter
       modules)?
+- [ ] Does the change add, remove, rename, or move a file or a port member? Then
+      this file's layer table, trees, ports prose, repository inventory, and
+      `TransactionPorts` snippet are updated in the same change.
 
 ## 9. Enforcement
 
 `npm run check` is the normal gate. It runs `npm run typecheck` (server and web
-configs), `npm run check:arch`, and `npm test` (342 tests). `./scripts/init.sh`
+configs), `npm run check:arch`, `npm run check:docs`, and `npm test` (362
+tests). `./scripts/init.sh`
 runs install, database (`bash scripts/db.sh`), check, then build;
 `--no-install` skips only install. `./scripts/clean-state.sh` is the
 end-of-session gate.
@@ -687,9 +720,9 @@ and no product behavior changed.
 
 ### Static boundary proof
 
-- `src/domain/` holds 9 files and 16 import specifiers, all sibling domain
-  modules: zero bare or package specifiers.
-- `src/application/` holds 11 files importing only `../domain/*.ts`,
+- `src/domain/` holds 11 files importing only sibling domain modules: zero bare
+  or package specifiers.
+- `src/application/` holds 14 files importing only `../domain/*.ts`,
   `./ports.ts`, and its own use-case modules. No `pg`, `node:*`, `react`,
   crypto, adapter, composition, or `process.env` reference appears there.
 - All 12 old-layer paths are absent: `src/services/`, `src/db.ts`,
@@ -699,7 +732,7 @@ and no product behavior changed.
   re-export shim exists anywhere in `src/` or `web/src/`.
 - The nine rules in `scripts/check-architecture.mjs` match section 9, every
   file under the walked trees falls in a layer, and the check reports
-  `architecture: ok (74 files)`.
+  `architecture: ok (94 files)` on the current tree.
 
 ### Behavior audit
 
