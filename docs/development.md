@@ -117,7 +117,11 @@ runs every leg against it:
   In progress with `0/1 done`, and no horizontal overflow at 390px. It creates a
   throwaway project with one feature, archives it, deletes it through the same
   typed confirmation, and asserts the feature row is gone and
-  `GET /api/projects/<key>/features` answers `404`.
+  `GET /api/projects/<key>/features` answers `404`. It also covers the
+  new-issue dialog: from `/p/<key>/new`, closing the dialog restores the board
+  path with a replace (proved by navigating back and staying on the board), and
+  after creating an issue the dialog's close leaves the created issue route in
+  place.
 
 Prerequisites: Docker with Postgres from `docker compose up -d`, and Chromium
 found on `PATH` as `chromium`, `chromium-browser`, `google-chrome`, or

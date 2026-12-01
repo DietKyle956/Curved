@@ -4,20 +4,20 @@
 //
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols | L<start>-<end>
-// contract | AuthState, WorkspaceDeps, Workspace | L60-170
-// hook + state | useWorkspace, navigate, auth, projects, timeline, featuresLoadedKey | L172-231
-// toasts + session | notify, onUnauthorized, checkSession | L232-318
-// boot + projects | project, projectKeyFromRoute | L319-389
-// board + ready | refresh, load, onFocus | L391-452
-// detail + realtime | issueKey, onEventsChange | L454-514
-// navigation + create | run, openIssue, openNewIssue, createIssue | L516-646
-// project dialogs + delete | upsertProject, saveProject, archiveProject, restoreProject, deleteProject | L648-793
-// search + keyboard | selectProject, setQuery, setLabelFilter | L795-837
-// auth + passkeys | signIn, signInWithPasskey, loadPasskeys, addPasskey, removePasskey | L840-949
-// retries + palette | retrySession, retryProjects, retryDetail, togglePalette | L951-981
-// features | retryFeatures, createFeature, moveFeature | L983-1088
-// issue mutations | move, unblock, comment, updateIssue, setRelations | L1090-1183
-// exports | dismissToast, allLabels | L1185-1289
+// contract | AuthState, WorkspaceDeps, Workspace | L59-169
+// hook + state | useWorkspace, navigate, auth, projects, timeline, featuresLoadedKey | L171-230
+// toasts + session | notify, onUnauthorized, checkSession | L231-317
+// boot + projects | project, projectKeyFromRoute | L318-388
+// board + ready | refresh, load, onFocus | L390-451
+// detail + realtime | issueKey, onEventsChange | L453-513
+// navigation + create | run, openIssue, openNewIssue, createIssue | L515-648
+// project dialogs + delete | upsertProject, saveProject, archiveProject, restoreProject, deleteProject | L650-795
+// search + keyboard | selectProject, setQuery, setLabelFilter | L797-839
+// auth + passkeys | signIn, signInWithPasskey, loadPasskeys, addPasskey, removePasskey | L842-951
+// retries + palette | retrySession, retryProjects, retryDetail, togglePalette | L953-983
+// features | retryFeatures, createFeature, moveFeature | L985-1090
+// issue mutations | move, unblock, comment, updateIssue, setRelations | L1092-1185
+// exports | dismissToast, allLabels | L1187-1291
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -34,7 +34,6 @@ import {
   issuePath,
   newIssuePath,
   overviewPath,
-  parseRoute,
   projectsPath,
   queuePath,
 } from "../domain/routes.ts";
@@ -568,7 +567,10 @@ export function useWorkspace({
     if (projectKeyFromRoute === null) {
       return;
     }
-    if (parseRoute(window.location.pathname).kind !== "new") {
+    // Read the port, not the render-captured route: the dialog calls this from
+    // a submit closure captured before createIssue navigated to the issue
+    // route, and the port's live getter returns the applied route.
+    if (navigation.route.kind !== "new") {
       return;
     }
     navigate(boardPath(projectKeyFromRoute), { replace: true });
