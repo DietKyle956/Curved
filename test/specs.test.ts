@@ -158,18 +158,87 @@ test("marking from backlog normalizes to todo in the same transaction, spec even
   const issue = await seedIssue();
 
   const marked = await updateIssue(testDb.ports, { key: issue.key, spec: true });
-  assert.equal(marked.isSpec, true);
   assert.equal(marked.status, "todo");
+  assert.equal(marked.isSpec, true);
+  assert.equal(marked.claimedBy, null);
 
   const events = await eventsFor(issue);
   assert.deepEqual(
     events.map((event) => event.kind),
     ["created", "spec", "status"],
   );
-  assert.equal(events[1]?.body, "marked as spec");
+
+  const specEvent = events[1];
+  assert.equal(specEvent?.kind, "spec");
+  assert.equal(specEvent?.body, "marked as spec");
+  assert.equal(specEvent?.actorType, "human");
+  assert.equal(specEvent?.fromStatus, null);
+  assert.equal(specEvent?.toStatus, null);
+
+  const statusEvent = events[2];
+  assert.equal(statusEvent?.kind, "status");
+  assert.equal(statusEvent?.fromStatus, "backlog");
+  assert.equal(statusEvent?.toStatus, "todo");
+  assert.equal(statusEvent?.actorType, "human");
+  assert.equal(statusEvent?.body, null);
+});
+
+test("marking a claimed backlog issue clears the claim when it normalizes to todo", async () => {
+  await seedProject();
+  await createAgent(testDb.ports, "worker");
+  const issue = await seedIssue();
+  await testDb.ports.issues.updateStatus({
+    id: issue.id,
+    status: "backlog",
+    claimedBy: "worker",
+  });
+
+  const marked = await updateIssue(testDb.ports, { key: issue.key, spec: true });
+  assert.equal(marked.status, "todo");
+  assert.equal(marked.claimedBy, null);
+
+  const stored = await getIssue(testDb.ports, issue.key);
+  assert.equal(stored.status, "todo");
+  assert.equal(stored.claimedBy, null);
+
+  const events = await eventsFor(issue);
+  assert.deepEqual(
+    events.map((event) => event.kind),
+    ["created", "spec", "status"],
+  );
   assert.equal(events[2]?.fromStatus, "backlog");
   assert.equal(events[2]?.toStatus, "todo");
-  assert.equal(events[2]?.actorType, "human");
+});
+
+test("marking from todo, in_progress, or done appends no status event", async () => {
+  const statuses = ["todo", "in_progress", "done"] as const;
+
+  for (const status of statuses) {
+    await testDb.reset();
+    await seedProject();
+    const issue = await seedIssue({ status: "todo" });
+    if (status !== "todo") {
+      await testDb.ports.issues.updateStatus({
+        id: issue.id,
+        status,
+        claimedBy: null,
+      });
+    }
+    const before = await eventsFor(issue);
+
+    const marked = await updateIssue(testDb.ports, { key: issue.key, spec: true });
+    assert.equal(marked.isSpec, true, `isSpec for ${status}`);
+    assert.equal(marked.status, status, `status preserved for ${status}`);
+
+    const events = await eventsFor(issue);
+    assert.deepEqual(
+      events.map((event) => event.kind),
+      ["created", "spec"],
+      `event kinds for ${status}`,
+    );
+    assert.equal(events.length, before.length + 1, `one new event for ${status}`);
+    assert.equal(events[1]?.body, "marked as spec", `spec body for ${status}`);
+  }
 });
 
 test("marking an in_review issue as a spec is rejected with no event", async () => {

@@ -632,6 +632,63 @@ test("moveIssue maps a second active claim in the same project to agent_busy and
   );
 });
 
+test("a busy agent gets the edge or authority error before agent_busy", async () => {
+  await seedProject("TAC");
+  await seedProject("OPS");
+  await seedAgent("alpha");
+  await seedAgent("beta");
+  await seedIssue({ project: "TAC", priority: 1 });
+  await claimNext(testDb.ports, { project: "TAC" }, "alpha");
+
+  const backlogIssue = await seedIssue({
+    project: "TAC",
+    title: "Illegal edge probe",
+    status: "backlog",
+  });
+  await assert.rejects(
+    moveIssue(testDb.ports, {
+      key: backlogIssue.key,
+      to: "in_progress",
+      actor: "agent",
+      agent: "alpha",
+    }),
+    rejectsWithServiceCode("illegal_transition"),
+  );
+  const backlogCurrent = await getIssue(testDb.ports, backlogIssue.key);
+  assert.equal(backlogCurrent.status, "backlog");
+  assert.equal(backlogCurrent.claimedBy, null);
+  assert.deepEqual(
+    (await testDb.ports.events.list(backlogIssue.id)).map((event) => event.kind),
+    ["created"],
+  );
+
+  const foreignIssue = await seedIssue({
+    project: "TAC",
+    title: "Foreign claim probe",
+  });
+  await testDb.ports.issues.updateStatus({
+    id: foreignIssue.id,
+    status: "todo",
+    claimedBy: "beta",
+  });
+  await assert.rejects(
+    moveIssue(testDb.ports, {
+      key: foreignIssue.key,
+      to: "in_progress",
+      actor: "agent",
+      agent: "alpha",
+    }),
+    rejectsWithServiceCode("forbidden_transition"),
+  );
+  const foreignCurrent = await getIssue(testDb.ports, foreignIssue.key);
+  assert.equal(foreignCurrent.status, "todo");
+  assert.equal(foreignCurrent.claimedBy, "beta");
+  assert.deepEqual(
+    (await testDb.ports.events.list(foreignIssue.id)).map((event) => event.kind),
+    ["created"],
+  );
+});
+
 // --- Review and release ---------------------------------------------------
 
 test("submitForReview records one review_submitted event and keeps the claim", async () => {
