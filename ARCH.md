@@ -13,8 +13,8 @@ baseline and clean-state gates, the 195-test suite, the architecture check over
 change; section 10 records that evidence. No path or layer in this file is
 described as future work.
 
-The product constraints themselves (status machine, one active claim per agent,
-append-only history) are in `AGENTS.md` and `initial_idea.md`. This file is about
+The product constraints themselves (status machine, one active claim per agent
+per project, append-only history) are in `AGENTS.md` and `initial_idea.md`. This file is about
 where their implementation lives.
 
 ## 1. Layers and the dependency rule
@@ -127,7 +127,7 @@ definition anywhere.
 | `allowedTransitions` and `TransitionContext` | `src/domain/actors.ts` | None; the SPA reads `allowedTransitions` from the payload and never recomputes it |
 | Move authority (`mayMove`) | `src/domain/move-policy.ts` | None |
 | Claim-column policy (`nextClaimedBy`: clear on `todo`/`backlog`, set by an agent claim, keep otherwise) | `src/domain/claim.ts` | None |
-| One active issue per agent (the fence) | `src/domain/claim.ts` states the policy; the use case maps the conflict | partial unique index `issues_one_active_claim_per_agent` (`migrations/0003_agents.sql`), plus the translation to `ActiveClaimConflict` in `src/adapters/postgres/repositories/issues.ts`, its mapping in `src/application/issues.ts`, and the mapping in `src/application/queue.ts` |
+| One active issue per agent per project (the fence) | `src/domain/claim.ts` states the policy; the use case maps the conflict | partial unique index `issues_one_active_claim_per_agent_project` (`migrations/0013_claim_per_project.sql`), plus the translation to `ActiveClaimConflict` in `src/adapters/postgres/repositories/issues.ts`, its mapping in `src/application/issues.ts`, and the mapping in `src/application/queue.ts` |
 | Validation: project key and name, issue title/priority/status, label normalization, block reason, agent name, and their max-length constants | `src/domain/validation.ts` | Postgres CHECK constraints; adapter shape checks |
 | Key parsing and normalization: `parseIssueKey`, `issueKeyFromText`, `branchNameForIssue` | `src/domain/keys.ts` | None; adapter regexes must import these |
 | Domain errors `ServiceError`, `ERROR_CODES` | `src/domain/errors.ts` | None; HTTP status mapping is adapter-only, in `src/adapters/http/errors.ts` |
@@ -165,7 +165,8 @@ imports the matrix; that keeps the domain import graph acyclic.
   (`migrations/0001_projects.sql`, `0002_issues.sql`), `issue_events_kind_valid`
   (`0002`, widened in `0003` to add `review_submitted`), `issue_events_actor_valid`
   (`0002`, never altered), `agents_name_length`,
-  `agents_token_hash_format`, the partial unique claim index `0003`,
+  `agents_token_hash_format`, the partial unique claim index `0013` (which
+  replaces the `0003` index),
   `labels_name_length` (`0004`), and `issue_relations_not_self` (`0004`).
   These are a storage-level backstop, never a second implementation. The domain
   module is the source of truth; a value change lands in the domain module and
@@ -295,7 +296,7 @@ The landed ports are `ProjectRepository` (create, list, findByKey),
 lockByNumber, updateStatus),
 `IssueRepository` (create with allocation, findById, findByKey, lockByKey, list,
 updateFields, updateSpec, updateStatus, block, unblock, lockClaimCandidate,
-findActiveClaimKey, listReady), `IssueEventRepository` (append, list),
+findActiveClaims, listReady), `IssueEventRepository` (append, list),
 `IssueMetaRepository` (loadForIds), `AgentRepository` (create, findByTokenHash,
 findByName, acquireClaimLock), `LabelRepository` (replace), `RelationRepository`
 (add), `TokenCodec` (mint, hash), and `EventHub` (subscribe, stats, close).
@@ -306,7 +307,7 @@ Repository inventories:
 |---|---|
 | `ProjectRepository` | create (duplicate-key translation), list ordered by key, find by key |
 | `FeatureRepository` | create with atomic per-project numbering (project row lock, then `max(number) + 1`), list ordered by number with an optional status filter, lock by number, update status |
-| `IssueRepository` | create with atomic per-project number allocation and the spec flag; find by id; find by key; lock by key; list with project and status filters ordered by project then number; update mutable fields; update the spec flag; update status and claim column; block in one statement (status `todo`, claim cleared, reason recorded); unblock in one statement (reason cleared, status and claim untouched); lock the next claim candidate with `for update ... skip locked`; find active claim key for an agent; list ready issues with blocker filtering and priority/number ordering |
+| `IssueRepository` | create with atomic per-project number allocation and the spec flag; find by id; find by key; lock by key; list with project and status filters ordered by project then number; update mutable fields; update the spec flag; update status and claim column; block in one statement (status `todo`, claim cleared, reason recorded); unblock in one statement (reason cleared, status and claim untouched); lock the next claim candidate with `for update ... skip locked`, excluding projects where the agent already holds a claim; find an agent's active claims with their project keys; list ready issues with blocker filtering and priority/number ordering |
 | `AgentRepository` | create (duplicate-name translation), find by token hash, find by name, per-agent advisory claim lock (`acquireClaimLock`) |
 | `IssueEventRepository` | append one row and return it; list by issue ordered by id |
 | `IssueMetaRepository` | batch-load label names and relations for a set of issue ids in at most two statements |
@@ -324,7 +325,9 @@ Transactions:
   context. The status, authority, and ownership checks run on the locked row
   inside the transaction. `moveIssue` follows this: validation and context
   resolution first, then lock, check, write, append event, and reload inside
-  `ports.transaction`.
+  `ports.transaction`; when the move is an agent taking an issue to
+  `in_progress` it takes the per-agent claim advisory lock before any row lock,
+  so concurrent claims by one agent serialize the same way `claimNext` does.
 - The canonical order inside the transaction - lock the row, check status and
   authority again on the locked row, write, append the event, reload the issue
   through the read model, commit - applies to the status- and claim-changing use
@@ -333,7 +336,8 @@ Transactions:
   `releaseClaim`, `blockIssue`, and `unblockIssue` follow it in
   `src/application/queue.ts` and `src/application/blocking.ts`; and `claimNext`
   in `src/application/queue.ts` runs it in the same shape: `acquireClaimLock`,
-  then `lockClaimCandidate`, then the claim write, event append, and reload.
+  then `lockClaimCandidate` (which skips projects where the agent already holds
+  an active issue), then the claim write, event append, and reload.
 - Spec guards order their locks parent then child: a child creation locks the
   parent before the insert, a child `done -> todo` locks the parent before the
   child, and a spec `-> done` locks the spec before reading its children. Marking
@@ -361,11 +365,11 @@ SQL invariants preserved literally:
 | Invariant | Where it lives |
 |---|---|
 | Per-project key allocation via a counter CTE (`update projects set next_number = next_number + 1 ... insert into issues ...`) | `IssueRepository.create` in `src/adapters/postgres/repositories/issues.ts` |
-| Row lock by key (`select ... from issues where key = $1 for update`) | `IssueRepository.lockByKey` in `src/adapters/postgres/repositories/issues.ts`, used by `moveIssue`, `submitForReview`, `releaseClaim`, `blockIssue`, and `unblockIssue` |
+| Row lock by key (`select i.id, p.key as project_key, i.status, i.is_spec, i.claimed_by, i.blocked_reason from issues i join projects p on p.id = i.project_id where i.key = $1 for update of i`), locking only the issue row (`of i`) | `IssueRepository.lockByKey` in `src/adapters/postgres/repositories/issues.ts`, used by `moveIssue`, `submitForReview`, `releaseClaim`, `blockIssue`, and `unblockIssue` |
 | Candidate selection with `for update of i skip locked` | `IssueRepository.lockClaimCandidate` in `src/adapters/postgres/repositories/issues.ts`, called by `claimNext` in `src/application/queue.ts` |
 | Advisory lock keyed by agent: `pg_advisory_xact_lock(727275, hashtext($1))` | `AgentRepository.acquireClaimLock` in `src/adapters/postgres/repositories/agents.ts`, called by `claimNext` in `src/application/queue.ts` |
 | Migration lock: `pg_advisory_lock(727274)` shared by every runner against one database | `src/adapters/postgres/migrate.ts` (`MIGRATION_LOCK_KEY`) |
-| Claim fence: unique partial index `issues_one_active_claim_per_agent` on `(claimed_by)` where `status in (in_progress, in_review)` and `claimed_by is not null` | `migrations/0003_agents.sql` |
+| Claim fence: unique partial index `issues_one_active_claim_per_agent_project` on `(claimed_by, project_id)` where `status in (in_progress, in_review)` and `claimed_by is not null` | `migrations/0013_claim_per_project.sql`, which drops `issues_one_active_claim_per_agent` from `migrations/0003_agents.sql` |
 | Meta batching: at most two statements, one for labels and one for relations | `IssueMetaRepository.loadForIds` in `src/adapters/postgres/repositories/issue-meta.ts` |
 | Listing budget: one row query plus those two meta statements for a non-empty page | `listIssues` in `src/application/issues.ts`; the empty-project existence check is a separate fallback, not part of the hot path |
 | Append-only events: trigger `issue_events_append_only` rejects UPDATE with SQLSTATE 23001, and DELETE unless the transaction sets `curved.purge_issue_history` to `on` | `migrations/0002_issues.sql`, widened in `0010_project_delete.sql`; only `ProjectRepository.delete` sets the flag, transaction-locally, from `deleteProject` |
@@ -384,14 +388,15 @@ SQL invariants preserved literally:
    error, never deeper.
 3. The Postgres adapter maps SQLSTATE `23505` to `duplicate` where the use case
    treats the unique violation as a duplicate (project key, agent name). It maps
-   a violation of `issues_one_active_claim_per_agent` to the port-level
+   a violation of `issues_one_active_claim_per_agent_project` to the port-level
    `ActiveClaimConflict` error. Project-key duplicate translation is implemented
    in `src/adapters/postgres/repositories/projects.ts`, agent-name translation
    in `src/adapters/postgres/repositories/agents.ts`, and the fence translation
    in `src/adapters/postgres/repositories/issues.ts`.
 4. The use case converts `ActiveClaimConflict` into `agent_busy`, naming the
-   agent's active key. `moveIssue` and `claimNext` do this by re-reading the
-   active claim after the failure.
+   agent's held key(s) in the affected project. `moveIssue` and `claimNext` do
+   this by re-reading the agent's active claims after the failure, scoped to the
+   locked issue's or candidate's project.
 5. No pg type, `pgErrorCode`, `pgErrorConstraint`, or constraint-name string is
    used by production code outside `src/adapters/postgres/`. Both helpers are
    declared in `src/adapters/postgres/pool.ts`; `pgErrorConstraint` is imported

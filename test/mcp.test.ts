@@ -88,7 +88,7 @@ interface TimelinePayload {
 
 interface ReadyPayload {
   ready: IssuePayload[];
-  busy: string | null;
+  busy: string[];
 }
 
 interface FeaturePayload {
@@ -461,7 +461,7 @@ test(
         "list_ready",
         {},
       );
-      assert.equal(queue.busy, null);
+      assert.deepEqual(queue.busy, []);
       assert.deepEqual(
         queue.ready.map((issue) => issue.key).sort(),
         ["OPS-1", "TAC-1", "TAC-2"],
@@ -472,7 +472,7 @@ test(
         "list_ready",
         { project: "OPS" },
       );
-      assert.equal(filtered.busy, null);
+      assert.deepEqual(filtered.busy, []);
       assert.deepEqual(
         filtered.ready.map((issue) => issue.key),
         ["OPS-1"],
@@ -583,9 +583,71 @@ test(
         "list_ready",
         {},
       );
-      assert.equal(queue.busy, "TAC-1");
+      assert.deepEqual(queue.busy, ["TAC-1"]);
       assert.deepEqual(
         queue.ready.map((issue) => issue.key),
+        ["TAC-2"],
+      );
+    } finally {
+      await closeMcp(session);
+    }
+  },
+);
+
+test(
+  "claim_next claims one issue per project and reports held claims per project",
+  { timeout: 30_000 },
+  async () => {
+    await seedProject("TAC", "Tac");
+    await seedProject("OPS", "Ops");
+    const token = await seedAgentToken();
+    await seedIssue("tac first", "TAC", 1);
+    await seedIssue("tac second", "TAC", 2);
+    await seedIssue("ops work", "OPS", 1);
+
+    const session = await connectMcp(token);
+    try {
+      const tactics = await callOk<TimelinePayload>(
+        session.client,
+        "claim_next",
+        { project: "TAC" },
+      );
+      assert.equal(tactics.issue.key, "TAC-1");
+      assert.equal(tactics.issue.claimedBy, AGENT_NAME);
+
+      const operations = await callOk<TimelinePayload>(
+        session.client,
+        "claim_next",
+        { project: "OPS" },
+      );
+      assert.equal(operations.issue.key, "OPS-1");
+      assert.equal(operations.issue.claimedBy, AGENT_NAME);
+
+      const busy = await callError(session.client, "claim_next", {
+        project: "TAC",
+      });
+      assert.ok(busy.startsWith("agent_busy: "), busy);
+      assert.ok(busy.includes("TAC-1"), busy);
+
+      const global = await callOk<ReadyPayload>(
+        session.client,
+        "list_ready",
+        {},
+      );
+      assert.deepEqual(global.busy, ["OPS-1", "TAC-1"]);
+      assert.deepEqual(
+        global.ready.map((issue) => issue.key),
+        ["TAC-2"],
+      );
+
+      const filtered = await callOk<ReadyPayload>(
+        session.client,
+        "list_ready",
+        { project: "TAC" },
+      );
+      assert.deepEqual(filtered.busy, ["TAC-1"]);
+      assert.deepEqual(
+        filtered.ready.map((issue) => issue.key),
         ["TAC-2"],
       );
     } finally {
@@ -700,7 +762,7 @@ test(
         "list_ready",
         {},
       );
-      assert.equal(queue.busy, null);
+      assert.deepEqual(queue.busy, []);
       assert.deepEqual(
         queue.ready.map((issue) => issue.key),
         [key],
@@ -752,7 +814,7 @@ test(
         "list_ready",
         {},
       );
-      assert.equal(queue.busy, null);
+      assert.deepEqual(queue.busy, []);
       assert.deepEqual(queue.ready.map((issue) => issue.key), []);
     } finally {
       await closeMcp(session);
@@ -867,7 +929,7 @@ test(
         "list_ready",
         {},
       );
-      assert.equal(queue.busy, claimed.issue.key);
+      assert.deepEqual(queue.busy, [claimed.issue.key]);
 
       const error = await callError(session.client, "create_feature", {
         project: "ZZZ",

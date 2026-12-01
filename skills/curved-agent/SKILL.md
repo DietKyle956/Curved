@@ -6,20 +6,21 @@ description: >-
   comment, submit for review, block or release a claim, add or list project
   features, or when a prompt names the Curved MCP tools (list_ready, claim_next,
   get_issue, create_issue, create_feature, list_features, comment,
-  submit_for_review, mark_blocked, release_claim). Covers the one-active-claim
-  rule, the status graph and actor permissions, MCP setup, and the claim ->
-  work -> review loop. Use curved-cli for shell commands and curved-api for
-  HTTP integration.
+  submit_for_review, mark_blocked, release_claim). Covers the one active issue
+  per agent per project rule, the status graph and actor permissions, MCP setup,
+  and the claim -> work -> review loop. Use curved-cli for shell commands and
+  curved-api for HTTP integration.
 metadata:
   source: https://github.com/DietKyle956/Curved
 ---
 
 # Curved agent workflow
 
-Curved is an agent-first issue tracker. It enforces the one-active-claim rule,
-the status graph, and the actor matrix in the service layer and in Postgres, so
-an agent cannot talk its way around them. The timeline (`issue_events`) is
-append-only; comments are timeline events, not editable rows.
+Curved is an agent-first issue tracker. It enforces one active issue per agent
+per project, the status graph, and the actor matrix in the service layer and in
+Postgres, so an agent cannot talk its way around them. The timeline
+(`issue_events`) is append-only; comments are timeline events, not editable
+rows.
 
 ## Curved's rules
 
@@ -36,9 +37,11 @@ append-only; comments are timeline events, not editable rows.
   enter Done while a direct child is not Done, a Done spec rejects new children,
   and a child of a Done spec cannot be reopened. Specs never appear in
   `list_ready`/`claim_next`, project progress, or board counts.
-- One active claim per agent, globally: an issue in `in_progress` or
-  `in_review` claimed by you blocks a second claim with `agent_busy` naming
-  that key.
+- One active issue per agent per project: an issue in `in_progress` or
+  `in_review` claimed by you blocks a second claim in the same project with
+  `agent_busy` naming the held key. You may hold one active issue in each of
+  several projects at once, and a claim without a project may pick a different
+  free project.
 - Claiming sets `claimed_by`; review keeps it. Leaving `in_progress` or
   `in_review` for `todo` or `backlog` clears it. Blocking is a reason on a
   `todo` issue, not a status, and blocked issues never appear in the ready
@@ -91,17 +94,23 @@ Health check: call `list_ready`. A `not_authenticated` text result means
 ## The loop
 
 1. Call `list_ready` with an optional `{ "project": "KEY" }`. The result is
-   `{ "ready": Issue[], "busy": string | null }`. `busy` names your active
-   issue across all projects, even when filtered to one project. If `busy` is
-   not null, finish or release that issue first.
+   `{ "ready": Issue[], "busy": string[] }`. `busy` is a list of the keys you
+   currently hold, one per occupied project, ordered by project key then issue
+   number; `[]` means you hold nothing. With a project filter it lists only the
+   claim in that project, so it is empty or holds one key. To claim in a
+   project where `busy` names a key, finish or release that issue first; other
+   occupied projects do not block a claim.
 2. Call `claim_next` with an optional `{ "project": "KEY" }`. It picks the
    ready issue with the lowest priority number (1 first), then the lowest
    issue number, then the lowest key, using `for update skip locked`. It skips
-   issues that are not `todo`, issues with a blocked reason, and issues whose
-   `blockedBy` relation is not `done`. It returns
+   issues that are not `todo`, issues with a blocked reason, issues whose
+   `blockedBy` relation is not `done`, and every issue in a project where you
+   already hold an active claim. It returns
    `{ issue, events, children }`. Done when the issue is `in_progress`,
    `claimed_by` is your agent name, and a `claim` event exists.
-   - `agent_busy` means you already hold an active issue; the message names it.
+   - `agent_busy` means the target project already holds your active issue;
+     the message names that key (or every held key when no project was given
+     and the query found rows).
    - `no_ready_issue` means nothing is claimable; stop rather than invent work.
 3. Call `get_issue` with `{ "key": "KEY" }` to read the full timeline, labels,
    relations, parent, children, `isSpec`, and `allowedTransitions`. Use
@@ -138,7 +147,7 @@ Health check: call `list_ready`. A `not_authenticated` text result means
 
 |Tool|Input|Result and notes|
 |---|---|---|
-|`list_ready`|`{ project?: string }`|`{ ready, busy }`. `busy` is your active key or null.|
+|`list_ready`|`{ project?: string }`|`{ ready, busy }`. `busy` is a string array of held keys, one per occupied project; `[]` means idle.|
 |`claim_next`|`{ project?: string }`|`{ issue, events, children }`. Errors: `agent_busy`, `no_ready_issue`.|
 |`get_issue`|`{ key: string }`|`{ issue, events, children }`.|
 |`create_issue`|`{ project, title, description?, priority?, parent? }`|Issue. Defaults: status `backlog`, priority 3; no spec field, so agents cannot create a spec.|
@@ -183,7 +192,8 @@ these paths.
 
 ## Completion check
 
-- One active claim, and it is the issue you are working.
+- One active issue per project, and each held claim is an issue you are
+  working.
 - Evidence and decisions are in comments.
 - The issue status matches the work: `in_review` after review, `todo` after
   block or release.

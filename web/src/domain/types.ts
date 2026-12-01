@@ -106,7 +106,8 @@ export interface IssueTimeline {
 
 export interface ReadyQueue {
   ready: Issue[];
-  busy: string | null;
+  /** One active claim key per occupied project; empty when the reader is idle. */
+  busy: string[];
 }
 
 export interface ProjectList {

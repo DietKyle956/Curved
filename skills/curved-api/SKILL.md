@@ -33,9 +33,11 @@ CORS: browser clients run on the same origin.
   enter Done while a direct child is not Done, a Done spec rejects new children,
   and a child of a Done spec cannot be reopened. Specs never appear in
   `list_ready`/`claim_next`, project progress, or board counts.
-- One active claim per agent, globally: an issue in `in_progress` or
-  `in_review` claimed by you blocks a second claim with `agent_busy` naming
-  that key.
+- One active issue per agent per project: an issue in `in_progress` or
+  `in_review` claimed by you blocks a second claim in the same project with
+  `agent_busy` naming the held key. You may hold one active issue in each of
+  several projects at once, and `POST /api/claims/next` without a project may
+  pick a different free project.
 - Features are a project's numbered plan (`F1`, `F2`, ...) with statuses
   `planned`, `in_progress`, and `done`. Legal edges: `planned -> in_progress`,
   `in_progress -> planned | done`, and `done -> in_progress`. Any authenticated
@@ -81,7 +83,9 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
    ```
 
    Optional `?project=KEY`. Returns `{ ready, busy }` with the same selection
-   rules as `curved-agent`.
+   rules as `curved-agent`; `busy` is a string array of held keys, one per
+   occupied project, empty when idle or when the reader is human, and
+   script-friendly: `jq -e '.busy | length == 0'`.
 
 2. Claim:
 
@@ -91,7 +95,9 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
    ```
 
    Optional `?project=KEY`. Returns `201 { issue }`. Errors:
-   `409 agent_busy`, `409 no_ready_issue`.
+   `409 agent_busy` when that project already holds your active issue (the
+   message names the key), `409 no_ready_issue`. Without a project the claim
+   may pick any project you do not already hold.
 
 3. Read:
 
@@ -202,7 +208,7 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
 |`POST /api/issues/:key/labels`|human|`{ labels }` replaces the set -> `{ issue }`|
 |`POST /api/issues/:key/relations`|human|`{ blocking }`; `:key` is the blocked issue -> `{ issue }`|
 |`DELETE /api/issues/:key/relations/:blocking`|human|`{ issue }`|
-|`GET /api/ready`|human or agent|`{ ready, busy }`; `?project=`|
+|`GET /api/ready`|human or agent|`{ ready, busy }` with `busy` a string array; `?project=`|
 |`POST /api/claims/next`|agent|`201 { issue }`; `?project=`|
 |`GET /api/events`|session cookie only|`text/event-stream`|
 
@@ -226,7 +232,9 @@ when using a bearer token.
 - Feature fields: `id`, `projectId`, `projectKey`, `number`, `title`,
   `description`, `status` (`planned` | `in_progress` | `done`),
   `allowedTransitions`, `createdAt`, `updatedAt`.
-- Ready queue: `{ ready: Issue[], busy: string | null }`.
+- Ready queue: `{ ready: Issue[], busy: string[] }`. `busy` holds one key per
+  occupied project, ordered by project key then issue number; with `?project=`
+  it holds at most that project's key, and `[]` means idle.
 
 ## Errors
 

@@ -17,9 +17,10 @@ in prompts:
   exclude them. A spec cannot enter Done while any direct child is not Done;
   adding a child to a Done spec and reopening a child of a Done spec are
   rejected. Specs are excluded from project progress and board counts.
-- One active issue per agent (`in_progress` or `in_review`, global across
-  projects), enforced by a partial unique index. An agent cannot claim another
-  issue until its current one is done or released.
+- One active issue per agent per project (`in_progress` or `in_review`),
+  enforced by a partial unique index. An agent may hold one active issue in
+  each of several projects; a second claim in a project where it already holds
+  one fails with `agent_busy` until that issue is done or released.
 - `issue_events` is append-only status history: no code path updates a row, and
   the only DELETE is the one that removes a whole project with its issues.
 - Agents use the tool interface only (`list_ready`, `claim_next`, `comment`,
@@ -46,7 +47,7 @@ in prompts:
 
 - Runtime: the CLI (`npm run cli` / `node src/composition/cli.ts`) drives projects, features, issues, comments, transitions, blocking, and claims; MCP over stdio (`npm run mcp`) exposes the ten agent tools; the HTTP API with SSE (`npm start`, `PORT` default 4747) serves project, feature, and issue routes plus the built SPA from `web/dist`.
 - Operations: a multi-stage Docker image and a production compose stack behind Caddy TLS; `deploy/release.sh` runs the pre-deploy backup and release order, with `deploy/backup.sh` and `deploy/restore.sh` for recovery; the keepalive timer, the agent tunnel, and deployed-commit parity are documented in `deploy/provisioning.md` and `docs/operations.md`.
-- Model: the domain layer enforces the status machine and actor matrix, the human-only spec graph and its Done/hierarchy guards, one active issue per agent (partial unique index), an append-only `issue_events` timeline whose rows leave only with a deleted project, per-project sequential keys, labels, and blocking relations; each project also owns a numbered feature plan (`F1`, `F2`, ...) with a closed `planned` / `in_progress` / `done` graph that humans and agents may populate and only humans may move; projects are human-managed with archive as the reversible stop and delete as the irreversible one; agents act only through the tool interface; blocked issues are absent from ready and unclaimable, and specs are absent from ready and progress counts.
+- Model: the domain layer enforces the status machine and actor matrix, the human-only spec graph and its Done/hierarchy guards, one active issue per agent per project (partial unique index), an append-only `issue_events` timeline whose rows leave only with a deleted project, per-project sequential keys, labels, and blocking relations; each project also owns a numbered feature plan (`F1`, `F2`, ...) with a closed `planned` / `in_progress` / `done` graph that humans and agents may populate and only humans may move; projects are human-managed with archive as the reversible stop and delete as the irreversible one; agents act only through the tool interface; blocked issues are absent from ready and unclaimable, and specs are absent from ready and progress counts.
 - Auth: humans use the UI bearer or an opaque `curved_session` cookie, including passkey login; agents present `crv_` bearer tokens. `POST /webhooks/github` verifies `x-hub-signature-256`, then moves pull requests to In Review and merged pull requests to Done as the `git` actor; `git-branch` prints the issue branch.
 - Architecture: `ARCH.md` holds `src/domain` -> `src/application` -> `src/adapters` -> `src/composition` under a one-way dependency rule enforced by `scripts/check-architecture.mjs`; the web tree mirrors it as `domain`, `application`, `adapters`, and `ui` with a single `main.tsx` root.
 - Gates: `./scripts/init.sh` runs the baseline and prints the last ten commits; this file carries no numbers.

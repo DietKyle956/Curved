@@ -1,7 +1,8 @@
 // Claim policy: leaving for `todo` or `backlog` clears the claim, an agent
 // claiming into `in_progress` takes it, and every other target keeps it. The
-// partial unique index `issues_one_active_claim_per_agent` is the storage
-// enforcement of the one-active-issue fence, not the policy source.
+// partial unique index `issues_one_active_claim_per_agent_project` is the
+// storage enforcement of the one-active-issue-per-agent-per-project fence, not
+// the policy source.
 
 import type { ActorType, Status } from "./status.ts";
 

@@ -1042,7 +1042,7 @@ async function cliLeg(databaseUrl) {
     await runCli(databaseUrl, ["claim"], alphaToken),
     "second claim",
     1,
-    `agent_busy: agent "alpha" already holds issue "${PROJECT_KEY}-1"`,
+    "no_ready_issue:",
   );
 
   expectStdout(
@@ -1072,7 +1072,7 @@ async function cliLeg(databaseUrl) {
     await runCli(databaseUrl, ["claim"], alphaToken),
     "claim while in review",
     1,
-    "agent_busy:",
+    "no_ready_issue:",
   );
 
   expectStdout(
@@ -1092,6 +1092,188 @@ async function cliLeg(databaseUrl) {
     "claim with nothing ready",
     1,
     "no_ready_issue:",
+  );
+
+  // CRV-27: the claim fence allows one active issue per agent PER PROJECT, so a
+  // fresh agent can hold one claim in each of two projects and no second claim
+  // in either.
+  const gamma = await runCli(databaseUrl, ["agent", "add", "gamma"]);
+  assert(leg, gamma.code === 0, `agent add gamma exited ${gamma.code}: ${describe(gamma)}`);
+  assert(
+    leg,
+    gamma.stdout.startsWith("created agent gamma\n"),
+    `agent add gamma printed ${JSON.stringify(gamma.stdout)}`,
+  );
+  const gammaMatch = /^token: (crv_\S+)$/m.exec(gamma.stdout);
+  assert(
+    leg,
+    gammaMatch !== null,
+    `agent add gamma printed no token: ${JSON.stringify(gamma.stdout)}`,
+  );
+  const gammaToken = gammaMatch[1];
+
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["project", "add", "PRA", "Fence A"]),
+    "project add PRA",
+    "created project PRA (Fence A)\n",
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["project", "add", "PRB", "Fence B"]),
+    "project add PRB",
+    "created project PRB (Fence B)\n",
+  );
+  for (const [project, title, key] of [
+    ["PRA", "Fence A first", "PRA-1"],
+    ["PRA", "Fence A second", "PRA-2"],
+    ["PRB", "Fence B first", "PRB-1"],
+    ["PRB", "Fence B second", "PRB-2"],
+  ]) {
+    expectStdout(
+      leg,
+      await runCli(databaseUrl, ["issue", "add", project, title, "--status", "todo"]),
+      `issue add ${key}`,
+      `created issue ${key} (${title})\n`,
+    );
+  }
+
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["claim", "PRA"], gammaToken),
+    "claim PRA",
+    "claimed PRA-1\n",
+  );
+  expectFailure(
+    leg,
+    await runCli(databaseUrl, ["claim", "PRA"], gammaToken),
+    "second claim in PRA",
+    1,
+    `agent_busy: agent "gamma" already holds issue "PRA-1"`,
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["claim"], gammaToken),
+    "claim with no project",
+    "claimed PRB-1\n",
+  );
+
+  const bothBusy = readCliJson(
+    leg,
+    await runCli(databaseUrl, ["ready", "--json"], gammaToken),
+    "ready --json",
+  );
+  assert(
+    leg,
+    JSON.stringify(bothBusy.busy) === JSON.stringify(["PRA-1", "PRB-1"]),
+    `ready --json busy was ${JSON.stringify(bothBusy.busy)}`,
+  );
+  const bothBusyText = readReady(leg, await runCli(databaseUrl, ["ready"], gammaToken));
+  assert(
+    leg,
+    bothBusyText.busy === "PRA-1, PRB-1",
+    `ready busy line was ${JSON.stringify(bothBusyText.busy)}`,
+  );
+
+  const busyA = readCliJson(
+    leg,
+    await runCli(databaseUrl, ["ready", "--json", "PRA"], gammaToken),
+    "ready --json PRA",
+  );
+  assert(
+    leg,
+    JSON.stringify(busyA.busy) === JSON.stringify(["PRA-1"]),
+    `ready --json PRA busy was ${JSON.stringify(busyA.busy)}`,
+  );
+  const busyB = readCliJson(
+    leg,
+    await runCli(databaseUrl, ["ready", "--json", "PRB"], gammaToken),
+    "ready --json PRB",
+  );
+  assert(
+    leg,
+    JSON.stringify(busyB.busy) === JSON.stringify(["PRB-1"]),
+    `ready --json PRB busy was ${JSON.stringify(busyB.busy)}`,
+  );
+
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["release", "PRA-1"], gammaToken),
+    "release PRA-1",
+    "released PRA-1\n",
+  );
+  const releasedA = readReady(leg, await runCli(databaseUrl, ["ready", "PRA"], gammaToken));
+  assert(
+    leg,
+    releasedA.busy === "-",
+    `ready PRA busy after release was ${JSON.stringify(releasedA.busy)}`,
+  );
+  const releasedB = readReady(leg, await runCli(databaseUrl, ["ready", "PRB"], gammaToken));
+  assert(
+    leg,
+    releasedB.busy === "PRB-1",
+    `ready PRB busy after release was ${JSON.stringify(releasedB.busy)}`,
+  );
+
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "move",
+      "PRA-2",
+      "in_progress",
+      "--actor",
+      "agent",
+      "--agent",
+      "gamma",
+    ]),
+    "issue move PRA-2",
+    "moved PRA-2 to in_progress\n",
+  );
+  const blockedB = await runCli(databaseUrl, [
+    "issue",
+    "move",
+    "PRB-2",
+    "in_progress",
+    "--actor",
+    "agent",
+    "--agent",
+    "gamma",
+  ]);
+  assert(
+    leg,
+    blockedB.code === 1,
+    `issue move PRB-2 exited ${blockedB.code}: ${describe(blockedB)}`,
+  );
+  assert(
+    leg,
+    blockedB.stderr.startsWith("agent_busy: ") && blockedB.stderr.includes('"PRB-1"'),
+    `issue move PRB-2 stderr was ${JSON.stringify(truncate(blockedB.stderr))}, expected agent_busy naming PRB-1`,
+  );
+
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["release", "PRA-2"], gammaToken),
+    "release PRA-2",
+    "released PRA-2\n",
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["release", "PRB-1"], gammaToken),
+    "release PRB-1",
+    "released PRB-1\n",
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["project", "archive", "PRA"]),
+    "project archive PRA",
+    "archived project PRA\n",
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["project", "archive", "PRB"]),
+    "project archive PRB",
+    "archived project PRB\n",
   );
 
   return alphaToken;
@@ -2939,7 +3121,7 @@ async function main() {
     const alphaToken = await cliLeg(acceptanceUrl);
     pass(
       "cli",
-      `${checks - legChecks} checks: queue lifecycle, busy lines, feature plan add/list/move, exit codes`,
+      `${checks - legChecks} checks: queue lifecycle, busy lines, per-project claim fence, feature plan add/list/move, exit codes`,
     );
 
     gate.currentLeg = "mcp";

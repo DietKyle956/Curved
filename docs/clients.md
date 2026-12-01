@@ -105,13 +105,13 @@ Tools:
 
 | Tool | Input | Result |
 |---|---|---|
-| `claim_next` | `{ project? }` | Claims the next ready issue, then returns `{ issue, events, children }`. |
+| `claim_next` | `{ project? }` | Claims the next ready issue, skipping projects where the agent already holds an active issue, then returns `{ issue, events, children }`. |
 | `comment` | `{ key, body }` | Appends a comment event and returns it. |
 | `create_feature` | `{ project, title, description? }` | Returns the created feature, numbered next in the project. |
 | `create_issue` | `{ project, title, description?, priority?, parent? }` | Returns the created issue. |
 | `get_issue` | `{ key }` | Returns `{ issue, events, children }`. |
 | `list_features` | `{ project, status? }` | Returns `{ features }` in number order, optionally filtered to one status. |
-| `list_ready` | `{ project? }` | Returns `{ ready, busy }`. |
+| `list_ready` | `{ project? }` | Returns `{ ready, busy }`; `busy` is an array of the agent's held keys, one per occupied project, and `project` scopes it to that project. |
 | `mark_blocked` | `{ key, reason }` | Returns the issue to Todo, clears the claim, and returns it. |
 | `release_claim` | `{ key }` | Returns the issue to Todo, clears the claim, and returns it. |
 | `submit_for_review` | `{ key, summary }` | Submits the issue for review and returns it. |

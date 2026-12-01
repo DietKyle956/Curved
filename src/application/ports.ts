@@ -124,6 +124,7 @@ export interface FeatureRepository {
 /** The claim-relevant projection of a row locked for update. */
 export interface LockedIssueRecord {
   id: number;
+  projectKey: string;
   status: Status;
   isSpec: boolean;
   claimedBy: string | null;
@@ -155,7 +156,7 @@ export interface IssueRepository {
   }): Promise<{ id: number } | null>;
   /** Sets the spec flag without touching status or history. */
   updateSpec(input: { id: number; isSpec: boolean }): Promise<void>;
-  /** Sets status and claim column; a one-active-claim fence violation becomes ActiveClaimConflict. */
+  /** Sets status and claim column; a one-active-claim-per-project fence violation becomes ActiveClaimConflict. */
   updateStatus(input: { id: number; status: Status; claimedBy: string | null }): Promise<void>;
   /** Sets status todo, clears the claim, and records the blocked reason in one statement. */
   block(input: { id: number; reason: string }): Promise<void>;
@@ -163,11 +164,15 @@ export interface IssueRepository {
   unblock(input: { id: number }): Promise<void>;
   /**
    * Locks the next claim candidate and skips rows locked elsewhere: todo,
-   * unblocked, no not-done blocker, in a non-archived project, priority then
-   * number then key order.
+   * unblocked, no not-done blocker, in a non-archived project, in a project
+   * where the agent holds no active claim, priority then number then key order.
    */
-  lockClaimCandidate(filter: { project: string | null }): Promise<{ id: number } | null>;
-  findActiveClaimKey(agent: string): Promise<string | null>;
+  lockClaimCandidate(input: {
+    project: string | null;
+    agent: string;
+  }): Promise<{ id: number; projectKey: string } | null>;
+  /** The agent's active claims: in progress or in review, one per project. */
+  findActiveClaims(agent: string): Promise<{ key: string; projectKey: string }[]>;
   /**
    * Ready rows: todo, unblocked, no not-done blocker, in a non-archived
    * project, priority/number/key order.
@@ -308,8 +313,8 @@ export interface EventHub {
 
 /**
  * Port-level error: the adapter throws it when a write violates the
- * `issues_one_active_claim_per_agent` constraint. A use case maps it to the
- * `agent_busy` service error.
+ * `issues_one_active_claim_per_agent_project` constraint, the per-project
+ * one-active-claim fence. A use case maps it to the `agent_busy` service error.
  */
 export class ActiveClaimConflict extends Error {
   constructor(message = "agent already holds an active claim") {

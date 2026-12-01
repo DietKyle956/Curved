@@ -1105,7 +1105,7 @@ async function runReadyCommand(
     const lines = queue.ready.map(
       (issue) => `${issue.key}\t${issue.priority}\t${issue.status}\t${issue.title}\n`,
     );
-    lines.push(`busy: ${queue.busy === null ? "-" : queue.busy}\n`);
+    lines.push(`busy: ${queue.busy.length === 0 ? "-" : queue.busy.join(", ")}\n`);
     process.stdout.write(lines.join(""));
   }
 }

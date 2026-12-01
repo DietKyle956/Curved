@@ -120,7 +120,7 @@ export function createCurvedMcpServer(deps: ToolDeps): McpServer {
     {
       title: "List Ready Issues",
       description:
-        "List ready issues, optionally for one project, plus the authenticated agent's active claim.",
+        "List ready issues, optionally for one project, plus the authenticated agent's active claims (one per occupied project).",
       inputSchema: listReadyInput,
     },
     (input) => runTool(() => listReady(deps, input)),

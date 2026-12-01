@@ -1330,7 +1330,7 @@ interface IssueJson {
 
 interface ReadyQueue {
   ready: IssueJson[];
-  busy: string | null;
+  busy: string[];
 }
 
 test("agent add prints the pinned human output and a base64url token", async () => {
@@ -1402,7 +1402,7 @@ test("agent queue flow claims, reviews, and completes one issue", async () => {
     queue.ready.map((issue) => issue.key),
     ["SEQ-1"],
   );
-  assert.equal(queue.busy, null);
+  assert.deepEqual(queue.busy, []);
 
   const claimed = await runCli(["claim", "--json"], env);
   assert.equal(claimed.code, 0, claimed.stderr);
@@ -1427,14 +1427,18 @@ test("agent queue flow claims, reviews, and completes one issue", async () => {
 
   const busyClaim = await runCli(["claim", "--json"], env);
   assert.equal(busyClaim.code, 1);
-  assert.match(busyClaim.stderr, /^agent_busy: .*SEQ-1/);
+  assert.match(busyClaim.stderr, /^no_ready_issue: /);
   assert.equal(busyClaim.stdout, "");
 
   const busyReady = await runCli(["ready", "--json"], env);
   assert.equal(busyReady.code, 0, busyReady.stderr);
   const busyQueue = JSON.parse(busyReady.stdout) as ReadyQueue;
   assert.deepEqual(busyQueue.ready, []);
-  assert.equal(busyQueue.busy, "SEQ-1");
+  assert.deepEqual(busyQueue.busy, ["SEQ-1"]);
+
+  const busyText = await runCli(["ready"], env);
+  assert.equal(busyText.code, 0, busyText.stderr);
+  assert.equal(busyText.stdout, "busy: SEQ-1\n");
 
   const reviewed = await runCli(
     ["review", "SEQ-1", "ready", "for", "review", "--json"],
@@ -1462,7 +1466,7 @@ test("agent queue flow claims, reviews, and completes one issue", async () => {
 
   const busyAgain = await runCli(["claim", "--json"], env);
   assert.equal(busyAgain.code, 1);
-  assert.match(busyAgain.stderr, /^agent_busy: .*SEQ-1/);
+  assert.match(busyAgain.stderr, /^no_ready_issue: /);
   assert.equal(busyAgain.stdout, "");
 
   const done = await runCli(["issue", "move", "SEQ-1", "done"]);
@@ -1473,6 +1477,68 @@ test("agent queue flow claims, reviews, and completes one issue", async () => {
   assert.equal(emptyClaim.code, 1);
   assert.match(emptyClaim.stderr, /^no_ready_issue: /);
   assert.equal(emptyClaim.stdout, "");
+});
+
+test("claim and ready track one busy claim per project", async () => {
+  for (const key of ["ALP", "BET"]) {
+    const project = await runCli(["project", "add", key, key, "--json"]);
+    assert.equal(project.code, 0, project.stderr);
+    const created = await runCli([
+      "issue",
+      "add",
+      key,
+      `${key} task`,
+      "--status",
+      "todo",
+      "--json",
+    ]);
+    assert.equal(created.code, 0, created.stderr);
+  }
+
+  const added = await runCli(["agent", "add", "alpha", "--json"]);
+  assert.equal(added.code, 0, added.stderr);
+  const { token } = JSON.parse(added.stdout) as { token: string };
+  const env = { CURVED_AGENT_TOKEN: token };
+
+  const firstClaim = await runCli(["claim", "ALP", "--json"], env);
+  assert.equal(firstClaim.code, 0, firstClaim.stderr);
+  assert.equal((JSON.parse(firstClaim.stdout) as IssueJson).key, "ALP-1");
+
+  const firstReady = await runCli(["ready", "--json"], env);
+  assert.equal(firstReady.code, 0, firstReady.stderr);
+  assert.deepEqual((JSON.parse(firstReady.stdout) as ReadyQueue).busy, [
+    "ALP-1",
+  ]);
+
+  const firstText = await runCli(["ready"], env);
+  assert.equal(firstText.code, 0, firstText.stderr);
+  assert.equal(firstText.stdout, "BET-1\t3\ttodo\tBET task\nbusy: ALP-1\n");
+
+  const secondClaim = await runCli(["claim", "BET", "--json"], env);
+  assert.equal(secondClaim.code, 0, secondClaim.stderr);
+  assert.equal((JSON.parse(secondClaim.stdout) as IssueJson).key, "BET-1");
+
+  const busySameProject = await runCli(["claim", "ALP", "--json"], env);
+  assert.equal(busySameProject.code, 1);
+  assert.match(busySameProject.stderr, /^agent_busy: .*ALP-1/);
+  assert.equal(busySameProject.stdout, "");
+
+  const bothReady = await runCli(["ready", "--json"], env);
+  assert.equal(bothReady.code, 0, bothReady.stderr);
+  assert.deepEqual((JSON.parse(bothReady.stdout) as ReadyQueue).busy, [
+    "ALP-1",
+    "BET-1",
+  ]);
+
+  const bothText = await runCli(["ready"], env);
+  assert.equal(bothText.code, 0, bothText.stderr);
+  assert.equal(bothText.stdout, "busy: ALP-1, BET-1\n");
+
+  const filtered = await runCli(["ready", "BET", "--json"], env);
+  assert.equal(filtered.code, 0, filtered.stderr);
+  assert.deepEqual((JSON.parse(filtered.stdout) as ReadyQueue).busy, [
+    "BET-1",
+  ]);
 });
 
 test("queue commands reject missing and invalid agent tokens", async () => {
@@ -1516,7 +1582,7 @@ test("queue commands reject missing and invalid agent tokens", async () => {
   const humanReady = await runCli(["ready", "--human", "--json"]);
   assert.equal(humanReady.code, 0, humanReady.stderr);
   const queue = JSON.parse(humanReady.stdout) as ReadyQueue;
-  assert.equal(queue.busy, null);
+  assert.deepEqual(queue.busy, []);
   assert.deepEqual(
     queue.ready.map((issue) => issue.key),
     ["AUT-1"],

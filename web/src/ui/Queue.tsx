@@ -60,7 +60,7 @@ export function Queue({
             </h1>
             <p className="mt-1.5 max-w-[64ch] text-[12px] leading-relaxed text-fg-secondary">
               Unblocked Todo issues in claim order. A blocked issue stays out, and
-              one agent can hold only one active claim.
+              an agent can hold one active claim per project.
             </p>
           </div>
           <Button variant="secondary" size="md" onClick={onNewIssue}>

@@ -22,6 +22,7 @@ import {
 import { hydrateIssue, toIssue } from "./issue-read-model.ts";
 import { ActiveClaimConflict } from "./ports.ts";
 import type { LockedIssueRecord, Ports, TransactionPorts } from "./ports.ts";
+import { activeClaimKeys, busyMessage } from "./queue.ts";
 
 export interface CreateIssueInput {
   project: string;
@@ -332,8 +333,12 @@ export async function moveIssue(
   }
   const body = input.body?.trim() ?? "";
 
+  let claimProjectKey: string | null = null;
   try {
     return await ports.transaction(async (tx) => {
+      if (claimAgent !== null && to === "in_progress") {
+        await tx.agents.acquireClaimLock(claimAgent);
+      }
       // Read the child's parent before locking so a reopen takes the parent
       // lock first; the spec done guard takes the same order.
       const pre = await tx.issues.findByKey(key);
@@ -354,6 +359,7 @@ export async function moveIssue(
       if (locked === null) {
         throw new ServiceError("not_found", `issue "${key}" not found`);
       }
+      claimProjectKey = locked.projectKey;
 
       const from = locked.status;
       if (locked.isSpec && actor !== "human") {
@@ -375,6 +381,13 @@ export async function moveIssue(
           "forbidden_transition",
           `${who} may not move issue "${key}" from "${from}" to "${to}"`,
         );
+      }
+      if (claimAgent !== null && to === "in_progress") {
+        const held = await tx.issues.findActiveClaims(claimAgent);
+        const keys = activeClaimKeys(held, locked.projectKey);
+        if (keys.length > 0) {
+          throw new ServiceError("agent_busy", busyMessage(claimAgent, keys));
+        }
       }
 
       if (locked.isSpec && to === "done") {
@@ -421,12 +434,16 @@ export async function moveIssue(
     if (claimAgent === null) {
       throw error;
     }
-    const active = await ports.issues.findActiveClaimKey(claimAgent);
-    throw new ServiceError(
-      "agent_busy",
-      active === null
-        ? `agent "${claimAgent}" already holds an active issue`
-        : `agent "${claimAgent}" already holds issue "${active}"`,
-    );
+    if (claimProjectKey === null) {
+      // The target row was never locked, so no project scope exists; surface
+      // the invariant violation instead of widening to every claim.
+      throw error;
+    }
+    const held = await ports.issues.findActiveClaims(claimAgent);
+    const keys = activeClaimKeys(held, claimProjectKey);
+    if (keys.length === 0) {
+      throw error;
+    }
+    throw new ServiceError("agent_busy", busyMessage(claimAgent, keys));
   }
 }

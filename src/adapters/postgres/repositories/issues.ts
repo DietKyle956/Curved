@@ -38,6 +38,7 @@ interface IssueRefRow extends QueryResultRow {
 
 interface LockedIssueRow extends QueryResultRow {
   id: number;
+  project_key: string;
   status: Status;
   is_spec: boolean;
   claimed_by: string | null;
@@ -48,8 +49,14 @@ interface IdRow extends QueryResultRow {
   id: number;
 }
 
-interface KeyRow extends QueryResultRow {
+interface ActiveClaimRow extends QueryResultRow {
   key: string;
+  project_key: string;
+}
+
+interface ClaimCandidateRow extends QueryResultRow {
+  id: number;
+  project_key: string;
 }
 
 const ISSUE_COLUMNS = `i.id, i.project_id, p.key as project_key, i.number, i.key, i.title, i.description,
@@ -80,6 +87,7 @@ function toRecord(row: IssueRow): IssueRecord {
 function toLockedRecord(row: LockedIssueRow): LockedIssueRecord {
   return {
     id: row.id,
+    projectKey: row.project_key,
     status: row.status,
     isSpec: row.is_spec,
     claimedBy: row.claimed_by,
@@ -169,7 +177,11 @@ export function createIssueRepository(db: Db): IssueRepository {
 
     async lockByKey(key: string): Promise<LockedIssueRecord | null> {
       const row = await db.one<LockedIssueRow>(
-        `select id, status, is_spec, claimed_by, blocked_reason from issues where key = $1 for update`,
+        `select i.id, p.key as project_key, i.status, i.is_spec, i.claimed_by, i.blocked_reason
+     from issues i
+     join projects p on p.id = i.project_id
+     where i.key = $1
+     for update of i`,
         [key],
       );
       return row === null ? null : toLockedRecord(row);
@@ -217,22 +229,23 @@ export function createIssueRepository(db: Db): IssueRepository {
           [input.id, input.status, input.claimedBy],
         );
       } catch (error) {
-        if (pgErrorConstraint(error) === "issues_one_active_claim_per_agent") {
+        if (pgErrorConstraint(error) === "issues_one_active_claim_per_agent_project") {
           throw new ActiveClaimConflict();
         }
         throw error;
       }
     },
 
-    async findActiveClaimKey(agent: string): Promise<string | null> {
-      const row = await db.one<KeyRow>(
-        `select key from issues
-       where claimed_by = $1 and status in ('in_progress', 'in_review')
-       order by key asc
-       limit 1`,
+    async findActiveClaims(agent: string): Promise<{ key: string; projectKey: string }[]> {
+      const rows = await db.query<ActiveClaimRow>(
+        `select i.key, p.key as project_key
+       from issues i
+       join projects p on p.id = i.project_id
+       where i.claimed_by = $1 and i.status in ('in_progress', 'in_review')
+       order by p.key asc, i.number asc`,
         [agent],
       );
-      return row === null ? null : row.key;
+      return rows.map((row) => ({ key: row.key, projectKey: row.project_key }));
     },
 
     async listReady(filter): Promise<IssueRecord[]> {
@@ -258,9 +271,9 @@ export function createIssueRepository(db: Db): IssueRepository {
       return rows.map(toRecord);
     },
 
-    async lockClaimCandidate(filter): Promise<{ id: number } | null> {
-      const row = await db.one<IdRow>(
-        `select i.id
+    async lockClaimCandidate(input): Promise<{ id: number; projectKey: string } | null> {
+      const row = await db.one<ClaimCandidateRow>(
+        `select i.id, p.key as project_key
   from issues i
   join projects p on p.id = i.project_id
   where i.status = 'todo'
@@ -274,12 +287,19 @@ export function createIssueRepository(db: Db): IssueRepository {
       where r.blocked_issue_id = i.id and blocker.status <> 'done'
     )
     and ($1::text is null or p.key = $1)
+    and not exists (
+      select 1
+      from issues held
+      where held.project_id = i.project_id
+        and held.claimed_by = $2
+        and held.status in ('in_progress', 'in_review')
+    )
   order by i.priority asc, i.number asc, i.key asc
   limit 1
   for update of i skip locked`,
-        [filter.project],
+        [input.project, input.agent],
       );
-      return row === null ? null : { id: row.id };
+      return row === null ? null : { id: row.id, projectKey: row.project_key };
     },
 
     async block(input): Promise<void> {
