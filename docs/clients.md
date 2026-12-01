@@ -105,6 +105,7 @@ Tools:
 
 | Tool | Input | Result |
 |---|---|---|
+| `add_relation` | `{ blocked, blocking }` | Adds the edge where `blocking` blocks `blocked`, idempotently, and returns the blocked issue. |
 | `claim_next` | `{ project? }` | Claims the next ready issue, skipping projects where the agent already holds an active issue, then returns `{ issue, events, children }`. |
 | `comment` | `{ key, body }` | Appends a comment event and returns it. |
 | `create_feature` | `{ project, title, description? }` | Returns the created feature, numbered next in the project. |
@@ -114,12 +115,18 @@ Tools:
 | `list_ready` | `{ project? }` | Returns `{ ready, busy }`; `busy` is an array of the agent's held keys, one per occupied project, and `project` scopes it to that project. |
 | `mark_blocked` | `{ key, reason }` | Returns the issue to Todo, clears the claim, and returns it. |
 | `release_claim` | `{ key }` | Returns the issue to Todo, clears the claim, and returns it. |
+| `remove_relation` | `{ blocked, blocking }` | Removes the edge where `blocking` blocks `blocked`, idempotently, and returns the blocked issue. |
 | `submit_for_review` | `{ key, summary }` | Submits the issue for review and returns it. |
 
-There are ten tools. Agents may plan a project's numbered features with
+There are twelve tools. Agents may plan a project's numbered features with
 `create_feature` and `list_features`, but there is no feature move tool:
 moves are human-only, through the UI, `curved feature move`, or
-`PATCH /api/projects/:key/features/:number`.
+`PATCH /api/projects/:key/features/:number`. Humans and agents may also plan
+dependency edges: agents use `add_relation` and `remove_relation`, and humans
+use the UI, CLI, or HTTP API. Either key may be any existing issue in any
+project, no claim is required, and a spec may sit on either side. The `relation`
+event records actor `agent` and the agent's name in its body when an agent makes
+the change.
 
 Successful results are the payload as pretty-printed JSON in a single text
 content block. A service error becomes a text block of `<code>: <message>` with

@@ -21,6 +21,10 @@ import {
   releaseClaim as releaseClaimService,
   submitForReview as submitForReviewService,
 } from "../../application/queue.ts";
+import {
+  addRelation as addRelationService,
+  removeRelation as removeRelationService,
+} from "../../application/relations.ts";
 
 export const projectSchema = z
   .string()
@@ -48,6 +52,10 @@ export const featureTitleSchema = z
   .max(FEATURE_TITLE_MAX_LENGTH);
 export const featureStatusSchema = z.enum(FEATURE_STATUSES);
 
+export const addRelationInput = z.object({
+  blocked: issueKeySchema,
+  blocking: issueKeySchema,
+});
 export const claimNextInput = z.object({
   project: projectSchema.optional(),
 });
@@ -84,11 +92,16 @@ export const markBlockedInput = z.object({
 export const releaseClaimInput = z.object({
   key: issueKeySchema,
 });
+export const removeRelationInput = z.object({
+  blocked: issueKeySchema,
+  blocking: issueKeySchema,
+});
 export const submitForReviewInput = z.object({
   key: issueKeySchema,
   summary: summarySchema,
 });
 
+export type AddRelationInput = z.infer<typeof addRelationInput>;
 export type ClaimNextInput = z.infer<typeof claimNextInput>;
 export type CommentInput = z.infer<typeof commentInput>;
 export type CreateFeatureInput = z.infer<typeof createFeatureInput>;
@@ -98,6 +111,7 @@ export type ListFeaturesInput = z.infer<typeof listFeaturesInput>;
 export type ListReadyInput = z.infer<typeof listReadyInput>;
 export type MarkBlockedInput = z.infer<typeof markBlockedInput>;
 export type ReleaseClaimInput = z.infer<typeof releaseClaimInput>;
+export type RemoveRelationInput = z.infer<typeof removeRelationInput>;
 export type SubmitForReviewInput = z.infer<typeof submitForReviewInput>;
 
 export interface ToolDeps {
@@ -133,6 +147,16 @@ export async function runTool<T>(fn: () => Promise<T>): Promise<CallToolResult> 
     }
     throw error;
   }
+}
+
+export async function addRelation(deps: ToolDeps, input: AddRelationInput) {
+  const agent = await deps.resolveAgent();
+  return addRelationService(deps.ports, {
+    blocked: input.blocked,
+    blocking: input.blocking,
+    actor: "agent",
+    agent,
+  });
 }
 
 export async function claimNext(deps: ToolDeps, input: ClaimNextInput) {
@@ -214,6 +238,19 @@ export async function markBlocked(deps: ToolDeps, input: MarkBlockedInput) {
 export async function releaseClaim(deps: ToolDeps, input: ReleaseClaimInput) {
   const agent = await deps.resolveAgent();
   return releaseClaimService(deps.ports, { key: input.key, agent });
+}
+
+export async function removeRelation(
+  deps: ToolDeps,
+  input: RemoveRelationInput,
+) {
+  const agent = await deps.resolveAgent();
+  return removeRelationService(deps.ports, {
+    blocked: input.blocked,
+    blocking: input.blocking,
+    actor: "agent",
+    agent,
+  });
 }
 
 export async function submitForReview(

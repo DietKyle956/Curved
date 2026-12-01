@@ -3,6 +3,8 @@ import type { Ports } from "../../application/ports.ts";
 import { ServiceError } from "../../domain/errors.ts";
 import { authenticateAgent } from "../../application/agents.ts";
 import {
+  addRelation,
+  addRelationInput,
   claimNext,
   claimNextInput,
   comment,
@@ -21,6 +23,8 @@ import {
   markBlockedInput,
   releaseClaim,
   releaseClaimInput,
+  removeRelation,
+  removeRelationInput,
   runTool,
   submitForReview,
   submitForReviewInput,
@@ -51,6 +55,17 @@ export function createCurvedMcpServer(deps: ToolDeps): McpServer {
   const server = new McpServer(
     { name: "curved", version: "0.0.0" },
     { capabilities: { tools: {} } },
+  );
+
+  server.registerTool(
+    "add_relation",
+    {
+      title: "Add Blocking Relation",
+      description:
+        "Record that the blocking issue blocks the blocked issue and return the blocked issue. Works on any existing issue in any project; no claim is required.",
+      inputSchema: addRelationInput,
+    },
+    (input) => runTool(() => addRelation(deps, input)),
   );
 
   server.registerTool(
@@ -146,6 +161,17 @@ export function createCurvedMcpServer(deps: ToolDeps): McpServer {
       inputSchema: releaseClaimInput,
     },
     (input) => runTool(() => releaseClaim(deps, input)),
+  );
+
+  server.registerTool(
+    "remove_relation",
+    {
+      title: "Remove Blocking Relation",
+      description:
+        "Remove the blocking relation from the blocking issue to the blocked issue and return the blocked issue.",
+      inputSchema: removeRelationInput,
+    },
+    (input) => runTool(() => removeRelation(deps, input)),
   );
 
   server.registerTool(

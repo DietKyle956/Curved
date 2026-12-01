@@ -140,6 +140,7 @@ definition anywhere.
 | Shared domain types `Issue`, `Project`, `Feature`, `Agent`, `CreatedAgent`, `IssueEvent`, `IssueMeta`, `IssueRelations`, `emptyMeta` | `src/domain/types.ts` | None |
 | `allowedTransitions` and `TransitionContext` | `src/domain/actors.ts` | None; the SPA reads `allowedTransitions` from the payload and never recomputes it |
 | Move authority (`mayMove`) | `src/domain/move-policy.ts` | None |
+| Relation authority (`mayChangeRelations`: human and agent) | `src/domain/actors.ts` | None |
 | Claim-column policy (`nextClaimedBy`: clear on `todo`/`backlog`, set by an agent claim, keep otherwise) | `src/domain/claim.ts` | None |
 | One active issue per agent per project (the fence) | `src/domain/claim.ts` states the policy; the use case maps the conflict | partial unique index `issues_one_active_claim_per_agent_project` (`migrations/0013_claim_per_project.sql`), plus the translation to `ActiveClaimConflict` in `src/adapters/postgres/repositories/issues.ts`, its mapping in `src/application/issues.ts`, and the mapping in `src/application/queue.ts` |
 | Validation: project key and name, issue title/priority/status, label normalization, block reason, agent name, and their max-length constants | `src/domain/validation.ts` | Postgres CHECK constraints; adapter shape checks; the web pre-filter `isProjectKey` (`web/src/domain/project-key.ts`) |

@@ -33,6 +33,7 @@ import {
   releaseClaim,
   submitForReview,
 } from "../../application/queue.ts";
+import { addRelation, removeRelation } from "../../application/relations.ts";
 import {
   findCommand,
   hasSubcommands,
@@ -598,6 +599,54 @@ function parseIssueCommentArgs(rest: readonly string[]): {
   return { positionals, actor, agent, bodyFile, asAgent };
 }
 
+function parseIssueRelateArgs(rest: readonly string[]): {
+  positionals: string[];
+  actor: string | undefined;
+  agent: string | undefined;
+  asAgent: boolean;
+} {
+  const positionals: string[] = [];
+  let actor: string | undefined;
+  let agent: string | undefined;
+  let asAgent = false;
+
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+    if (arg === undefined) {
+      continue;
+    }
+    if (arg === "--as-agent") {
+      asAgent = true;
+      continue;
+    }
+    if (arg === "--actor" || arg === "--agent") {
+      const value = rest[index + 1];
+      if (value === undefined) {
+        throw new UsageError(`${arg} requires a value`);
+      }
+      index += 1;
+      if (arg === "--actor") {
+        actor = value;
+      } else {
+        agent = value;
+      }
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      throw new UsageError(`unknown option "${arg}"`);
+    }
+    positionals.push(arg);
+  }
+
+  if (asAgent && (actor !== undefined || agent !== undefined)) {
+    throw new UsageError(
+      "--as-agent cannot be combined with --actor or --agent",
+    );
+  }
+
+  return { positionals, actor, agent, asAgent };
+}
+
 function parseIssueMoveArgs(rest: readonly string[]): {
   positionals: string[];
   body: string | undefined;
@@ -827,6 +876,40 @@ async function runIssueCommand(
     return;
   }
 
+  if (subcommand === "relate" || subcommand === "unrelate") {
+    const { positionals, actor, agent, asAgent } = parseIssueRelateArgs(rest);
+    const [blocked, blocking, ...extra] = positionals;
+    if (blocked === undefined || blocking === undefined) {
+      throw new UsageError(`issue ${subcommand} requires <BLOCKED> <BLOCKING>`);
+    }
+    if (extra.length > 0) {
+      throw new UsageError(
+        `issue ${subcommand} accepts exactly <BLOCKED> <BLOCKING>`,
+      );
+    }
+    const changeRelation = subcommand === "relate" ? addRelation : removeRelation;
+    const issue = await deps.withPorts((ports) =>
+      asAgent
+        ? withAgent(ports, deps, (agentName) =>
+            changeRelation(ports, {
+              blocked,
+              blocking,
+              actor: "agent",
+              agent: agentName,
+            }),
+          )
+        : changeRelation(ports, { blocked, blocking, actor, agent }),
+    );
+    if (json) {
+      printJson(issue);
+    } else {
+      process.stdout.write(
+        `${subcommand === "relate" ? "added" : "removed"} relation: ${blocking} blocks ${blocked}\n`,
+      );
+    }
+    return;
+  }
+
   if (subcommand === "spec" || subcommand === "unspec") {
     const [key, ...extra] = rest;
     if (key === undefined) {
@@ -922,7 +1005,7 @@ async function runIssueCommand(
 
   throw new UsageError(
     subcommand === undefined
-      ? "issue requires a subcommand (add, list, comment, block, unblock, spec, unspec, show, move)"
+      ? "issue requires a subcommand (add, list, comment, block, unblock, relate, unrelate, spec, unspec, show, move)"
       : `unknown issue subcommand "${subcommand}"`,
   );
 }

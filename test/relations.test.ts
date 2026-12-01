@@ -6,6 +6,7 @@ import {
   createIssue,
   getIssue,
   moveIssue,
+  updateIssue,
 } from "../src/application/issues.ts";
 import type { Issue, IssueEvent } from "../src/domain/types.ts";
 import { createProject } from "../src/application/projects.ts";
@@ -140,7 +141,7 @@ test("adding the same relation twice is idempotent and writes no second event", 
   );
 });
 
-test("addRelation validates the edge and rejects unknown issues and agent actors", async () => {
+test("addRelation validates the edge and rejects unknown issues and forbidden actors", async () => {
   await seedProject();
   const blocker = await seedIssue("TAC", "Blocker", "backlog");
   const blocked = await seedIssue("TAC", "Blocked", "todo");
@@ -157,14 +158,32 @@ test("addRelation validates the edge and rejects unknown issues and agent actors
     addRelation(testDb.ports, { blocked: blocked.key, blocking: "TAC-99" }),
     rejectsWithServiceCode("not_found"),
   );
+  for (const actor of ["git", "system"]) {
+    await assert.rejects(
+      addRelation(testDb.ports, {
+        blocked: blocked.key,
+        blocking: blocker.key,
+        actor,
+      }),
+      rejectsWithServiceCode("forbidden_transition"),
+    );
+  }
   await assert.rejects(
     addRelation(testDb.ports, {
       blocked: blocked.key,
       blocking: blocker.key,
       actor: "agent",
-      agent: "alpha",
     }),
-    rejectsWithServiceCode("forbidden_transition"),
+    rejectsWithServiceCode("validation"),
+  );
+  await assert.rejects(
+    addRelation(testDb.ports, {
+      blocked: blocked.key,
+      blocking: blocker.key,
+      actor: "agent",
+      agent: "  ",
+    }),
+    rejectsWithServiceCode("validation"),
   );
 
   assert.deepEqual(
@@ -174,6 +193,41 @@ test("addRelation validates the edge and rejects unknown issues and agent actors
   assert.deepEqual((await getIssue(testDb.ports, blocked.key)).relations, {
     blocks: [],
     blockedBy: [],
+  });
+});
+
+test("an agent may add a relation without a claim and records its identity", async () => {
+  await seedProject();
+  await seedAgent("alpha");
+  const blocker = await seedIssue("TAC", "Blocker", "backlog");
+  const blocked = await seedIssue("TAC", "Blocked", "todo");
+
+  const result = await addRelation(testDb.ports, {
+    blocked: blocked.key,
+    blocking: blocker.key,
+    actor: "agent",
+    agent: "alpha",
+  });
+  assert.equal(result.key, blocked.key);
+  assert.deepEqual(result.relations, {
+    blocks: [],
+    blockedBy: [blocker.key],
+  });
+  assert.equal(result.claimedBy, null);
+  assert.equal((await getIssue(testDb.ports, blocker.key)).claimedBy, null);
+
+  const events = withKind(
+    await testDb.ports.events.list(blocked.id),
+    "relation",
+  );
+  assert.equal(events.length, 1);
+  const [event] = events;
+  assert.ok(event, "expected a relation event");
+  assert.equal(event.actorType, "agent");
+  assert.deepEqual(JSON.parse(event.body ?? "{}"), {
+    blocking: blocker.key,
+    blocked: blocked.key,
+    agent: "alpha",
   });
 });
 
@@ -238,7 +292,7 @@ test("removing an absent relation is idempotent and writes no event", async () =
   );
 });
 
-test("removeRelation rejects self, unknown issues, and agent actors", async () => {
+test("removeRelation rejects self, unknown issues, and forbidden actors", async () => {
   await seedProject();
   const blocker = await seedIssue("TAC", "Blocker", "backlog");
   const blocked = await seedIssue("TAC", "Blocked", "todo");
@@ -258,15 +312,157 @@ test("removeRelation rejects self, unknown issues, and agent actors", async () =
     removeRelation(testDb.ports, { blocked: blocked.key, blocking: "TAC-99" }),
     rejectsWithServiceCode("not_found"),
   );
+  for (const actor of ["git", "system"]) {
+    await assert.rejects(
+      removeRelation(testDb.ports, {
+        blocked: blocked.key,
+        blocking: blocker.key,
+        actor,
+      }),
+      rejectsWithServiceCode("forbidden_transition"),
+    );
+  }
   await assert.rejects(
     removeRelation(testDb.ports, {
       blocked: blocked.key,
       blocking: blocker.key,
       actor: "agent",
-      agent: "alpha",
     }),
-    rejectsWithServiceCode("forbidden_transition"),
+    rejectsWithServiceCode("validation"),
   );
+  await assert.rejects(
+    removeRelation(testDb.ports, {
+      blocked: blocked.key,
+      blocking: blocker.key,
+      actor: "agent",
+      agent: "  ",
+    }),
+    rejectsWithServiceCode("validation"),
+  );
+
+  assert.deepEqual(
+    withKind(await testDb.ports.events.list(blocked.id), "relation"),
+    [],
+  );
+  assert.deepEqual((await getIssue(testDb.ports, blocked.key)).relations, {
+    blocks: [],
+    blockedBy: [],
+  });
+});
+
+test("an agent may remove a relation and records its identity", async () => {
+  await seedProject();
+  await seedAgent("alpha");
+  const blocker = await seedIssue("TAC", "Blocker", "backlog");
+  const blocked = await seedIssue("TAC", "Blocked", "todo");
+  await addRelation(testDb.ports, {
+    blocked: blocked.key,
+    blocking: blocker.key,
+  });
+
+  const result = await removeRelation(testDb.ports, {
+    blocked: blocked.key,
+    blocking: blocker.key,
+    actor: "agent",
+    agent: "alpha",
+  });
+  assert.deepEqual(result.relations, { blocks: [], blockedBy: [] });
+  assert.equal(result.claimedBy, null);
+
+  const events = withKind(
+    await testDb.ports.events.list(blocked.id),
+    "relation",
+  );
+  assert.equal(events.length, 2);
+  const removal = events[1];
+  assert.ok(removal, "expected a removal relation event");
+  assert.equal(removal.actorType, "agent");
+  assert.deepEqual(JSON.parse(removal.body ?? "{}"), {
+    blocking: blocker.key,
+    blocked: blocked.key,
+    removed: true,
+    agent: "alpha",
+  });
+});
+
+test("an agent may relate issues across projects", async () => {
+  await seedProject("TAC");
+  await seedProject("OTH");
+  await seedAgent("alpha");
+  const blocker = await seedIssue("OTH", "Cross-project blocker", "backlog");
+  const blocked = await seedIssue("TAC", "Cross-project blocked", "todo");
+
+  await addRelation(testDb.ports, {
+    blocked: blocked.key,
+    blocking: blocker.key,
+    actor: "agent",
+    agent: "alpha",
+  });
+
+  assert.deepEqual((await getIssue(testDb.ports, blocked.key)).relations, {
+    blocks: [],
+    blockedBy: [blocker.key],
+  });
+  assert.deepEqual((await getIssue(testDb.ports, blocker.key)).relations, {
+    blocks: [blocked.key],
+    blockedBy: [],
+  });
+
+  await removeRelation(testDb.ports, {
+    blocked: blocked.key,
+    blocking: blocker.key,
+    actor: "agent",
+    agent: "alpha",
+  });
+  assert.deepEqual((await getIssue(testDb.ports, blocked.key)).relations, {
+    blocks: [],
+    blockedBy: [],
+  });
+});
+
+test("an agent may relate an issue that is a spec without moving it", async () => {
+  await seedProject();
+  await seedAgent("alpha");
+  const blocker = await seedIssue("TAC", "Blocker", "backlog");
+  const blocked = await seedIssue("TAC", "Blocked", "todo");
+  const spec = await updateIssue(testDb.ports, {
+    key: blocked.key,
+    spec: true,
+  });
+  assert.equal(spec.isSpec, true);
+
+  await addRelation(testDb.ports, {
+    blocked: blocked.key,
+    blocking: blocker.key,
+    actor: "agent",
+    agent: "alpha",
+  });
+  assert.deepEqual((await getIssue(testDb.ports, blocked.key)).relations, {
+    blocks: [],
+    blockedBy: [blocker.key],
+  });
+
+  const specAsBlocker = await updateIssue(testDb.ports, {
+    key: blocker.key,
+    spec: true,
+  });
+  assert.equal(specAsBlocker.isSpec, true);
+  const secondBlocked = await seedIssue("TAC", "Second blocked", "todo");
+  await addRelation(testDb.ports, {
+    blocked: secondBlocked.key,
+    blocking: blocker.key,
+    actor: "agent",
+    agent: "alpha",
+  });
+  assert.deepEqual((await getIssue(testDb.ports, blocker.key)).relations, {
+    blocks: [blocked.key, secondBlocked.key],
+    blockedBy: [],
+  });
+
+  assert.equal((await getIssue(testDb.ports, blocked.key)).status, "todo");
+  assert.equal((await getIssue(testDb.ports, blocked.key)).isSpec, true);
+  assert.equal((await getIssue(testDb.ports, blocker.key)).isSpec, true);
+  assert.equal((await getIssue(testDb.ports, blocker.key)).status, "todo");
 });
 
 // --- Ready queue gating ---------------------------------------------------

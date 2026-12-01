@@ -1,4 +1,4 @@
-import { resolveContext } from "../domain/actors.ts";
+import { mayChangeRelations, resolveContext } from "../domain/actors.ts";
 import { ServiceError } from "../domain/errors.ts";
 import { parseIssueKey } from "../domain/keys.ts";
 import type { Issue } from "../domain/types.ts";
@@ -13,18 +13,28 @@ export interface AddRelationInput {
 }
 
 /**
- * Records that one issue blocks another. Only a human may add a relation.
- * The edge is idempotent: a duplicate add writes no second event.
+ * Records that one issue blocks another. Humans and agents may add a relation;
+ * the git and system actors may not. Any existing issue in any project may sit
+ * on either side, including cross-project edges and specs, and neither issue
+ * needs a claim. The edge is idempotent: a duplicate add writes no second event.
+ * Agent events carry the agent name in the body, so an agent actor requires a
+ * non-empty agent identity.
  */
 export async function addRelation(
   ports: Ports,
   input: AddRelationInput,
 ): Promise<Issue> {
   const context = resolveContext({ actor: input.actor, agent: input.agent });
-  if (context.actor !== "human") {
+  if (!mayChangeRelations(context.actor)) {
     throw new ServiceError(
       "forbidden_transition",
       `actor "${context.actor}" may not add a relation to issue "${input.blocked}"`,
+    );
+  }
+  if (context.actor === "agent" && context.agent === null) {
+    throw new ServiceError(
+      "validation",
+      'actor "agent" requires an agent identity; use --as-agent or pass --agent <name>',
     );
   }
 
@@ -52,13 +62,16 @@ export async function addRelation(
       blockedIssueId: blocked.id,
     });
     if (inserted) {
+      const base = { blocking: blockingKey, blocked: blockedKey };
       await tx.events.append({
         issueId: blocked.id,
         kind: "relation",
-        actorType: "human",
+        actorType: context.actor,
         fromStatus: null,
         toStatus: null,
-        body: JSON.stringify({ blocking: blockingKey, blocked: blockedKey }),
+        body: JSON.stringify(
+          context.agent === null ? base : { ...base, agent: context.agent },
+        ),
       });
     }
 
@@ -74,18 +87,28 @@ export interface RemoveRelationInput {
 }
 
 /**
- * Removes a blocking relation. Only a human may remove a relation. The edge
- * removal is idempotent: a missing edge writes no event.
+ * Removes a blocking relation. Humans and agents may remove a relation; the git
+ * and system actors may not. Any existing issue in any project may sit on
+ * either side, including cross-project edges and specs, and neither issue needs
+ * a claim. The edge removal is idempotent: a missing edge writes no event.
+ * Agent events carry the agent name in the body, so an agent actor requires a
+ * non-empty agent identity.
  */
 export async function removeRelation(
   ports: Ports,
   input: RemoveRelationInput,
 ): Promise<Issue> {
   const context = resolveContext({ actor: input.actor, agent: input.agent });
-  if (context.actor !== "human") {
+  if (!mayChangeRelations(context.actor)) {
     throw new ServiceError(
       "forbidden_transition",
       `actor "${context.actor}" may not remove a relation from issue "${input.blocked}"`,
+    );
+  }
+  if (context.actor === "agent" && context.agent === null) {
+    throw new ServiceError(
+      "validation",
+      'actor "agent" requires an agent identity; use --as-agent or pass --agent <name>',
     );
   }
 
@@ -113,17 +136,16 @@ export async function removeRelation(
       blockedIssueId: blocked.id,
     });
     if (removed) {
+      const base = { blocking: blockingKey, blocked: blockedKey, removed: true };
       await tx.events.append({
         issueId: blocked.id,
         kind: "relation",
-        actorType: "human",
+        actorType: context.actor,
         fromStatus: null,
         toStatus: null,
-        body: JSON.stringify({
-          blocking: blockingKey,
-          blocked: blockedKey,
-          removed: true,
-        }),
+        body: JSON.stringify(
+          context.agent === null ? base : { ...base, agent: context.agent },
+        ),
       });
     }
 

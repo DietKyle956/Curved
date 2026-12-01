@@ -896,6 +896,182 @@ test("issue show renders labels and relations seeded through the service layer",
   assert.deepEqual(payload.relations, { blocks: [], blockedBy: ["TAC-2"] });
 });
 
+test("issue relate and unrelate record human relation events idempotently", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+  const blocked = await runCli(["issue", "add", "TAC", "Blocked work", "--json"]);
+  assert.equal(blocked.code, 0, blocked.stderr);
+  const blocking = await runCli(["issue", "add", "TAC", "Blocking work", "--json"]);
+  assert.equal(blocking.code, 0, blocking.stderr);
+
+  const added = await runCli(["issue", "relate", "TAC-1", "TAC-2", "--json"]);
+  assert.equal(added.code, 0, added.stderr);
+  const related = JSON.parse(added.stdout) as ShowPayload;
+  assert.equal(related.key, "TAC-1");
+  assert.deepEqual(related.relations, { blocks: [], blockedBy: ["TAC-2"] });
+
+  const shown = await runCli(["issue", "show", "TAC-1", "--json"]);
+  assert.equal(shown.code, 0, shown.stderr);
+  const payload = JSON.parse(shown.stdout) as ShowPayload;
+  const relationEvents = payload.events.filter(
+    (event) => event.kind === "relation",
+  );
+  assert.equal(relationEvents.length, 1);
+  assert.equal(relationEvents[0]?.actorType, "human");
+  assert.equal(relationEvents[0]?.fromStatus, null);
+  assert.equal(relationEvents[0]?.toStatus, null);
+  assert.deepEqual(JSON.parse(relationEvents[0]?.body ?? ""), {
+    blocking: "TAC-2",
+    blocked: "TAC-1",
+  });
+
+  const duplicate = await runCli(["issue", "relate", "TAC-1", "TAC-2"]);
+  assert.equal(duplicate.code, 0, duplicate.stderr);
+  assert.equal(duplicate.stdout, "added relation: TAC-2 blocks TAC-1\n");
+  const afterDuplicate = await runCli(["issue", "show", "TAC-1", "--json"]);
+  assert.equal(afterDuplicate.code, 0, afterDuplicate.stderr);
+  assert.equal(
+    (JSON.parse(afterDuplicate.stdout) as ShowPayload).events.filter(
+      (event) => event.kind === "relation",
+    ).length,
+    1,
+  );
+
+  const removed = await runCli(["issue", "unrelate", "TAC-1", "TAC-2", "--json"]);
+  assert.equal(removed.code, 0, removed.stderr);
+  const unrelated = JSON.parse(removed.stdout) as ShowPayload;
+  assert.deepEqual(unrelated.relations, { blocks: [], blockedBy: [] });
+
+  const afterRemove = await runCli(["issue", "show", "TAC-1", "--json"]);
+  assert.equal(afterRemove.code, 0, afterRemove.stderr);
+  const removalEvents = (JSON.parse(afterRemove.stdout) as ShowPayload).events.filter(
+    (event) => event.kind === "relation",
+  );
+  assert.equal(removalEvents.length, 2);
+  assert.equal(removalEvents[1]?.actorType, "human");
+  assert.deepEqual(JSON.parse(removalEvents[1]?.body ?? ""), {
+    blocking: "TAC-2",
+    blocked: "TAC-1",
+    removed: true,
+  });
+});
+
+test("issue relate and unrelate --as-agent record the token identity without a claim", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+  const blocked = await runCli(["issue", "add", "TAC", "Blocked work", "--json"]);
+  assert.equal(blocked.code, 0, blocked.stderr);
+  const blocking = await runCli(["issue", "add", "TAC", "Blocking work", "--json"]);
+  assert.equal(blocking.code, 0, blocking.stderr);
+  const other = await runCli(["project", "add", "OTH", "Other", "--json"]);
+  assert.equal(other.code, 0, other.stderr);
+  const otherIssue = await runCli(["issue", "add", "OTH", "Other work", "--json"]);
+  assert.equal(otherIssue.code, 0, otherIssue.stderr);
+
+  const registered = await runCli(["agent", "add", "alice", "--json"]);
+  assert.equal(registered.code, 0, registered.stderr);
+  const { token } = JSON.parse(registered.stdout) as { token: string };
+
+  const added = await runCli(
+    ["issue", "relate", "TAC-1", "TAC-2", "--as-agent", "--json"],
+    { CURVED_AGENT_TOKEN: token },
+  );
+  assert.equal(added.code, 0, added.stderr);
+  const related = JSON.parse(added.stdout) as ShowPayload;
+  assert.deepEqual(related.relations, { blocks: [], blockedBy: ["TAC-2"] });
+  assert.equal(related.claimedBy, null);
+
+  const shown = await runCli(["issue", "show", "TAC-1", "--json"]);
+  assert.equal(shown.code, 0, shown.stderr);
+  const relationEvents = (JSON.parse(shown.stdout) as ShowPayload).events.filter(
+    (event) => event.kind === "relation",
+  );
+  assert.equal(relationEvents.length, 1);
+  assert.equal(relationEvents[0]?.actorType, "agent");
+  assert.deepEqual(JSON.parse(relationEvents[0]?.body ?? ""), {
+    blocking: "TAC-2",
+    blocked: "TAC-1",
+    agent: "alice",
+  });
+
+  const removed = await runCli(
+    ["issue", "unrelate", "TAC-1", "TAC-2", "--as-agent", "--json"],
+    { CURVED_AGENT_TOKEN: token },
+  );
+  assert.equal(removed.code, 0, removed.stderr);
+  assert.deepEqual(
+    (JSON.parse(removed.stdout) as ShowPayload).relations,
+    { blocks: [], blockedBy: [] },
+  );
+
+  const crossProject = await runCli(
+    ["issue", "relate", "TAC-1", "OTH-1", "--as-agent", "--json"],
+    { CURVED_AGENT_TOKEN: token },
+  );
+  assert.equal(crossProject.code, 0, crossProject.stderr);
+  assert.deepEqual(
+    (JSON.parse(crossProject.stdout) as ShowPayload).relations,
+    { blocks: [], blockedBy: ["OTH-1"] },
+  );
+});
+
+test("issue relate --as-agent without a token fails", async () => {
+  const result = await runCli(
+    ["issue", "relate", "TAC-1", "TAC-2", "--as-agent"],
+    { CURVED_AGENT_TOKEN: "" },
+  );
+
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.stderr, /^not_authenticated: no agent token/);
+  assert.equal(result.stdout, "");
+});
+
+test("issue relate validates positionals and rejects mixed actor flags", async () => {
+  const missing = await runCli(["issue", "relate", "TAC-1"]);
+  assert.equal(missing.code, 2, missing.stderr);
+  assert.match(missing.stderr, /^issue relate requires <BLOCKED> <BLOCKING>/);
+
+  const missingUnrelate = await runCli(["issue", "unrelate"]);
+  assert.equal(missingUnrelate.code, 2, missingUnrelate.stderr);
+  assert.match(
+    missingUnrelate.stderr,
+    /^issue unrelate requires <BLOCKED> <BLOCKING>/,
+  );
+
+  const extra = await runCli(["issue", "relate", "TAC-1", "TAC-2", "TAC-3"]);
+  assert.equal(extra.code, 2, extra.stderr);
+  assert.match(
+    extra.stderr,
+    /^issue relate accepts exactly <BLOCKED> <BLOCKING>/,
+  );
+
+  const namelessAgent = await runCli([
+    "issue",
+    "relate",
+    "TAC-1",
+    "TAC-2",
+    "--actor",
+    "agent",
+  ]);
+  assert.equal(namelessAgent.code, 1, namelessAgent.stderr);
+  assert.match(namelessAgent.stderr, /^validation:/);
+
+  const combined = await runCli([
+    "issue",
+    "unrelate",
+    "TAC-1",
+    "TAC-2",
+    "--as-agent",
+    "--agent",
+    "alice",
+  ]);
+  assert.equal(combined.code, 2, combined.stderr);
+  assert.match(
+    combined.stderr,
+    /^--as-agent cannot be combined with --actor or --agent/,
+  );
+});
+
 test("issue comment --json prints the appended comment event", async () => {
   const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
   assert.equal(project.code, 0, project.stderr);

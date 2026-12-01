@@ -57,6 +57,14 @@ export function actorMayTransition(
   );
 }
 
+/**
+ * Blocking relations are planning metadata: both humans and agents may manage
+ * them. The git and system actors may not.
+ */
+export function mayChangeRelations(actor: ActorType): boolean {
+  return actor === "human" || actor === "agent";
+}
+
 export interface TransitionContext {
   actor: ActorType;
   agent?: string | null;

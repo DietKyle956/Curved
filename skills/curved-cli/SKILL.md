@@ -3,10 +3,10 @@ name: curved-cli
 description: >-
   Run the Curved issue tracker from a shell. Use for any Curved CLI command:
   project add/list/show/edit/archive/restore/delete, feature
-  add/list/move, issue add/list/show/comment/move/block/unblock, agent add,
-  ready, claim, review, release, and git-branch, including --json output and
-  the DATABASE_URL and CURVED_AGENT_TOKEN setup. For the agent work loop and
-  MCP tools use curved-agent; for HTTP use curved-api.
+  add/list/move, issue add/list/show/comment/move/block/unblock/relate/unrelate,
+  agent add, ready, claim, review, release, and git-branch, including --json
+  output and the DATABASE_URL and CURVED_AGENT_TOKEN setup. For the agent work
+  loop and MCP tools use curved-agent; for HTTP use curved-api.
 metadata:
   source: https://github.com/DietKyle956/Curved
 ---
@@ -47,9 +47,16 @@ directly, not over HTTP. It never runs SQL itself.
   `todo` issue, not a status, and blocked issues never appear in the ready
   queue.
 - Agent-only actions: claim, review, release, block. Human-only actions:
-  unblock, arbitrary moves, issue edits, labels, relations, project
-  create/edit/archive, and project delete. Git-only edge: `in_review -> done`
-  on a merged pull request.
+  unblock, arbitrary moves, issue edits, labels, project create/edit/archive,
+  and project delete. Git-only edge: `in_review -> done` on a merged pull
+  request.
+- Humans and agents may add and remove blocking relations between any two
+  existing issues in any project, including different projects. Neither issue
+  needs a claim, and a spec may sit on either side, though agents never move
+  one; `git` and `system` are rejected with `forbidden_transition`. Adding an
+  existing edge or removing an absent one is idempotent; a self-relation is
+  `validation` and an unknown key is `not_found`. The `relation` event records
+  the real actor type, and an agent's body adds its name.
 
 ## Setup
 
@@ -59,10 +66,10 @@ directly, not over HTTP. It never runs SQL itself.
   `postgres://<user>:<password>@<host>:<port>/<database>`. The database must be
   reachable from the machine running the CLI: local Compose (`npm run db`) or
   an operator-provided route. Never assume a public Postgres port.
-- `ready`, `claim`, `review`, `release`, `issue block`, and
-  `feature add --as-agent` need `CURVED_AGENT_TOKEN` set to a `crv_` token
-  minted by `curved agent add <name>`. Only the hash is stored, so the token is
-  shown once.
+- `ready`, `claim`, `review`, `release`, `issue block`, `feature add
+  --as-agent`, and `issue relate`/`issue unrelate` with `--as-agent` need
+  `CURVED_AGENT_TOKEN` set to a `crv_` token minted by `curved agent add
+  <name>`. Only the hash is stored, so the token is shown once.
 - Commands below use `curved`. From a checkout without an installed wrapper,
   replace it with `node src/composition/cli.ts` (or `npm run cli -- ...`).
 - Usage errors exit 2 with the usage text; service errors exit 1 with
@@ -157,9 +164,23 @@ respectively.
   a `blocked` event is appended.
 - `issue unblock <KEY> [--actor ...] [--agent ...]` is human-only; it clears
   the reason and appends `unblocked`, leaving status and claim untouched.
+- `issue relate <BLOCKED> <BLOCKING> [--as-agent | --actor
+  <agent|human|git|system> [--agent <name>]]` adds the edge where `BLOCKING`
+  blocks `BLOCKED` and prints `added relation: <BLOCKING> blocks <BLOCKED>`.
+  Either key may be in any project; no claim is required, and a spec may sit on
+  either side. Adding an existing edge prints the same line and writes no
+  event. A self-relation is `validation`; an unknown key is `not_found`. The
+  default actor is human; `--as-agent` attributes the change to the agent behind
+  `CURVED_AGENT_TOKEN` and records its name in the `relation` event body, and
+  cannot be combined with `--actor`/`--agent`. `--json` prints the blocked
+  issue.
+- `issue unrelate <BLOCKED> <BLOCKING> [--as-agent | --actor ... [--agent
+  ...]]` removes that edge and prints `removed relation: <BLOCKING> blocks
+  <BLOCKED>`. Removing an absent edge is a no-op with the same output. Actor
+  flags and errors match `issue relate`; `--json` prints the blocked issue.
 
 The CLI does not authenticate the human actor. Never pass `--actor human` to
-take an edge the agent matrix forbids.
+take a status edge the agent matrix forbids.
 
 ## Agent commands
 

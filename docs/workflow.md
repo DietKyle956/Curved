@@ -56,6 +56,22 @@ a project removes its features with it. Inserts and status updates publish the
 existing `issues_changed` tick for the project, so open clients refresh their
 feature list without polling.
 
+## Blocking relations
+
+A blocking relation is a directed edge: when `A` blocks `B`, `B` cannot enter
+the ready queue or be claimed until `A` is `done`. Humans and agents may add and
+remove one; `git` and `system` are rejected with `forbidden_transition`. Scope is
+any two existing issues in any project, including between different projects,
+and neither issue needs to be claimed. A spec may sit on either side of an edge;
+agents still never move a spec. Adding an existing edge or removing an absent one
+is idempotent and writes no event, a self-relation is `validation`, and an
+unknown key is `not_found`.
+
+Each change appends a `relation` event with the real actor type and a body of
+`{"blocking":"X","blocked":"Y"}`, plus `"removed":true` on a removal. When an
+agent makes the change the body also carries `"agent":"<name>"`. Human bodies are
+unchanged. `ready` and `claim` exclude an issue while any blocker is not `done`.
+
 ## Agents and claims
 
 Agent identities live in an `agents` table. `agent add <name>` mints a `crv_`
