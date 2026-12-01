@@ -4,9 +4,9 @@
 // request helpers | json, stringField, optionalStringField, objectField, stringArrayField, queryParam | L94-225
 // auth + body | issueContext, requireHuman, requireAgent, readJsonBody | L226-297
 // createApp setup | createApp | L298-311
-// api routes: identity | line:"if (resource === "events")"@332, line:"if (resource === "session")"@347, line:"if (resource === "passkeys")"@419, line:"if (resource === "me")"@465 | L312-472
-// api routes: work | line:"if (resource === "projects")"@473, line:"if (action === "features")"@501, line:"if (resource === "issues")"@602, line:"if (resource === "ready")"@754, line:"if (resource === "claims")"@767 | L473-777
-// webhook + spa + errors | handle | L778-809
+// api routes: identity | line:"if (resource === "events")"@332, line:"if (resource === "session")"@347, line:"if (resource === "passkeys")"@417, line:"if (resource === "me")"@463 | L312-470
+// api routes: work | line:"if (resource === "projects")"@471, line:"if (action === "features")"@499, line:"if (resource === "issues")"@600, line:"if (resource === "ready")"@752, line:"if (resource === "claims")"@765 | L471-775
+// webhook + spa + errors | handle | L776-807
 
 import { resolve } from "node:path";
 import { ServiceError } from "../../domain/errors.ts";
@@ -51,7 +51,7 @@ import {
 } from "../../application/projects.ts";
 import { claimNext, listReady, releaseClaim } from "../../application/queue.ts";
 import { addRelation, removeRelation } from "../../application/relations.ts";
-import { createSession } from "../../application/sessions.ts";
+import { createSession, deleteSession } from "../../application/sessions.ts";
 import {
   parseCookies,
   resolveActor,
@@ -403,9 +403,7 @@ export function createApp(options: CreateAppOptions): App {
         const cookie = parseCookies(
           request.headers.get("cookie"),
         ).get(SESSION_COOKIE_NAME);
-        if (cookie !== undefined) {
-          await ports.sessions.deleteByTokenHash(ports.tokens.hash(cookie));
-        }
+        await deleteSession(ports, cookie);
         return new Response(null, {
           status: 204,
           headers: {
