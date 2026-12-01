@@ -128,7 +128,7 @@ definition anywhere.
 | Move authority (`mayMove`) | `src/domain/move-policy.ts` | None |
 | Claim-column policy (`nextClaimedBy`: clear on `todo`/`backlog`, set by an agent claim, keep otherwise) | `src/domain/claim.ts` | None |
 | One active issue per agent per project (the fence) | `src/domain/claim.ts` states the policy; the use case maps the conflict | partial unique index `issues_one_active_claim_per_agent_project` (`migrations/0013_claim_per_project.sql`), plus the translation to `ActiveClaimConflict` in `src/adapters/postgres/repositories/issues.ts`, its mapping in `src/application/issues.ts`, and the mapping in `src/application/queue.ts` |
-| Validation: project key and name, issue title/priority/status, label normalization, block reason, agent name, and their max-length constants | `src/domain/validation.ts` | Postgres CHECK constraints; adapter shape checks |
+| Validation: project key and name, issue title/priority/status, label normalization, block reason, agent name, and their max-length constants | `src/domain/validation.ts` | Postgres CHECK constraints; adapter shape checks; the web pre-filter `isProjectKey` (`web/src/domain/project-key.ts`) |
 | Key parsing and normalization: `parseIssueKey`, `issueKeyFromText`, `branchNameForIssue` | `src/domain/keys.ts` | None; adapter regexes must import these |
 | Domain errors `ServiceError`, `ERROR_CODES` | `src/domain/errors.ts` | None; HTTP status mapping is adapter-only, in `src/adapters/http/errors.ts` |
 | Issue read model: project a stored row plus actor context plus meta, derive `allowedTransitions` | `src/application/issue-read-model.ts` (`toIssue`, `hydrateIssue`) | None |
@@ -553,7 +553,7 @@ with it and keeps asserting the same code, message, or state.
 | Spawned CLI | `test/cli.test.ts` runs `node src/composition/cli.ts` as a child process | argv parsing, output, exit codes, agent token handling |
 | Spawned MCP stdio process | `test/mcp.test.ts` runs `src/composition/mcp.ts` through `StdioClientTransport` | Tool schemas, agent resolution from `CURVED_AGENT_TOKEN`, results and error results |
 | Raw-SQL invariant proofs | `test/events.test.ts` and `test/comments.test.ts` assert SQLSTATE `23001` on UPDATE and DELETE of `issue_events`; `test/projects.test.ts` proves the same DELETE still fails outside the project-delete path; `test/migrate.test.ts` proves concurrent migration runs apply each file once | Database-enforced invariants that no TypeScript test can prove |
-| Import direction | `test/architecture.test.ts` spawns `scripts/check-architecture.mjs` | The repository passes the nine rules and five fixture trees fail: application -> adapter, domain -> `pg`, web ui -> adapter, web application -> adapter, and web domain -> backend module (section 9). This is a gate, not behavior coverage |
+| Import direction | `test/architecture.test.ts` spawns `scripts/check-architecture.mjs` | The repository passes the nine rules; five fixture trees fail: application -> adapter, domain -> `pg`, web ui -> adapter, web application -> adapter, and web domain -> backend module; one fixture proves a web domain module may import the domain key contract (section 9). This is a gate, not behavior coverage |
 
 Additional rules:
 

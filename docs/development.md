@@ -103,9 +103,13 @@ runs every leg against it:
   board ...`; the driver enables focus emulation because headless tabs otherwise
   reject WebAuthn with `NotAllowedError`. It also checks the projects page fits
   390px with no horizontal overflow, creates project `WEB` (printing `PASS
-  browser: project created WEB at /p/WEB/overview with "0%" progress ...`), and
-  edits its status to In progress through the dialog; the status chip renders
-  uppercase and the assertion is case-insensitive. It archives `WEB` and deletes
+  browser: project created WEB at /p/WEB/overview with "0%" progress ...`); the
+  create-project dialog first rejects `A` and `abcdefghijk` with the inline
+  `Project key must be 2 to 10 characters, starting with a letter.` message,
+  accepts lowercase `web` and creates `WEB` (the field uppercases on change), and
+  the edit-project dialog renders no key field. It then edits its status to In
+  progress through the dialog; the status chip renders uppercase and the
+  assertion is case-insensitive. It archives `WEB` and deletes
   it from its archived card by typing the key into the confirmation dialog. It
   then opens the seeded project's overview and drives its Features section:
   the `0/0 done` count and the empty state, a feature added through the dialog,
