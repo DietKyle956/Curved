@@ -29,3 +29,17 @@ export async function createSession(
   });
   return { cookieValue, expiresAt };
 }
+
+/**
+ * Ends the session behind a cookie value. A missing cookie is a no-op so
+ * logout stays idempotent and touches no repository.
+ */
+export async function deleteSession(
+  ports: TransactionPorts,
+  cookieValue: string | undefined,
+): Promise<void> {
+  if (cookieValue === undefined) {
+    return;
+  }
+  await ports.sessions.deleteByTokenHash(ports.tokens.hash(cookieValue));
+}
