@@ -18,6 +18,7 @@ const SERVER_ENTRY = "src/composition/mcp.ts";
 const AGENT_NAME = "alice";
 
 const TOOL_NAMES = [
+  "add_relation",
   "claim_next",
   "comment",
   "create_feature",
@@ -27,6 +28,7 @@ const TOOL_NAMES = [
   "list_ready",
   "mark_blocked",
   "release_claim",
+  "remove_relation",
   "submit_for_review",
 ] as const;
 
@@ -59,6 +61,7 @@ interface IssuePayload {
   parentKey: string | null;
   blockedReason: string | null;
   claimedBy: string | null;
+  relations: { blocks: string[]; blockedBy: string[] };
   createdAt: string;
   updatedAt: string;
 }
@@ -389,7 +392,7 @@ function startRawServer(token: string): RawServer {
 }
 
 test(
-  "the stdio server speaks JSON-RPC and lists exactly the ten tools",
+  "the stdio server speaks JSON-RPC and lists exactly the twelve tools",
   { timeout: 30_000 },
   async () => {
     const token = await seedAgentToken();
@@ -688,6 +691,131 @@ test(
             candidate.id === event.id && candidate.kind === "comment",
         ),
         "comment event is missing from the timeline",
+      );
+    } finally {
+      await closeMcp(session);
+    }
+  },
+);
+
+test(
+  "add_relation and remove_relation record blocking edges for the agent",
+  { timeout: 30_000 },
+  async () => {
+    await seedProject("TAC", "Tac");
+    await seedProject("OTH", "Other");
+    const token = await seedAgentToken();
+    await seedIssue("blocked target");
+    await seedIssue("blocking target");
+    await seedIssue("cross-project blocker", "OTH");
+
+    const session = await connectMcp(token);
+    try {
+      const added = await callOk<IssuePayload>(session.client, "add_relation", {
+        blocked: "TAC-1",
+        blocking: "TAC-2",
+      });
+      assert.equal(added.key, "TAC-1");
+      assert.deepEqual(added.relations.blockedBy, ["TAC-2"]);
+      assert.deepEqual(added.relations.blocks, []);
+
+      const timeline = await callOk<TimelinePayload>(
+        session.client,
+        "get_issue",
+        { key: "TAC-1" },
+      );
+      const relationEvents = timeline.events.filter(
+        (event) => event.kind === "relation",
+      );
+      assert.equal(relationEvents.length, 1);
+      const firstBody = relationEvents[0]?.body ?? "";
+      assert.equal(relationEvents[0]?.actorType, "agent");
+      assert.deepEqual(JSON.parse(firstBody), {
+        blocking: "TAC-2",
+        blocked: "TAC-1",
+        agent: AGENT_NAME,
+      });
+
+      await callOk<IssuePayload>(session.client, "add_relation", {
+        blocked: "TAC-1",
+        blocking: "TAC-2",
+      });
+      const afterDuplicate = await callOk<TimelinePayload>(
+        session.client,
+        "get_issue",
+        { key: "TAC-1" },
+      );
+      assert.equal(
+        afterDuplicate.events.filter((event) => event.kind === "relation")
+          .length,
+        1,
+        "a duplicate add must not write a second event",
+      );
+
+      const crossed = await callOk<IssuePayload>(
+        session.client,
+        "add_relation",
+        { blocked: "TAC-1", blocking: "OTH-1" },
+      );
+      assert.deepEqual(crossed.relations.blockedBy, ["OTH-1", "TAC-2"]);
+
+      const removed = await callOk<IssuePayload>(
+        session.client,
+        "remove_relation",
+        { blocked: "TAC-1", blocking: "OTH-1" },
+      );
+      assert.deepEqual(removed.relations.blockedBy, ["TAC-2"]);
+
+      const afterRemove = await callOk<TimelinePayload>(
+        session.client,
+        "get_issue",
+        { key: "TAC-1" },
+      );
+      const removalEvents = afterRemove.events.filter((event) => {
+        if (event.kind !== "relation" || event.body === null) {
+          return false;
+        }
+        const body: unknown = JSON.parse(event.body);
+        return (
+          typeof body === "object" &&
+          body !== null &&
+          "removed" in body &&
+          body.removed === true
+        );
+      });
+      assert.equal(removalEvents.length, 1);
+      const removalBody = removalEvents[0]?.body ?? "";
+      assert.equal(removalEvents[0]?.actorType, "agent");
+      assert.deepEqual(JSON.parse(removalBody), {
+        blocking: "OTH-1",
+        blocked: "TAC-1",
+        removed: true,
+        agent: AGENT_NAME,
+      });
+
+      const self = await callError(session.client, "add_relation", {
+        blocked: "TAC-1",
+        blocking: "TAC-1",
+      });
+      assert.ok(self.startsWith("validation: "), self);
+
+      const unknown = await callError(session.client, "remove_relation", {
+        blocked: "TAC-1",
+        blocking: "TAC-99",
+      });
+      assert.ok(unknown.startsWith("not_found: "), unknown);
+
+      await assertInputValidationError(
+        session.client.callTool({
+          name: "add_relation",
+          arguments: { blocked: "TAC-1" },
+        }),
+      );
+      await assertInputValidationError(
+        session.client.callTool({
+          name: "remove_relation",
+          arguments: {},
+        }),
       );
     } finally {
       await closeMcp(session);

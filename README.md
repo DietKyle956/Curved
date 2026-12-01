@@ -53,7 +53,9 @@ Five statuses and one directed graph. A separate actor matrix gates the edges:
 humans take any legal move, an agent claims an unclaimed `todo` issue and may
 then only move that issue to `in_review` or back to `todo`, and the webhook acts
 as `git` with `in_progress` -> `in_review` and `in_review` -> `done`. Blocking is
-a reason plus `todo`, not a sixth status.
+a reason plus `todo`, not a sixth status. Humans and agents may add and remove
+blocking relations between any two issues, including across projects, while the
+status-edge actor matrix is unchanged.
 
 A **spec** is a human-owned planning issue with its own closed graph:
 `todo -> in_progress`, `in_progress -> todo | done`, and `done -> todo`. Agents

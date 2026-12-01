@@ -1280,7 +1280,7 @@ test("issue labels are human-only, sorted, replaced, and recorded once", async (
   );
 });
 
-test("issue relations are human-only, expose both directions, and ignore duplicates", async () => {
+test("issue relations accept humans and agents, expose both directions, and ignore duplicates", async () => {
   await seedProject();
   await createIssue(testDb.ports, {
     project: "TAC",
@@ -1396,16 +1396,16 @@ test("issue relations are human-only, expose both directions, and ignore duplica
     "not_found",
   );
 
-  const removeAgent = await createAgent(testDb.ports, "agent-2");
-  const agentRemove = await request(app, "/api/issues/TAC-1/relations/TAC-2", {
-    method: "DELETE",
-    headers: { authorization: `Bearer ${removeAgent.token}` },
+  const crossProject = await createProject(testDb.ports, {
+    key: "OTH",
+    name: "Other",
   });
-  assert.equal(agentRemove.status, 403);
-  assert.equal(
-    (await readJson<ErrorResponse>(agentRemove)).error.code,
-    "forbidden_transition",
-  );
+  assert.equal(crossProject.key, "OTH");
+  await createIssue(testDb.ports, {
+    project: "OTH",
+    title: "Other blocker",
+    status: "todo",
+  });
 
   const selfRelation = await request(app, "/api/issues/TAC-1/relations", {
     method: "POST",
@@ -1427,19 +1427,83 @@ test("issue relations are human-only, expose both directions, and ignore duplica
   assert.equal((await readJson<ErrorResponse>(missing)).error.code, "not_found");
 
   const agentCreated = await createAgent(testDb.ports, "agent-1");
-  const forbidden = await request(app, "/api/issues/TAC-1/relations", {
+  const agentBearer = { authorization: `Bearer ${agentCreated.token}` };
+
+  const agentAdd = await request(app, "/api/issues/TAC-1/relations", {
     method: "POST",
-    headers: {
-      authorization: `Bearer ${agentCreated.token}`,
-      ...JSON_HEADERS,
-    },
+    headers: { ...agentBearer, ...JSON_HEADERS },
     body: JSON.stringify({ blocking: "TAC-2" }),
   });
-  assert.equal(forbidden.status, 403);
-  assert.equal(
-    (await readJson<ErrorResponse>(forbidden)).error.code,
-    "forbidden_transition",
+  assert.equal(agentAdd.status, 200);
+  assertJson(agentAdd);
+  const agentAddedIssue = (await readJson<IssueResponse>(agentAdd)).issue;
+  assert.deepEqual(agentAddedIssue.relations.blockedBy, ["TAC-2"]);
+
+  const agentTimeline = await readJson<IssueTimelineResponse>(
+    await request(app, "/api/issues/TAC-1", { headers: HUMAN_BEARER }),
   );
+  const agentRelationEvents = agentTimeline.events.filter(
+    (event) => event.kind === "relation",
+  );
+  assert.equal(agentRelationEvents.length, 3);
+  const agentEvent = agentRelationEvents[2];
+  assert.equal(agentEvent?.actorType, "agent");
+  assert.deepEqual(JSON.parse(agentEvent?.body ?? ""), {
+    blocking: "TAC-2",
+    blocked: "TAC-1",
+    agent: "agent-1",
+  });
+
+  const agentDuplicate = await request(app, "/api/issues/TAC-1/relations", {
+    method: "POST",
+    headers: { ...agentBearer, ...JSON_HEADERS },
+    body: JSON.stringify({ blocking: "TAC-2" }),
+  });
+  assert.equal(agentDuplicate.status, 200);
+  const afterAgentDuplicate = await readJson<IssueTimelineResponse>(
+    await request(app, "/api/issues/TAC-1", { headers: HUMAN_BEARER }),
+  );
+  assert.equal(
+    afterAgentDuplicate.events.filter((event) => event.kind === "relation")
+      .length,
+    3,
+  );
+
+  const agentRemove = await request(app, "/api/issues/TAC-1/relations/TAC-2", {
+    method: "DELETE",
+    headers: agentBearer,
+  });
+  assert.equal(agentRemove.status, 200);
+  assertJson(agentRemove);
+  const afterAgentRemove = await readJson<IssueTimelineResponse>(
+    await request(app, "/api/issues/TAC-1", { headers: HUMAN_BEARER }),
+  );
+  const agentRemovalEvents = afterAgentRemove.events.filter(
+    (event) => event.kind === "relation",
+  );
+  assert.equal(agentRemovalEvents.length, 4);
+  const agentRemoval = agentRemovalEvents[3];
+  assert.equal(agentRemoval?.actorType, "agent");
+  assert.deepEqual(JSON.parse(agentRemoval?.body ?? ""), {
+    blocking: "TAC-2",
+    blocked: "TAC-1",
+    removed: true,
+    agent: "agent-1",
+  });
+
+  const crossProjectAdd = await request(app, "/api/issues/TAC-1/relations", {
+    method: "POST",
+    headers: { ...agentBearer, ...JSON_HEADERS },
+    body: JSON.stringify({ blocking: "OTH-1" }),
+  });
+  assert.equal(crossProjectAdd.status, 200);
+  const crossProjectIssue = (await readJson<IssueResponse>(crossProjectAdd))
+    .issue;
+  assert.deepEqual(crossProjectIssue.relations.blockedBy, ["OTH-1"]);
+  const crossProjectTimeline = await readJson<IssueTimelineResponse>(
+    await request(app, "/api/issues/TAC-1", { headers: HUMAN_BEARER }),
+  );
+  assert.deepEqual(crossProjectTimeline.issue.relations.blockedBy, ["OTH-1"]);
 });
 
 test("the ready queue and claims skip a todo issue with an open blocker", async () => {

@@ -79,6 +79,21 @@ Bare `curved help`, `curved --help`, and `curved -h` print the top-level usage.
 - `node src/composition/cli.ts issue unblock <KEY> [--actor <type>]
   [--agent <name>]` - clear a blocked issue's reason and append an `unblocked`
   event; humans only.
+- `node src/composition/cli.ts issue relate <BLOCKED> <BLOCKING>
+  [--as-agent | --actor <type> [--agent <name>]]` - add a blocking relation and
+  print `added relation: <BLOCKING> blocks <BLOCKED>`. Either key may be in any
+  project, including different projects; neither issue needs a claim, and a spec
+  may sit on either side. Adding an existing edge changes nothing and prints the
+  same line. `git` and `system` are rejected with `forbidden_transition`; a
+  self-relation is `validation` and an unknown key is `not_found`. The default
+  actor is human; `--as-agent` records the agent behind
+  `CURVED_AGENT_TOKEN` and its name in the `relation` event body, and cannot be
+  combined with `--actor`/`--agent`. `--json` prints the blocked issue.
+- `node src/composition/cli.ts issue unrelate <BLOCKED> <BLOCKING>
+  [--as-agent | --actor <type> [--agent <name>]]` - remove a blocking relation
+  and print `removed relation: <BLOCKING> blocks <BLOCKED>`. Removing an absent
+  edge is a no-op with the same output. Actor flags, scope, and errors match
+  `issue relate`; `--json` prints the blocked issue.
 - `node src/composition/cli.ts feature add <PROJECT> <title...>
   [--description <text>] [--as-agent]` - add the next numbered feature in
   `planned` and print `created feature F<n> (<title>)`; each project numbers its

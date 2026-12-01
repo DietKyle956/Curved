@@ -2387,10 +2387,11 @@ npm run mcp
 ```
 
 `npm run cli -- ready` lists the ready queue plus the agent's busy issue.
-`npm run mcp` serves the ten tools over stdio (`claim_next`, `comment`,
-`create_feature`, `create_issue`, `get_issue`, `list_features`, `list_ready`,
-`mark_blocked`, `release_claim`, `submit_for_review`) and resolves the agent
-from `CURVED_AGENT_TOKEN` on every call. A client config that starts it, with the same tunnel and token:
+`npm run mcp` serves the twelve tools over stdio (`add_relation`, `claim_next`,
+`comment`, `create_feature`, `create_issue`, `get_issue`, `list_features`,
+`list_ready`, `mark_blocked`, `release_claim`, `remove_relation`,
+`submit_for_review`) and resolves the agent from `CURVED_AGENT_TOKEN` on every
+call. A client config that starts it, with the same tunnel and token:
 
 ```json
 {
@@ -2416,8 +2417,9 @@ printed the exact `git checkout` recovery.
 ### 19.3 Claim-fence proof
 
 Prove the blocking relation and the global fence with throwaway projects. The
-relation is human-only, so it needs the UI token; the queue and claim commands
-use the agent token.
+agent token may add the relation as actor `agent`, so the whole proof runs with
+`CURVED_AGENT_TOKEN`; a human may add it with the UI token instead, and that
+event body omits the agent name.
 
 ```bash
 npm run cli -- project add PROOF "Fence proof"
@@ -2428,16 +2430,19 @@ npm run cli -- issue add PROOF "Loose" --status todo --priority 3
 npm run cli -- issue add OTHER "Elsewhere" --status todo --priority 1
 ```
 
-Add the relation with the human token. `<blocked>` is the blocked issue key,
+Add the relation with the agent token. `<blocked>` is the blocked issue key,
 here `PROOF-2`, and `<blocker>` is `PROOF-1`:
 
 ```bash
 API=https://curv3d.duckdns.org
 curl -fsS -X POST "$API/api/issues/PROOF-2/relations" \
-  -H "Authorization: Bearer $CURVED_UI_TOKEN" \
+  -H "Authorization: Bearer $CURVED_AGENT_TOKEN" \
   -H 'content-type: application/json' \
   -d '{"blocking":"PROOF-1"}'
 ```
+
+The `relation` event records actor `agent` and a body of
+`{"blocking":"PROOF-1","blocked":"PROOF-2","agent":"<name>"}`.
 
 Now `npm run cli -- ready` (`list_ready`) lists `PROOF-1` and `PROOF-3` and
 omits `PROOF-2`, because its blocker is not Done. `npm run cli -- claim`

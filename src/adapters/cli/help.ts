@@ -273,6 +273,72 @@ export const COMMANDS: readonly CommandHelp[] = [
     ],
   },
   {
+    path: ["issue", "relate"],
+    summary: "Record that one issue blocks another",
+    synopsis:
+      "issue relate <BLOCKED> <BLOCKING> [--as-agent | --actor <agent|human|git|system> [--agent <name>]]",
+    description:
+      "Records that BLOCKING blocks BLOCKED. Humans and agents may add relations in any project, without claiming either issue; the edge is idempotent, so a duplicate add exits 0 and writes no event. A self-relation or an unknown key keeps its error. `--as-agent` attributes the relation to the agent behind `CURVED_AGENT_TOKEN` and cannot be combined with `--actor`/`--agent`.",
+    arguments: [
+      {
+        name: "BLOCKED",
+        required: true,
+        summary: "Issue that gets the edge, i.e. the one that is blocked",
+      },
+      {
+        name: "BLOCKING",
+        required: true,
+        summary: "Issue that blocks it",
+      },
+    ],
+    options: [
+      {
+        flag: "--as-agent",
+        summary:
+          "Attribute the relation to the agent behind CURVED_AGENT_TOKEN; excludes --actor and --agent",
+      },
+      {
+        flag: "--actor",
+        value: "<agent|human|git|system>",
+        summary: "Actor recorded on the event",
+      },
+      { flag: "--agent", value: "<name>", summary: "Agent name for an agent actor" },
+    ],
+  },
+  {
+    path: ["issue", "unrelate"],
+    summary: "Remove a blocking relation between two issues",
+    synopsis:
+      "issue unrelate <BLOCKED> <BLOCKING> [--as-agent | --actor <agent|human|git|system> [--agent <name>]]",
+    description:
+      "Removes the relation where BLOCKING blocks BLOCKED. Humans and agents may remove relations in any project, without claiming either issue; removal is idempotent, so a missing edge exits 0 and writes no event. A self-relation or an unknown key keeps its error. `--as-agent` attributes the removal to the agent behind `CURVED_AGENT_TOKEN` and cannot be combined with `--actor`/`--agent`.",
+    arguments: [
+      {
+        name: "BLOCKED",
+        required: true,
+        summary: "Issue that holds the edge, i.e. the one that is blocked",
+      },
+      {
+        name: "BLOCKING",
+        required: true,
+        summary: "Issue that blocks it",
+      },
+    ],
+    options: [
+      {
+        flag: "--as-agent",
+        summary:
+          "Attribute the removal to the agent behind CURVED_AGENT_TOKEN; excludes --actor and --agent",
+      },
+      {
+        flag: "--actor",
+        value: "<agent|human|git|system>",
+        summary: "Actor recorded on the event",
+      },
+      { flag: "--agent", value: "<name>", summary: "Agent name for an agent actor" },
+    ],
+  },
+  {
     path: ["issue", "spec"],
     summary: "Mark an issue as a spec",
     synopsis: "issue spec <KEY>",

@@ -15,6 +15,7 @@ import type { Status } from "../src/domain/status.ts";
 import {
   actorMayTransition,
   allowedTransitions,
+  mayChangeRelations,
 } from "../src/domain/actors.ts";
 import { SPEC_TRANSITIONS } from "../src/domain/spec.ts";
 import { isLegalTransition } from "../src/domain/transition.ts";
@@ -492,6 +493,13 @@ test("spec edges belong to humans only for the domain actor matrix", () => {
     assert.equal(actorMayTransition("git", from, to, true), false);
     assert.equal(actorMayTransition("system", from, to, true), false);
   }
+});
+
+test("blocking relations are open to humans and agents but not git or system", () => {
+  assert.equal(mayChangeRelations("human"), true);
+  assert.equal(mayChangeRelations("agent"), true);
+  assert.equal(mayChangeRelations("git"), false);
+  assert.equal(mayChangeRelations("system"), false);
 });
 
 test("allowedTransitions hides every spec edge from agents and git", () => {

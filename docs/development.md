@@ -73,8 +73,9 @@ runs every leg against it:
   `--status`, and with `--json`; and `feature move` through `planned ->
   in_progress -> done`, with the illegal `planned -> done` move exiting 1 on
   `illegal_transition:` and a non-numeric or zero number exiting 2.
-- `mcp` - the ten tools over NDJSON stdio, checked against the expected
-  `tools/list` names, including `create_feature` and `list_features`.
+- `mcp` - the twelve tools over NDJSON stdio, checked against the expected
+  `tools/list` names, including `create_feature`, `list_features`,
+  `add_relation`, and `remove_relation`.
 - `server` - `npm start` on a free port until it prints its listening line, with
   fresh `CURVED_UI_TOKEN` and `GITHUB_WEBHOOK_SECRET` values.
 - `http+sse` - the UI bearer and the session cookie, the `ready` frame, an

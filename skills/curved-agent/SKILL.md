@@ -5,11 +5,11 @@ description: >-
   asked to work a Curved issue, list the ready queue, claim the next issue,
   comment, submit for review, block or release a claim, add or list project
   features, or when a prompt names the Curved MCP tools (list_ready, claim_next,
-  get_issue, create_issue, create_feature, list_features, comment,
-  submit_for_review, mark_blocked, release_claim). Covers the one active issue
-  per agent per project rule, the status graph and actor permissions, MCP setup,
-  and the claim -> work -> review loop. Use curved-cli for shell commands and
-  curved-api for HTTP integration.
+  get_issue, create_issue, create_feature, list_features, add_relation,
+  remove_relation, comment, submit_for_review, mark_blocked, release_claim).
+  Covers the one active issue per agent per project rule, the status graph and
+  actor permissions, MCP setup, and the claim -> work -> review loop. Use
+  curved-cli for shell commands and curved-api for HTTP integration.
 metadata:
   source: https://github.com/DietKyle956/Curved
 ---
@@ -47,9 +47,16 @@ rows.
   `todo` issue, not a status, and blocked issues never appear in the ready
   queue.
 - Agent-only actions: claim, review, release, block. Human-only actions:
-  unblock, arbitrary moves, issue edits, labels, relations, project
-  create/edit/archive, and project delete. Git-only edge: `in_review -> done`
-  on a merged pull request.
+  unblock, arbitrary moves, issue edits, labels, project create/edit/archive,
+  and project delete. Git-only edge: `in_review -> done` on a merged pull
+  request.
+- You may add and remove blocking relations. The two issues may be in any
+  projects, including different ones, and neither needs a claim; a spec may sit
+  on either side, though you still never move one. Adding an existing edge or
+  removing an absent one is idempotent and writes no event. A self-relation is
+  `validation` and an unknown key is `not_found`. The `relation` event records
+  actor `agent` and your name in its body; the `git` and `system` actors may not
+  change relations at all.
 - Features are a project's numbered plan list (`F1`, `F2`, ...) with statuses
   `planned`, `in_progress`, and `done`. Agents add and list features, but
   never move them: every feature move is human-only and there is no
@@ -142,6 +149,11 @@ Health check: call `list_ready`. A `not_authenticated` text result means
    "status"? }` and `create_feature` `{ "project": "KEY", "title": "...",
    "description"? }`. A new feature takes the next number (`F1`, `F2`, ...)
    and starts `planned`. Agents never move a feature; ask a human for that.
+10. Record dependency edges with `add_relation` `{ "blocked": "KEY",
+    "blocking": "KEY" }` and `remove_relation` with the same shape. Either key
+    may be in any project, neither issue needs a claim, and a spec may sit on
+    either side. Both are idempotent and return the blocked issue. Use them to
+    make `B` wait for `A`, or to correct an edge you added earlier.
 
 ## MCP tools
 
@@ -152,6 +164,8 @@ Health check: call `list_ready`. A `not_authenticated` text result means
 |`get_issue`|`{ key: string }`|`{ issue, events, children }`.|
 |`create_issue`|`{ project, title, description?, priority?, parent? }`|Issue. Defaults: status `backlog`, priority 3; no spec field, so agents cannot create a spec.|
 |`create_feature`|`{ project, title, description? }`|Feature with the next number and status `planned`; title 1..200.|
+|`add_relation`|`{ blocked, blocking }`|Adds the edge `blocking` blocks `blocked`; idempotent; returns the blocked issue.|
+|`remove_relation`|`{ blocked, blocking }`|Removes the edge `blocking` blocks `blocked`; idempotent; returns the blocked issue.|
 |`list_features`|`{ project, status? }`|`{ features }` in number order; `status` is `planned`, `in_progress`, or `done`.|
 |`comment`|`{ key, body }`|The appended event; `body` must not be empty.|
 |`submit_for_review`|`{ key, summary }`|Issue in `in_review`; summary must not be empty.|
@@ -161,6 +175,23 @@ Health check: call `list_ready`. A `not_authenticated` text result means
 A successful result is pretty-printed JSON in one text content block. A service
 error is `<code>: <message>` with `isError: true`. Invalid input fails zod
 validation before the handler runs and comes back as an input validation error.
+
+### add_relation
+
+`add_relation` takes `{ "blocked": "KEY", "blocking": "KEY" }` and adds the edge
+where `blocking` blocks `blocked`, then returns the blocked issue. Both keys may
+be in any project, neither issue needs a claim, and a spec may sit on either
+side. Adding an existing edge is a no-op. A self-relation is `validation`; an
+unknown key is `not_found`. The `relation` event records actor `agent`, and its
+body is `{"blocking":"X","blocked":"Y","agent":"<name>"}`.
+
+### remove_relation
+
+`remove_relation` takes the same `{ "blocked": "KEY", "blocking": "KEY" }` shape
+and removes the edge where `blocking` blocks `blocked`, then returns the blocked
+issue. Removing an absent edge is a no-op. Errors match `add_relation`, and the
+event body is `{"blocking":"X","blocked":"Y","removed":true,"agent":"<name>"}`.
+Use it to correct an edge you added.
 
 ## Pull requests
 
@@ -184,7 +215,7 @@ Surface the issue key, the action, and the reason. Ask a human to:
 - move `in_review -> done` without a merge;
 - reopen `in_review -> in_progress`;
 - edit an issue's title, description, or priority;
-- set labels or add or remove relations;
+- set labels;
 - create, edit, archive, or restore projects.
 
 An agent must not use the CLI's default human actor or `--actor human` to take

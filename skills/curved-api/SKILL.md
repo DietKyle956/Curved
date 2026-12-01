@@ -49,9 +49,16 @@ CORS: browser clients run on the same origin.
   `todo` issue, not a status, and blocked issues never appear in the ready
   queue.
 - Agent-only actions: claim, review, release, block. Human-only actions:
-  unblock, arbitrary moves, issue edits, labels, relations, project
-  create/edit/archive, and project delete. Git-only edge: `in_review -> done`
-  on a merged pull request.
+  unblock, arbitrary moves, issue edits, labels, project create/edit/archive,
+  and project delete. Git-only edge: `in_review -> done` on a merged pull
+  request.
+- Humans and agents may add and remove blocking relations between any two
+  existing issues in any project, including different projects. Neither issue
+  needs a claim, and a spec may sit on either side, though agents never move
+  one. Adding an existing edge or removing an absent one is idempotent and
+  writes no event; a self-relation is `validation` and an unknown key is
+  `not_found`. The `relation` event records the real `actorType`, and an
+  agent's body adds `"agent": "<name>"` to the human body.
 
 ## Connect
 
@@ -206,8 +213,8 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
 |`POST /api/issues/:key/unblock`|human|`{}` -> `{ issue }`|
 |`POST /api/issues/:key/release`|agent|`{}` -> `{ issue }`|
 |`POST /api/issues/:key/labels`|human|`{ labels }` replaces the set -> `{ issue }`|
-|`POST /api/issues/:key/relations`|human|`{ blocking }`; `:key` is the blocked issue -> `{ issue }`|
-|`DELETE /api/issues/:key/relations/:blocking`|human|`{ issue }`|
+|`POST /api/issues/:key/relations`|human or agent|`{ blocking }`; `:key` is the blocked issue -> `{ issue }`; idempotent|
+|`DELETE /api/issues/:key/relations/:blocking`|human or agent|`{ issue }`; idempotent|
 |`GET /api/ready`|human or agent|`{ ready, busy }` with `busy` a string array; `?project=`|
 |`POST /api/claims/next`|agent|`201 { issue }`; `?project=`|
 |`GET /api/events`|session cookie only|`text/event-stream`|
@@ -261,8 +268,8 @@ The body is `{ "error": { "code": "...", "message": "..." } }`.
 ## Ask a human instead
 
 Ask a human to use the routes that reject agents: `PATCH` on a project or
-issue, feature moves, `DELETE` on a project, labels, relations, unblock, and
-any transition outside the agent matrix. Surface the issue key, the action, and
+issue, feature moves, `DELETE` on a project, labels, unblock, and any
+transition outside the agent matrix. Surface the issue key, the action, and
 the reason.
 
 ## Completion check

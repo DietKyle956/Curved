@@ -167,11 +167,22 @@ cascades to its features.
 Labels are per project: a label name is unique within its project, trimmed, 1 to
 50 characters, and reused by every issue in that project that carries it. Setting
 an issue's labels replaces its whole set, and an empty set clears it. Relations
-are directed and only express blocking: one issue blocks another. Both are
-append-only timeline events with JSON bodies, a `labels` event carrying the sorted
-label names and a `relation` event carrying the blocking and blocked keys. Every
-issue payload carries `labels` and `relations: { blocks, blockedBy }`, where
-`blocks` holds the keys this issue blocks and `blockedBy` the keys blocking it.
+are directed and only express blocking: one issue blocks another. Humans and
+agents may add and remove a relation; `git` and `system` are rejected with
+`403 forbidden_transition`. A relation may join any two existing issues in any
+projects, including different projects, and neither issue needs to be claimed; a
+spec may sit on either side, though agents still never move one. Adding an
+existing edge or removing an absent one is idempotent and writes no event; a
+self-relation is `400 validation` and an unknown key is `404 not_found`.
+
+Both labels and relations are append-only timeline events with JSON bodies, a
+`labels` event carrying the sorted label names and a `relation` event carrying
+the blocking and blocked keys. The `relation` body is
+`{"blocking":"X","blocked":"Y"}`, with `"removed":true` on a removal; when an
+agent makes the change the body adds `"agent":"<name>"` after those fields, so an
+agent add is `{"blocking":"X","blocked":"Y","agent":"name"}`. Every issue payload
+carries `labels` and `relations: { blocks, blockedBy }`, where `blocks` holds the
+keys this issue blocks and `blockedBy` the keys blocking it.
 `ready` and `claim` exclude an issue while any issue blocking it is not `done`.
 Issues in archived projects are never ready.
 
@@ -207,7 +218,8 @@ Issues in archived projects are never ready.
 | `POST` | `/api/issues/:key/unblock` | human only | `{ issue }` |
 | `POST` | `/api/issues/:key/release` | agent only | `{ issue }` |
 | `POST` | `/api/issues/:key/labels` | human only | `{ issue }`; body `{ labels }` replaces the label set, upserting project labels |
-| `POST` | `/api/issues/:key/relations` | human only | `{ issue }`; body `{ blocking }`, where `:key` is the blocked issue |
+| `POST` | `/api/issues/:key/relations` | human or agent | `{ issue }`; body `{ blocking }`, where `:key` is the blocked issue; idempotent |
+| `DELETE` | `/api/issues/:key/relations/:blocking` | human or agent | `{ issue }`; idempotent |
 | `GET` | `/api/ready` | human or agent | `{ ready, busy }`; `busy` is a string array of the caller's held keys, one per occupied project (empty for a human); optional `project` filter scopes `busy` to that project (malformed key is `validation`, unknown key is `not_found`); archived projects contribute no rows |
 | `POST` | `/api/claims/next` | agent only | `{ issue }`; optional `project` filter (malformed key is `validation`, unknown key is `not_found`) |
 | `GET` | `/api/events` | human session cookie only | `text/event-stream`; `ready`, `issues_changed` (project id as `data`), and a 25 second `ping` |

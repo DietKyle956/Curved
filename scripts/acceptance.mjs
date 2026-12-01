@@ -38,6 +38,7 @@ const PROJECT_KEY = "TAC";
  */
 const LEGACY_PASSKEY_ID = "acceptance-legacy";
 const EXPECTED_MCP_TOOLS = [
+  "add_relation",
   "claim_next",
   "comment",
   "create_feature",
@@ -47,6 +48,7 @@ const EXPECTED_MCP_TOOLS = [
   "list_ready",
   "mark_blocked",
   "release_claim",
+  "remove_relation",
   "submit_for_review",
 ];
 const SERVER_READY_TIMEOUT_MS = 20_000;
@@ -1545,6 +1547,111 @@ async function mcpLeg(databaseUrl, alphaToken) {
     leg,
     JSON.stringify(mcpFeatureNumbers) === JSON.stringify([1]),
     `list_features returned ${JSON.stringify(truncate(JSON.stringify(mcpFeatures)))}`,
+  );
+
+  // CRV-26: blocking relations are agent-manageable over MCP. Both mutations
+  // return the blocked issue, the add is idempotent, and the event body names
+  // the agent behind CURVED_AGENT_TOKEN. This leg authenticates with the token
+  // cliLeg minted for agent "alpha".
+  const mcpAgent = "alpha";
+  function relationEventBody(event) {
+    try {
+      return JSON.parse(event?.body ?? "null");
+    } catch {
+      return null;
+    }
+  }
+  const mcpRelation = toolPayload(
+    await callTool(8, "add_relation", {
+      blocked: mcpChild.key,
+      blocking: mcpParent.key,
+    }),
+    "add_relation",
+  );
+  assert(
+    leg,
+    Array.isArray(mcpRelation?.relations?.blockedBy) &&
+      mcpRelation.relations.blockedBy.includes(mcpParent.key),
+    `add_relation returned blockedBy ${JSON.stringify(mcpRelation?.relations?.blockedBy ?? null)}`,
+  );
+  const mcpChildAdded = toolPayload(
+    await callTool(9, "get_issue", { key: mcpChild.key }),
+    "get_issue child after add_relation",
+  );
+  const mcpAddedRelations = Array.isArray(mcpChildAdded?.events)
+    ? mcpChildAdded.events.filter((event) => event?.kind === "relation")
+    : [];
+  assert(
+    leg,
+    mcpAddedRelations.length === 1 && mcpAddedRelations[0]?.actorType === "agent",
+    `get_issue child relation events were ${JSON.stringify(truncate(JSON.stringify(mcpAddedRelations)))}`,
+  );
+  const mcpAddedBody = relationEventBody(mcpAddedRelations[0]);
+  assert(
+    leg,
+    mcpAddedBody?.blocking === mcpParent.key &&
+      mcpAddedBody?.blocked === mcpChild.key &&
+      mcpAddedBody?.agent === mcpAgent,
+    `add_relation event body was ${JSON.stringify(truncate(JSON.stringify(mcpAddedBody)))}`,
+  );
+  const mcpRelationAgain = toolPayload(
+    await callTool(10, "add_relation", {
+      blocked: mcpChild.key,
+      blocking: mcpParent.key,
+    }),
+    "add_relation repeat",
+  );
+  assert(
+    leg,
+    Array.isArray(mcpRelationAgain?.relations?.blockedBy) &&
+      mcpRelationAgain.relations.blockedBy.includes(mcpParent.key),
+    `repeated add_relation returned blockedBy ${JSON.stringify(mcpRelationAgain?.relations?.blockedBy ?? null)}`,
+  );
+  const mcpChildRepeated = toolPayload(
+    await callTool(11, "get_issue", { key: mcpChild.key }),
+    "get_issue child after repeated add_relation",
+  );
+  const mcpRepeatedRelations = Array.isArray(mcpChildRepeated?.events)
+    ? mcpChildRepeated.events.filter((event) => event?.kind === "relation")
+    : [];
+  assert(
+    leg,
+    mcpRepeatedRelations.length === 1,
+    `repeated add_relation wrote ${mcpRepeatedRelations.length} relation events, expected 1`,
+  );
+  const mcpRelationRemoved = toolPayload(
+    await callTool(12, "remove_relation", {
+      blocked: mcpChild.key,
+      blocking: mcpParent.key,
+    }),
+    "remove_relation",
+  );
+  assert(
+    leg,
+    Array.isArray(mcpRelationRemoved?.relations?.blockedBy) &&
+      mcpRelationRemoved.relations.blockedBy.length === 0,
+    `remove_relation returned blockedBy ${JSON.stringify(mcpRelationRemoved?.relations?.blockedBy ?? null)}`,
+  );
+  const mcpChildRemoved = toolPayload(
+    await callTool(13, "get_issue", { key: mcpChild.key }),
+    "get_issue child after remove_relation",
+  );
+  const mcpRemovedRelations = Array.isArray(mcpChildRemoved?.events)
+    ? mcpChildRemoved.events.filter((event) => event?.kind === "relation")
+    : [];
+  assert(
+    leg,
+    mcpRemovedRelations.length === 2,
+    `get_issue child listed ${mcpRemovedRelations.length} relation events after removal, expected 2`,
+  );
+  const mcpRemovalBody = relationEventBody(mcpRemovedRelations[1]);
+  assert(
+    leg,
+    mcpRemovalBody?.removed === true &&
+      mcpRemovalBody?.blocking === mcpParent.key &&
+      mcpRemovalBody?.blocked === mcpChild.key &&
+      mcpRemovalBody?.agent === mcpAgent,
+    `remove_relation event body was ${JSON.stringify(truncate(JSON.stringify(mcpRemovalBody)))}`,
   );
 
   child.stdin.end();
