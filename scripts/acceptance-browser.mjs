@@ -11,11 +11,11 @@
 // reporting | fail, success | L989-1065
 // polling assertions | waitForBodyMatch, assertStatusTabs, waitForStableBox, readPaletteOptions, runPaletteAction, goToBoardFor | L1071-1447
 // sign-in only | signinOnlyFlow | L1461-1504
-// main: setup + projects | main, phase:"validate environment"@1507, phase:"sign in"@1557, phase:"check mobile board"@1563, phase:"archived project hidden from switcher"@1592, phase:"create project"@1687, phase:"edit project status"@1723, phase:"archive project for delete"@1816, phase:"delete project"@1824 | L1506-1839
-// main: project features | phase:"open seeded project overview"@1851, phase:"create throwaway project for feature cascade"@1975, phase:"delete project with feature"@2005, phase:"return to board"@2051 | L1840-2053
-// main: palette + issue | phase:"palette key search"@2059, phase:"create issue"@2188, phase:"add block through relations dialog"@2274, phase:"remove blocker through relations dialog"@2324 | L2054-2366
-// main: realtime + passkeys | phase:"comment propagation"@2395, phase:"open parent from hierarchy"@2418, phase:"check spec detail"@2437, phase:"register passkey"@2495, phase:"passkey sign-in"@2555 | L2367-2604
-// entry point | line:"hard timeout after"@2608, line:"main().catch"@2611 | L2605-2612
+// main: setup + projects | main, phase:"validate environment"@1507, phase:"sign in"@1557, phase:"check mobile board"@1563, phase:"archived project hidden from switcher"@1592, phase:"create project"@1687, phase:"edit project status"@1761, phase:"archive project for delete"@1859, phase:"delete project"@1867 | L1506-1882
+// main: project features | phase:"open seeded project overview"@1894, phase:"create throwaway project for feature cascade"@2018, phase:"delete project with feature"@2048, phase:"return to board"@2094 | L1883-2096
+// main: palette + issue | phase:"palette key search"@2102, phase:"create issue"@2231, phase:"add block through relations dialog"@2317, phase:"remove blocker through relations dialog"@2367 | L2097-2409
+// main: realtime + passkeys | phase:"comment propagation"@2438, phase:"open parent from hierarchy"@2461, phase:"check spec detail"@2480, phase:"register passkey"@2538, phase:"passkey sign-in"@2598 | L2410-2647
+// entry point | line:"hard timeout after"@2651, line:"main().catch"@2654 | L2648-2655
 // Browser leg of the LAS-155 acceptance gate.
 //
 // A dependency-free Chromium driver over the DevTools Protocol. It signs in,
@@ -1687,7 +1687,45 @@ async function main() {
   state.phase = "create project";
   await tabA.click(NEW_PROJECT);
   await tabA.waitFor(PROJECT_DIALOG, 10_000);
-  await tabA.setValue(PROJECT_KEY_INPUT, "WEB");
+
+  // The dialog validates the key against the domain rule before it saves. A
+  // one-character key and an eleven-character key must both keep the dialog
+  // open with the same inline message. The key field uppercases on change, and
+  // setValue sets the value without the input's maxLength clamp, so the long
+  // key really reaches the validator.
+  const projectKeyErrorMessage =
+    "Project key must be 2 to 10 characters, starting with a letter.";
+
+  await tabA.setValue(PROJECT_KEY_INPUT, "A");
+  await tabA.setValue(PROJECT_NAME_INPUT, "Web project");
+  await tabA.click(PROJECT_SAVE);
+  const shortKeyDialogCount = await tabA.count(PROJECT_DIALOG);
+  const shortKeyBodyText = String(await tabA.bodyText());
+  assert(
+    shortKeyDialogCount === 1,
+    `expected the project dialog to stay open after rejecting the one-character key, found ${shortKeyDialogCount} dialog(s)`,
+  );
+  assert(
+    shortKeyBodyText.includes(projectKeyErrorMessage),
+    "project dialog body does not explain the key rule after a one-character key",
+  );
+
+  await tabA.setValue(PROJECT_KEY_INPUT, "abcdefghijk");
+  await tabA.click(PROJECT_SAVE);
+  const longKeyDialogCount = await tabA.count(PROJECT_DIALOG);
+  const longKeyBodyText = String(await tabA.bodyText());
+  assert(
+    longKeyDialogCount === 1,
+    `expected the project dialog to stay open after rejecting the eleven-character key, found ${longKeyDialogCount} dialog(s)`,
+  );
+  assert(
+    longKeyBodyText.includes(projectKeyErrorMessage),
+    "project dialog body does not explain the key rule after an eleven-character key",
+  );
+
+  // A lowercase key is uppercased by the field, and the normalized key is what
+  // the created project and its overview route use.
+  await tabA.setValue(PROJECT_KEY_INPUT, "web");
   await tabA.setValue(PROJECT_NAME_INPUT, "Web project");
   await tabA.setValue(PROJECT_SUMMARY_INPUT, "Created in the browser");
   await tabA.click(PROJECT_SAVE);
@@ -1723,6 +1761,11 @@ async function main() {
   state.phase = "edit project status";
   await tabA.click(PROJECT_EDIT);
   await tabA.waitFor(PROJECT_DIALOG, 10_000);
+  const editKeyInputCount = await tabA.count(PROJECT_KEY_INPUT);
+  assert(
+    editKeyInputCount === 0,
+    `expected the edit-project dialog to hide the key field, found ${editKeyInputCount} key input(s)`,
+  );
   await tabA.evaluate(`(() => {
     const el = document.querySelector('[data-testid="project-status"]');
     el.value = "in_progress";

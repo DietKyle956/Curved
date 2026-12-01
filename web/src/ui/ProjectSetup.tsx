@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 
 import { isApplicationError } from "../application/errors.ts";
+import { isProjectKey } from "../domain/project-key.ts";
 import type { Project } from "../domain/types.ts";
 import { Button, Field, LogoMark } from "./ui.tsx";
 
@@ -23,7 +24,7 @@ export function ProjectSetup({
   async function onSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     const normalizedKey = key.trim().toUpperCase();
-    if (!/^[A-Z][A-Z0-9]{1,9}$/.test(normalizedKey)) {
+    if (!isProjectKey(normalizedKey)) {
       setError("Project key must be 2 to 10 characters, starting with a letter.");
       return;
     }
