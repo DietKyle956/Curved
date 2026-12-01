@@ -7,6 +7,7 @@ import {
   createAgent,
   ensureAgentExists,
 } from "../src/application/agents.ts";
+import { blockIssue } from "../src/application/blocking.ts";
 import { commentOnIssue } from "../src/application/comments.ts";
 import {
   createIssue,
@@ -213,7 +214,7 @@ test("listReady returns only unblocked todo issues ordered by priority then numb
     assert.equal(issue.status, "todo");
     assert.equal(issue.blockedReason, null);
   }
-  assert.equal(queue.busy, null);
+  assert.deepEqual(queue.busy, []);
 });
 
 test("listReady filters by project and rejects an unknown project", async () => {
@@ -305,31 +306,33 @@ test("listReady and claimNext ignore issues in archived projects", async () => {
   );
 });
 
-test("listReady reports an agent's active claim as busy and applies the fence across projects", async () => {
+test("listReady reports the agent's active claim per project", async () => {
   await seedProject("TAC");
   await seedProject("OPS");
   await seedAgent("alpha");
   const tactics = await seedIssue({ project: "TAC" });
   const operations = await seedIssue({ project: "OPS" });
 
-  const idle = await listReady(testDb.ports, undefined, {
-    actor: "agent",
-    agent: "alpha",
-  });
-  assert.equal(idle.busy, null);
+  const reader = { actor: "agent", agent: "alpha" } as const;
+
+  const idle = await listReady(testDb.ports, undefined, reader);
+  assert.deepEqual(idle.busy, []);
 
   const claimed = await claimNext(testDb.ports, { project: "TAC" }, "alpha");
   assert.equal(claimed.key, tactics.key);
 
-  const inProgress = await listReady(testDb.ports, { project: "OPS" }, {
-    actor: "agent",
-    agent: "alpha",
-  });
-  assert.equal(inProgress.busy, tactics.key);
+  const global = await listReady(testDb.ports, undefined, reader);
+  assert.deepEqual(global.busy, [tactics.key]);
+
+  const idleProject = await listReady(testDb.ports, { project: "OPS" }, reader);
+  assert.deepEqual(idleProject.busy, []);
   assert.deepEqual(
-    inProgress.ready.map((issue) => issue.key),
+    idleProject.ready.map((issue) => issue.key),
     [operations.key],
   );
+
+  const claimedProject = await listReady(testDb.ports, { project: "TAC" }, reader);
+  assert.deepEqual(claimedProject.busy, [tactics.key]);
 
   await submitForReview(testDb.ports, {
     key: tactics.key,
@@ -337,11 +340,8 @@ test("listReady reports an agent's active claim as busy and applies the fence ac
     summary: "ready for review",
   });
 
-  const inReview = await listReady(testDb.ports, { project: "OPS" }, {
-    actor: "agent",
-    agent: "alpha",
-  });
-  assert.equal(inReview.busy, tactics.key);
+  const inReview = await listReady(testDb.ports, { project: "TAC" }, reader);
+  assert.deepEqual(inReview.busy, [tactics.key]);
 
   await moveIssue(testDb.ports, {
     key: tactics.key,
@@ -351,11 +351,8 @@ test("listReady reports an agent's active claim as busy and applies the fence ac
 
   await releaseClaim(testDb.ports, { key: tactics.key, agent: "alpha" });
 
-  const released = await listReady(testDb.ports, { project: "OPS" }, {
-    actor: "agent",
-    agent: "alpha",
-  });
-  assert.equal(released.busy, null);
+  const released = await listReady(testDb.ports, { project: "TAC" }, reader);
+  assert.deepEqual(released.busy, []);
 });
 
 // --- Claiming -------------------------------------------------------------
@@ -493,15 +490,15 @@ test("two agents racing one ready issue produce exactly one claim", async () => 
   assert.equal(claims[0]?.toStatus, "in_progress");
 });
 
-test("concurrent claims by the same agent produce one success and one agent_busy", async () => {
+test("concurrent claims by the same agent in one project produce one success and one agent_busy", async () => {
   await seedProject("TAC");
   await seedAgent("alpha");
   await seedIssue({ priority: 1 });
   await seedIssue({ priority: 2 });
 
   const results = await Promise.allSettled([
-    claimNext(testDb.ports, {}, "alpha"),
-    claimNext(testDb.ports, {}, "alpha"),
+    claimNext(testDb.ports, { project: "TAC" }, "alpha"),
+    claimNext(testDb.ports, { project: "TAC" }, "alpha"),
   ]);
 
   const claims = fulfilledValues(results);
@@ -520,12 +517,49 @@ test("concurrent claims by the same agent produce one success and one agent_busy
   assert.equal(await claimEventCount(), 1);
 });
 
-test("raw SQL cannot give one agent a second active claim", async () => {
+test("concurrent claims by the same agent in different projects both succeed", async () => {
   await seedProject("TAC");
+  await seedProject("OPS");
   await seedAgent("alpha");
-  const first = await seedIssue({ priority: 1 });
-  await claimNext(testDb.ports, {}, "alpha");
-  const second = await seedIssue({ priority: 2 });
+  const tactics = await seedIssue({ project: "TAC" });
+  const operations = await seedIssue({ project: "OPS" });
+
+  const results = await Promise.allSettled([
+    claimNext(testDb.ports, { project: "TAC" }, "alpha"),
+    claimNext(testDb.ports, { project: "OPS" }, "alpha"),
+  ]);
+
+  const claims = fulfilledValues(results);
+  assert.equal(claims.length, 2);
+  assert.deepEqual(
+    claims.map((claim) => claim.key).sort(),
+    [tactics.key, operations.key].sort(),
+  );
+  for (const claim of claims) {
+    assert.equal(claim.status, "in_progress");
+    assert.equal(claim.claimedBy, "alpha");
+  }
+
+  assert.deepEqual(
+    (await activeClaims("alpha")).sort(),
+    [operations.key, tactics.key].sort(),
+  );
+  assert.equal(await claimEventCount(), 2);
+});
+
+test("raw SQL fences a second active claim per agent and project", async () => {
+  await seedProject("TAC");
+  await seedProject("OPS");
+  await seedAgent("alpha");
+  const first = await seedIssue({ project: "TAC", priority: 1 });
+  const other = await seedIssue({ project: "OPS", priority: 1 });
+  await claimNext(testDb.ports, { project: "TAC" }, "alpha");
+  const second = await seedIssue({ project: "TAC", priority: 2 });
+
+  await testDb.db.query(
+    `update issues set status = 'in_progress', claimed_by = $1 where key = $2`,
+    ["alpha", other.key],
+  );
 
   await assert.rejects(
     testDb.db.query(
@@ -536,7 +570,7 @@ test("raw SQL cannot give one agent a second active claim", async () => {
       assert.equal(pgErrorCode(error), "23505");
       assert.equal(
         pgErrorConstraint(error),
-        "issues_one_active_claim_per_agent",
+        "issues_one_active_claim_per_agent_project",
       );
       return true;
     },
@@ -545,15 +579,19 @@ test("raw SQL cannot give one agent a second active claim", async () => {
   const unchanged = await getIssue(testDb.ports, second.key);
   assert.equal(unchanged.status, "todo");
   assert.equal(unchanged.claimedBy, null);
-  assert.deepEqual(await activeClaims("alpha"), [first.key]);
+  assert.deepEqual(
+    (await activeClaims("alpha")).sort(),
+    [first.key, other.key].sort(),
+  );
 });
 
-test("moveIssue maps a second active claim to agent_busy and leaves the target todo", async () => {
+test("moveIssue maps a second active claim in the same project to agent_busy and allows another project", async () => {
   await seedProject("TAC");
+  await seedProject("OPS");
   await seedAgent("alpha");
-  const held = await seedIssue({ priority: 1 });
-  await claimNext(testDb.ports, {}, "alpha");
-  const target = await seedIssue({ priority: 2 });
+  const held = await seedIssue({ project: "TAC", priority: 1 });
+  await claimNext(testDb.ports, { project: "TAC" }, "alpha");
+  const target = await seedIssue({ project: "TAC", priority: 2 });
 
   await assert.rejects(
     moveIssue(testDb.ports, {
@@ -578,6 +616,20 @@ test("moveIssue maps a second active claim to agent_busy and leaves the target t
     ["created"],
   );
   assert.deepEqual(await activeClaims("alpha"), [held.key]);
+
+  const operations = await seedIssue({ project: "OPS", priority: 1 });
+  const moved = await moveIssue(testDb.ports, {
+    key: operations.key,
+    to: "in_progress",
+    actor: "agent",
+    agent: "alpha",
+  });
+  assert.equal(moved.status, "in_progress");
+  assert.equal(moved.claimedBy, "alpha");
+  assert.deepEqual(
+    (await activeClaims("alpha")).sort(),
+    [held.key, operations.key].sort(),
+  );
 });
 
 // --- Review and release ---------------------------------------------------
@@ -814,47 +866,129 @@ test("commentOnIssue enforces agent ownership and requires a known agent identit
 
 // --- Freeing the claim fence ----------------------------------------------
 
-test("releaseClaim frees the agent to claim an issue in another project", async () => {
+test("releaseClaim frees the claim fence, letting the agent re-claim the released issue in the same project", async () => {
   await seedProject("TAC");
-  await seedProject("OPS");
   await seedAgent("alpha");
-  const tactics = await seedIssue({ project: "TAC", priority: 1 });
-  const operations = await seedIssue({ project: "OPS", priority: 1 });
+  const first = await seedIssue({ priority: 1 });
 
-  const first = await claimNext(testDb.ports, { project: "TAC" }, "alpha");
-  assert.equal(first.key, tactics.key);
-  await releaseClaim(testDb.ports, { key: tactics.key, agent: "alpha" });
+  const claimed = await claimNext(testDb.ports, { project: "TAC" }, "alpha");
+  assert.equal(claimed.key, first.key);
 
-  const second = await claimNext(testDb.ports, { project: "OPS" }, "alpha");
-  assert.equal(second.key, operations.key);
-  assert.equal(second.claimedBy, "alpha");
-  assert.deepEqual(await activeClaims("alpha"), [operations.key]);
+  await assert.rejects(
+    claimNext(testDb.ports, { project: "TAC" }, "alpha"),
+    rejectsWithServiceCode("agent_busy"),
+  );
+
+  await releaseClaim(testDb.ports, { key: first.key, agent: "alpha" });
+
+  const reader = { actor: "agent", agent: "alpha" } as const;
+  const released = await listReady(testDb.ports, { project: "TAC" }, reader);
+  assert.deepEqual(released.busy, []);
+
+  const next = await claimNext(testDb.ports, { project: "TAC" }, "alpha");
+  assert.equal(next.key, first.key);
+  assert.equal(next.claimedBy, "alpha");
+  assert.deepEqual(await activeClaims("alpha"), [first.key]);
 });
 
-test("a human moving an in_review issue to done frees the agent for the next claim", async () => {
+test("a human moving an in_review issue to done frees the agent for the next claim in the same project", async () => {
   await seedProject("TAC");
-  await seedProject("OPS");
   await seedAgent("alpha");
-  const tactics = await seedIssue({ project: "TAC", priority: 1 });
-  const operations = await seedIssue({ project: "OPS", priority: 1 });
+  const first = await seedIssue({ priority: 1 });
+  const second = await seedIssue({ priority: 2 });
 
   await claimNext(testDb.ports, { project: "TAC" }, "alpha");
   await submitForReview(testDb.ports, {
-    key: tactics.key,
+    key: first.key,
     agent: "alpha",
     summary: "finished",
   });
   const done = await moveIssue(testDb.ports, {
-    key: tactics.key,
+    key: first.key,
     to: "done",
     actor: "human",
   });
   assert.equal(done.status, "done");
 
-  const next = await claimNext(testDb.ports, { project: "OPS" }, "alpha");
-  assert.equal(next.key, operations.key);
+  const next = await claimNext(testDb.ports, { project: "TAC" }, "alpha");
+  assert.equal(next.key, second.key);
   assert.equal(next.claimedBy, "alpha");
+  assert.deepEqual(await activeClaims("alpha"), [second.key]);
+});
+
+test("blocking a claim frees only its project", async () => {
+  await seedProject("TAC");
+  await seedProject("OPS");
+  await seedAgent("alpha");
+  const first = await seedIssue({ project: "TAC", priority: 1 });
+  const second = await seedIssue({ project: "TAC", priority: 2 });
+  const operations = await seedIssue({ project: "OPS", priority: 1 });
+
+  const claimedTactics = await claimNext(
+    testDb.ports,
+    { project: "TAC" },
+    "alpha",
+  );
+  assert.equal(claimedTactics.key, first.key);
+  const claimedOperations = await claimNext(
+    testDb.ports,
+    { project: "OPS" },
+    "alpha",
+  );
+  assert.equal(claimedOperations.key, operations.key);
+
+  await blockIssue(testDb.ports, {
+    key: first.key,
+    agent: "alpha",
+    reason: "waiting on review",
+  });
+
   assert.deepEqual(await activeClaims("alpha"), [operations.key]);
+
+  const next = await claimNext(testDb.ports, { project: "TAC" }, "alpha");
+  assert.equal(next.key, second.key);
+  assert.deepEqual(await activeClaims("alpha"), [operations.key, second.key]);
+
+  const reader = { actor: "agent", agent: "alpha" } as const;
+  const global = await listReady(testDb.ports, undefined, reader);
+  assert.deepEqual(global.busy, [operations.key, second.key]);
+
+  const stillClaimed = await getIssue(testDb.ports, operations.key);
+  assert.equal(stillClaimed.claimedBy, "alpha");
+});
+
+test("completing an in_review issue frees only its project", async () => {
+  await seedProject("TAC");
+  await seedProject("OPS");
+  await seedAgent("alpha");
+  const first = await seedIssue({ project: "TAC", priority: 1 });
+  const second = await seedIssue({ project: "TAC", priority: 2 });
+  const operations = await seedIssue({ project: "OPS", priority: 1 });
+
+  await claimNext(testDb.ports, { project: "TAC" }, "alpha");
+  await claimNext(testDb.ports, { project: "OPS" }, "alpha");
+
+  await submitForReview(testDb.ports, {
+    key: first.key,
+    agent: "alpha",
+    summary: "finished",
+  });
+  const done = await moveIssue(testDb.ports, {
+    key: first.key,
+    to: "done",
+    actor: "human",
+  });
+  assert.equal(done.status, "done");
+
+  assert.deepEqual(await activeClaims("alpha"), [operations.key]);
+
+  const next = await claimNext(testDb.ports, { project: "TAC" }, "alpha");
+  assert.equal(next.key, second.key);
+  assert.deepEqual(await activeClaims("alpha"), [operations.key, second.key]);
+
+  const reader = { actor: "agent", agent: "alpha" } as const;
+  const global = await listReady(testDb.ports, undefined, reader);
+  assert.deepEqual(global.busy, [operations.key, second.key]);
 });
 
 // --- Identity write fences ------------------------------------------------

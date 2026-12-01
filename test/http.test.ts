@@ -67,7 +67,7 @@ interface ProjectResponse {
 
 interface ReadyResponse {
   ready: Issue[];
-  busy: string | null;
+  busy: string[];
 }
 
 let testDb: TestDatabase;
@@ -1022,7 +1022,7 @@ test("agent claim, busy, ready, release, block, and unblock flow", async () => {
   assert.equal(ready.status, 200);
   assertJson(ready);
   const queue = await readJson<ReadyResponse>(ready);
-  assert.equal(queue.busy, null);
+  assert.deepEqual(queue.busy, []);
   assert.deepEqual(
     queue.ready.map((entry) => entry.key),
     ["TAC-1"],
@@ -1039,6 +1039,13 @@ test("agent claim, busy, ready, release, block, and unblock flow", async () => {
   assert.equal(claimed.status, "in_progress");
   assert.equal(claimed.claimedBy, "agent-1");
 
+  await createProject(testDb.ports, { key: "OPS", name: "Operations" });
+  await createIssue(testDb.ports, {
+    project: "OPS",
+    title: "Ops seed issue",
+    status: "todo",
+  });
+
   const again = await request(app, "/api/claims/next?project=TAC", {
     method: "POST",
     headers: agent,
@@ -1049,8 +1056,32 @@ test("agent claim, busy, ready, release, block, and unblock flow", async () => {
   const busy = await request(app, "/api/ready?project=TAC", { headers: agent });
   assert.equal(busy.status, 200);
   const busyQueue = await readJson<ReadyResponse>(busy);
-  assert.equal(busyQueue.busy, "TAC-1");
+  assert.deepEqual(busyQueue.busy, ["TAC-1"]);
   assert.equal(busyQueue.ready.length, 0);
+
+  await createIssue(testDb.ports, {
+    project: "TAC",
+    title: "Second seed issue",
+    status: "todo",
+  });
+
+  const opsClaim = await request(app, "/api/claims/next?project=OPS", {
+    method: "POST",
+    headers: agent,
+  });
+  assert.equal(opsClaim.status, 201);
+  const opsClaimed = (await readJson<IssueResponse>(opsClaim)).issue;
+  assert.equal(opsClaimed.key, "OPS-1");
+  assert.equal(opsClaimed.claimedBy, "agent-1");
+
+  const tacBusy = await request(app, "/api/ready?project=TAC", {
+    headers: agent,
+  });
+  assert.deepEqual((await readJson<ReadyResponse>(tacBusy)).busy, ["TAC-1"]);
+  const opsBusy = await request(app, "/api/ready?project=OPS", {
+    headers: agent,
+  });
+  assert.deepEqual((await readJson<ReadyResponse>(opsBusy)).busy, ["OPS-1"]);
 
   const released = await request(app, "/api/issues/TAC-1/release", {
     method: "POST",
@@ -1061,11 +1092,21 @@ test("agent claim, busy, ready, release, block, and unblock flow", async () => {
   assert.equal(releasedIssue.status, "todo");
   assert.equal(releasedIssue.claimedBy, null);
 
+  const tacFreed = await request(app, "/api/ready?project=TAC", {
+    headers: agent,
+  });
+  assert.deepEqual((await readJson<ReadyResponse>(tacFreed)).busy, []);
+  const opsHeld = await request(app, "/api/ready?project=OPS", {
+    headers: agent,
+  });
+  assert.deepEqual((await readJson<ReadyResponse>(opsHeld)).busy, ["OPS-1"]);
+
   const reclaim = await request(app, "/api/claims/next?project=TAC", {
     method: "POST",
     headers: agent,
   });
   assert.equal(reclaim.status, 201);
+  assert.equal((await readJson<IssueResponse>(reclaim)).issue.key, "TAC-1");
 
   const blocked = await request(app, "/api/issues/TAC-1/block", {
     method: "POST",
@@ -1128,7 +1169,7 @@ test("ready queue rejects a malformed project key with 400 and an unknown projec
   assert.equal(valid.status, 200);
   assertJson(valid);
   const queue = await readJson<ReadyResponse>(valid);
-  assert.equal(queue.busy, null);
+  assert.deepEqual(queue.busy, []);
   assert.deepEqual(
     queue.ready.map((entry) => entry.key),
     ["TAC-1"],
@@ -1430,7 +1471,7 @@ test("the ready queue and claims skip a todo issue with an open blocker", async 
   assert.equal(blockedReady.status, 200);
   assertJson(blockedReady);
   const blockedQueue = await readJson<ReadyResponse>(blockedReady);
-  assert.equal(blockedQueue.busy, null);
+  assert.deepEqual(blockedQueue.busy, []);
   assert.deepEqual(
     blockedQueue.ready.map((entry) => entry.key),
     ["TAC-2"],

@@ -62,12 +62,15 @@ Agent identities live in an `agents` table. `agent add <name>` mints a `crv_`
 token, prints it once, and stores only its SHA-256 hash. Agent commands
 authenticate with `CURVED_AGENT_TOKEN` and fail with `not_authenticated` when it
 is absent or invalid. `ready` lists unblocked `todo` issues in non-archived
-projects ordered by priority then number, together with the caller's busy key.
-`claim` takes one issue with `for update skip locked` and writes a `claim`
-event; `review` writes `review_submitted`; `release` returns the issue to
-`todo`. The partial unique index `issues_one_active_claim_per_agent` fences one
-active issue (`in_progress` or `in_review`) per agent globally, across projects,
-and the service maps a violation to `agent_busy`. Another agent's claimed issue
+projects ordered by priority then number, together with the caller's busy keys,
+one per project where it holds an active issue. `claim` takes one issue with
+`for update skip locked`, skipping projects where the agent already holds an
+active issue, and writes a `claim` event; `review` writes `review_submitted`;
+`release` returns the issue to `todo`. The partial unique index
+`issues_one_active_claim_per_agent_project` fences one active issue
+(`in_progress` or `in_review`) per agent per project: an agent may hold one in
+each of several projects, and the service maps a second claim in the same
+project to `agent_busy`. Another agent's claimed issue
 is off limits for transitions and comments.
 
 ## Blocking

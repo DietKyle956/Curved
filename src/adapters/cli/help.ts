@@ -398,10 +398,10 @@ export const COMMANDS: readonly CommandHelp[] = [
   },
   {
     path: ["ready"],
-    summary: "List ready issues, plus the agent's busy issue",
+    summary: "List ready issues, plus the agent's active claims",
     synopsis: "ready [PROJECT] [--human]",
     description:
-      "Lists unblocked `todo` issues by priority then number, with the caller's busy issue. Requires `CURVED_AGENT_TOKEN` unless `--human` is passed.",
+      "Lists unblocked `todo` issues by priority then number, with the caller's active claims (one per project). Requires `CURVED_AGENT_TOKEN` unless `--human` is passed.",
     arguments: [{ name: "PROJECT", required: false, summary: "Project key to scope the list" }],
     options: [
       { flag: "--human", summary: "List as the human actor instead of the agent" },

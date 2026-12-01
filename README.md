@@ -16,8 +16,9 @@ nobody can say who did what when. Curved moves those rules out of the prompt.
   runs only Todo -> In Progress -> Done, is never claimable by an agent, and
   cannot reach Done while a direct child is open. Specs stay out of project
   progress and the board's counts; their children carry the agent work.
-- **One active issue per agent.** A partial unique index enforces it in Postgres,
-  globally across projects, so a second claim fails with `agent_busy`.
+- **One active issue per agent per project.** A partial unique index enforces it
+  in Postgres, so an agent may hold one active issue in each of several
+  projects; a second claim in the same project fails with `agent_busy`.
 - **An append-only timeline.** Every status change, claim, comment, label, and
   relation is an `issue_events` row. Nothing updates one, and the only rows ever
   deleted are those belonging to a project someone deleted.

@@ -31,9 +31,11 @@ directly, not over HTTP. It never runs SQL itself.
   enter Done while a direct child is not Done, a Done spec rejects new children,
   and a child of a Done spec cannot be reopened. Specs never appear in
   `list_ready`/`claim_next`, project progress, or board counts.
-- One active claim per agent, globally: an issue in `in_progress` or
-  `in_review` claimed by you blocks a second claim with `agent_busy` naming
-  that key.
+- One active issue per agent per project: an issue in `in_progress` or
+  `in_review` claimed by you blocks a second claim in the same project with
+  `agent_busy` naming the held key. You may hold one active issue in each of
+  several projects at once, and `claim` without a project may pick a different
+  free project.
 - Features are a project's numbered plan (`F1`, `F2`, ...) with statuses
   `planned`, `in_progress`, and `done`. Legal edges: `planned -> in_progress`,
   `in_progress -> planned | done`, and `done -> in_progress`. Any actor may add
@@ -144,7 +146,9 @@ respectively.
 - `issue move <KEY> <status> [--body <text>] [--actor <agent|human|git|system>]
   [--agent <name>]` takes only a legal edge and only an edge the actor may
   take. The default actor is `human`; an agent actor may take only the three
-  agent edges and only on its own claim. A spec takes only the three spec edges
+  agent edges and only on its own claim. An agent move to `in_progress` in a
+  project where that agent already holds an active issue fails with
+  `agent_busy`. A spec takes only the three spec edges
   and only from a human; its Done edge is rejected while a direct child is
   open.
 - `issue block <KEY> <reason...>` is agent-only and needs
@@ -163,10 +167,14 @@ take an edge the agent matrix forbids.
   `token: crv_...` once; only the SHA-256 hash is stored. The name is trimmed
   to 1..100 characters. `--json` includes `token`.
 - `ready [PROJECT] [--human]` prints ready rows as
-  `key priority status title`, then `busy: <key|->`. `--human` lists without an
-  agent token and reports `busy: -`.
+  `key priority status title`, then `busy: <keys|->`. Idle prints
+  `busy: -`; several held keys print comma-separated, ordered by project key
+  then issue number. With a project the line shows only that project's claim,
+  if any. `--human` lists without an agent token and reports `busy: -`.
 - `claim [PROJECT]` claims the next ready issue; errors are `agent_busy` and
-  `no_ready_issue`.
+  `no_ready_issue`. `agent_busy` means the target project already holds your
+  active issue and the message names it; a project you do not hold stays
+  claimable, and without a project `claim` may pick any free project.
 - `review <KEY> <summary...>` submits the caller's `in_progress` claim for
   review; the summary is non-empty and becomes the review event body.
 - `release <KEY>` returns the caller's `in_progress` claim to `todo` and clears
@@ -189,7 +197,7 @@ empty slug leaves the key alone.
 |Code|Fix|
 |---|---|
 |`not_authenticated`|Set `CURVED_AGENT_TOKEN` to a valid `crv_` token.|
-|`agent_busy`|Finish or release the named active issue first.|
+|`agent_busy`|Finish or release the named active issue in that project first; other projects stay claimable.|
 |`no_ready_issue`|Nothing is claimable; stop or create work.|
 |`illegal_transition`|The requested edge is not legal from the current status.|
 |`forbidden_transition`|The edge is legal, but this actor or claim may not take it.|

@@ -94,10 +94,13 @@ Bare `curved help`, `curved --help`, and `curved -h` print the top-level usage.
 - `node src/composition/cli.ts agent add <name>` - create an agent; prints its
   `crv_` token once, and only the SHA-256 hash is stored.
 - `node src/composition/cli.ts ready [PROJECT] [--human]` - list unblocked
-  `todo` issues by priority then number, with the caller's busy key; requires
-  `CURVED_AGENT_TOKEN` unless `--human` is passed.
+  `todo` issues by priority then number, with the caller's busy keys (`-` or a
+  comma-separated list, one per project where it holds an active issue);
+  requires `CURVED_AGENT_TOKEN` unless `--human` is passed.
 - `node src/composition/cli.ts claim [PROJECT]` - claim the next ready issue
-  with `for update skip locked`; requires `CURVED_AGENT_TOKEN`.
+  with `for update skip locked`, skipping projects where the agent already
+  holds an active issue, so it can claim in another free project; requires
+  `CURVED_AGENT_TOKEN`.
 - `node src/composition/cli.ts review <KEY> <summary...>` - submit a claimed
   issue for review; requires `CURVED_AGENT_TOKEN`.
 - `node src/composition/cli.ts release <KEY>` - return a claimed issue to
