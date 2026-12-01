@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 
 import type { NewFeatureInput } from "../domain/types.ts";
 import { Dialog } from "./Dialog.tsx";
+import { MarkdownField } from "./MarkdownField.tsx";
 import { Button, Field } from "./ui.tsx";
 
 export function FeatureDialog({
@@ -88,14 +89,12 @@ export function FeatureDialog({
           hint="Optional. Plan detail, scope, or acceptance notes."
         >
           {(id) => (
-            <textarea
+            <MarkdownField
               id={id}
-              data-testid="feature-description"
+              testId="feature-description"
               value={description}
-              onChange={(event) => {
-                setDescription(event.target.value);
-              }}
-              className="field-input min-h-24 resize-y leading-relaxed"
+              onChange={setDescription}
+              className="min-h-24 resize-y leading-relaxed"
               placeholder="What is in scope, and what is not?"
               maxLength={20000}
             />

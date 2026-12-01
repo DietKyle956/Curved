@@ -1,8 +1,8 @@
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols | L<start>-<end>
-// timeline + skeleton | EventIcon, TimelineEvent, DetailSkeleton | L55-158
-// detail panel | IssueDetailProps, IssueDetail | L159-799
-// relation rows | RelationRow, IssueChildrenRow | L800-886
+// timeline + skeleton | EventIcon, TimelineEvent, DetailSkeleton | L57-163
+// detail panel | IssueDetailProps, IssueDetail | L165-801
+// relation rows | RelationRow, IssueChildrenRow | L803-888
 
 import {
   ArrowUUpLeft,
@@ -40,6 +40,10 @@ import type {
   Priority,
   Status,
 } from "../domain/types.ts";
+import { Markdown } from "./Markdown.tsx";
+import { MarkdownField } from "./MarkdownField.tsx";
+import { Modal } from "./Modal.tsx";
+import { RelationsDialog } from "./RelationsDialog.tsx";
 import {
   AgentMark,
   Button,
@@ -49,8 +53,6 @@ import {
   PriorityMark,
   StatusChip,
 } from "./ui.tsx";
-import { Modal } from "./Modal.tsx";
-import { RelationsDialog } from "./RelationsDialog.tsx";
 
 function EventIcon({ kind }: { kind: EventKind }) {
   const className = `size-3 ${EVENT_TONE[kind]}`;
@@ -113,13 +115,17 @@ function TimelineEvent({
           </time>
         </div>
         {detail !== null && detail.length > 0 ? (
-          <p
-            className={`mt-1 text-[11.5px] leading-relaxed break-words whitespace-pre-wrap ${
-              event.kind === "comment" ? "text-fg" : "text-fg-secondary"
-            }`}
-          >
-            {detail}
-          </p>
+          event.kind === "comment" ? (
+            <Markdown
+              source={detail}
+              testId="comment-body"
+              className="mt-1 text-[11.5px] text-fg"
+            />
+          ) : (
+            <p className="mt-1 text-[11.5px] leading-relaxed break-words whitespace-pre-wrap text-fg-secondary">
+              {detail}
+            </p>
+          )
         ) : null}
       </div>
     </li>
@@ -393,13 +399,12 @@ export function IssueDetail({
                 </Field>
                 <Field label="Description">
                   {(id) => (
-                    <textarea
+                    <MarkdownField
                       id={id}
                       value={description}
-                      onChange={(event) => {
-                        setDescription(event.target.value);
-                      }}
-                      className="field-input min-h-28 resize-y leading-relaxed"
+                      onChange={setDescription}
+                      testId="issue-description-edit"
+                      className="min-h-28 resize-y leading-relaxed"
                     />
                   )}
                 </Field>
@@ -478,17 +483,17 @@ export function IssueDetail({
                   {issue.title}
                 </h1>
 
-                <p
-                  className={`mt-2 text-[12px] leading-relaxed break-words whitespace-pre-wrap ${
-                    issue.description.trim().length === 0
-                      ? "text-fg-muted"
-                      : "text-fg-secondary"
-                  }`}
-                >
-                  {issue.description.trim().length === 0
-                    ? "No description."
-                    : issue.description}
-                </p>
+                {issue.description.trim().length === 0 ? (
+                  <p className="mt-2 text-[12px] leading-relaxed break-words whitespace-pre-wrap text-fg-muted">
+                    No description.
+                  </p>
+                ) : (
+                  <Markdown
+                    source={issue.description}
+                    testId="issue-description"
+                    className="mt-2 text-[12px] text-fg-secondary"
+                  />
+                )}
 
                 {issue.blockedReason !== null ? (
                   <div className="mt-4 rounded-ui border border-storm/35 bg-storm/[0.07] px-3 py-2.5">
@@ -759,26 +764,24 @@ export function IssueDetail({
           <label htmlFor="issue-comment" className="sr-only">
             Add a comment
           </label>
-          <textarea
+          <MarkdownField
             id="issue-comment"
-            data-testid="comment-input"
             value={comment}
-            onChange={(event) => {
-              setComment(event.target.value);
-            }}
+            onChange={setComment}
+            testId="comment-input"
+            rows={2}
+            placeholder="Add a comment"
+            className="min-h-16 resize-none text-[12px] leading-relaxed"
             onKeyDown={(event) => {
               if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                 event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
+                event.currentTarget.closest<HTMLFormElement>("form")?.requestSubmit();
               }
             }}
-            rows={2}
-            placeholder="Add a comment"
-            className="field-input min-h-16 resize-none text-[12px] leading-relaxed"
           />
           <div className="mt-2 flex items-center justify-between gap-2">
             <span className="font-mono text-[9px] text-fg-muted">
-              plain text
+              Ctrl/⌘ + Enter to submit
             </span>
             <Button
               type="submit"

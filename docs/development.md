@@ -122,7 +122,10 @@ runs every leg against it:
   new-issue dialog: from `/p/<key>/new`, closing the dialog restores the board
   path with a replace (proved by navigating back and staying on the board), and
   after creating an issue the dialog's close leaves the created issue route in
-  place.
+  place. It also proves markdown: the project description preview and the
+  rendered overview body, a feature description row, an issue description, and a
+  comment body each render from markdown, and the description fields and the
+  comment box each carry a preview toggle.
 
 Prerequisites: Docker with Postgres from `docker compose up -d`, and Chromium
 found on `PATH` as `chromium`, `chromium-browser`, `google-chrome`, or

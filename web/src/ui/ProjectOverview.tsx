@@ -24,6 +24,7 @@ import type {
   ProjectFeature,
 } from "../domain/types.ts";
 import { FeatureDialog } from "./FeatureDialog.tsx";
+import { Markdown } from "./Markdown.tsx";
 import { WorkspaceHeading } from "./Shell.tsx";
 import {
   Button,
@@ -292,9 +293,11 @@ export function ProjectOverview({
                       {feature.title}
                     </p>
                     {feature.description.trim().length === 0 ? null : (
-                      <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed break-words whitespace-pre-wrap text-fg-muted">
-                        {feature.description}
-                      </p>
+                      <Markdown
+                        source={feature.description}
+                        testId={`feature-${feature.number}-description`}
+                        className="markdown-compact mt-1 max-h-12 overflow-hidden text-[11.5px] text-fg-muted"
+                      />
                     )}
                   </div>
                   <FeatureStatusChip status={feature.status} className="mt-0.5" />
@@ -321,17 +324,17 @@ export function ProjectOverview({
 
         <section className="mt-6 min-w-0">
           <h2 className="text-[12px] font-medium text-fg">Description</h2>
-          <p
-            className={`mt-2 max-w-[80ch] text-[12px] leading-relaxed break-words whitespace-pre-wrap ${
-              project.description.trim().length === 0
-                ? "text-fg-muted"
-                : "text-fg-secondary"
-            }`}
-          >
-            {project.description.trim().length === 0
-              ? "No description yet."
-              : project.description}
-          </p>
+          {project.description.trim().length === 0 ? (
+            <p className="mt-2 max-w-[80ch] text-[12px] leading-relaxed break-words whitespace-pre-wrap text-fg-muted">
+              No description yet.
+            </p>
+          ) : (
+            <Markdown
+              source={project.description}
+              testId="project-description-body"
+              className="mt-2 max-w-[80ch] text-[12px] text-fg-secondary"
+            />
+          )}
         </section>
 
         {archived ? null : (

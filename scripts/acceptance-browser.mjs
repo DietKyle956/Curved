@@ -2,20 +2,20 @@
 //
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols or anchors | L<start>-<end>
-// config + selectors | METRICS, RUN_ID, CHROMIUM_CANDIDATES, STATUSES, SIGNIN_TOKEN, ENTER_KEY | L46-199
-// state + utilities | state, sleep, out, withTimeout, assert, readEnv, isMissingHelperError | L201-296
-// CDP client | Cdp | L302-484
-// page helpers | HELPER_SOURCE | L490-609
-// tabs + pages | Tab, openTab, enableVirtualAuthenticator | L615-820
-// chromium | launchChromium, findOnPath, resolveChromium, waitForDevTools, cleanup | L826-983
-// reporting | fail, success | L989-1065
-// polling assertions | waitForBodyMatch, assertStatusTabs, waitForStableBox, readPaletteOptions, runPaletteAction, openNewIssueFromPalette, goToBoardFor | L1071-1461
-// sign-in only | signinOnlyFlow | L1475-1518
-// main: setup + projects | main, phase:"validate environment"@1521, phase:"sign in"@1571, phase:"check mobile board"@1577, phase:"archived project hidden from switcher"@1606, phase:"create project"@1701, phase:"edit project status"@1775, phase:"archive project for delete"@1873, phase:"delete project"@1881 | L1520-1896
-// main: project features | phase:"open seeded project overview"@1908, phase:"create throwaway project for feature cascade"@2032, phase:"delete project with feature"@2062, phase:"return to board"@2108 | L1897-2110
-// main: palette + issue | phase:"palette key search"@2116, phase:"close new issue dialog from new route"@2240, phase:"create issue"@2305, phase:"add block through relations dialog"@2407, phase:"remove blocker through relations dialog"@2457 | L2111-2499
-// main: realtime + passkeys | phase:"comment propagation"@2528, phase:"open parent from hierarchy"@2551, phase:"check spec detail"@2570, phase:"register passkey"@2628, phase:"passkey sign-in"@2688 | L2500-2734
-// entry point | line:"hard timeout after"@2741, line:"main().catch"@2744 | L2736-2746
+// config + selectors | METRICS, RUN_ID, CHROMIUM_CANDIDATES, STATUSES, SIGNIN_TOKEN, ENTER_KEY | L46-212
+// state + utilities | state, sleep, out, withTimeout, assert, readEnv, isMissingHelperError | L214-309
+// CDP client | Cdp | L315-497
+// page helpers | HELPER_SOURCE | L503-622
+// tabs + pages | Tab, openTab, enableVirtualAuthenticator | L628-833
+// chromium | launchChromium, findOnPath, resolveChromium, waitForDevTools, cleanup | L839-996
+// reporting | fail, success | L1002-1078
+// polling assertions | waitForBodyMatch, assertStatusTabs, waitForStableBox, readPaletteOptions, runPaletteAction, openNewIssueFromPalette, goToBoardFor | L1084-1505
+// sign-in only | signinOnlyFlow | L1519-1562
+// main: setup + projects | main, phase:"validate environment"@1565, phase:"sign in"@1615, phase:"check mobile board"@1621, phase:"archived project hidden from switcher"@1650, phase:"create project"@1745, phase:"edit project status"@1893, phase:"archive project for delete"@1991, phase:"delete project"@1999 | L1564-2015
+// main: project features | phase:"open seeded project overview"@2029, phase:"create throwaway project for feature cascade"@2171, phase:"delete project with feature"@2201, phase:"return to board"@2247 | L2016-2249
+// main: palette + issue | phase:"palette key search"@2255, phase:"close new issue dialog from new route"@2379, phase:"create issue"@2444, phase:"add block through relations dialog"@2575, phase:"remove blocker through relations dialog"@2625 | L2250-2667
+// main: realtime + passkeys | phase:"comment propagation"@2696, phase:"open parent from hierarchy"@2753, phase:"check spec detail"@2772, phase:"register passkey"@2830, phase:"passkey sign-in"@2890 | L2668-2937
+// entry point | line:"hard timeout after"@2944, line:"main().catch"@2947 | L2939-2949
 // Browser leg of the LAS-155 acceptance gate.
 //
 // A dependency-free Chromium driver over the DevTools Protocol. It signs in,
@@ -132,12 +132,14 @@ const PALETTE_KEY = '[data-testid="palette-key"]';
 const PALETTE_PROJECTS_OPTION = "#palette-projects";
 const PALETTE_BOARD_OPTION = "#palette-board";
 const NEW_ISSUE_TITLE = '[data-testid="new-issue-title"]';
+const NEW_ISSUE_DESCRIPTION = '[data-testid="new-issue-description"]';
 const NEW_ISSUE_SUBMIT = '[data-testid="new-issue-submit"]';
 const NEW_ISSUE_BLOCKED_BY = '[data-testid="new-issue-blocked-by"]';
 const NEW_ISSUE_PARENT = '[data-testid="new-issue-parent"]';
 const ISSUE_PARENT_ROW = '[data-testid="issue-parent-row"]';
 const ISSUE_CHILDREN_ROW = '[data-testid="issue-children-row"]';
 const ISSUE_DETAIL = '[data-testid="issue-detail"]';
+const ISSUE_DESCRIPTION_BODY = '[data-testid="issue-description"]';
 const EDIT_RELATIONS = '[data-testid="edit-relations"]';
 const RELATION_DIALOG = '[data-testid="relation-dialog"]';
 const RELATION_BLOCKS = '[data-testid="relation-blocks"]';
@@ -147,7 +149,11 @@ const RELATION_BLOCKED_BY_ROW = '[data-testid="relation-blocked-by-row"]';
 const RELATION_BLOCKS_ROW = '[data-testid="relation-blocks-row"]';
 const TIMELINE_EVENT = '[data-testid="timeline-event"]';
 const COMMENT_INPUT = "#issue-comment";
+const COMMENT_PREVIEW = '[data-testid="comment-input-preview"]';
+const COMMENT_PREVIEW_TOGGLE =
+  '[data-testid="comment-input-preview-toggle"]';
 const COMMENT_SUBMIT = '[data-testid="comment-submit"]';
+const COMMENT_BODY = '[data-testid="comment-body"]';
 const MOBILE_NAV = 'nav[aria-label="Primary"]';
 const PROJECTS_PAGE = '[data-testid="projects-page"]';
 const NEW_PROJECT = '[data-testid="new-project"]';
@@ -155,6 +161,12 @@ const PROJECT_DIALOG = '[data-testid="project-dialog"]';
 const PROJECT_KEY_INPUT = '[data-testid="project-key"]';
 const PROJECT_NAME_INPUT = '[data-testid="project-name"]';
 const PROJECT_SUMMARY_INPUT = '[data-testid="project-summary"]';
+const PROJECT_DESCRIPTION_INPUT = '[data-testid="project-description"]';
+const PROJECT_DESCRIPTION_TOGGLE =
+  '[data-testid="project-description-preview-toggle"]';
+const PROJECT_DESCRIPTION_PREVIEW =
+  '[data-testid="project-description-preview"]';
+const PROJECT_DESCRIPTION_BODY = '[data-testid="project-description-body"]';
 const PROJECT_SAVE = '[data-testid="project-save"]';
 const PROJECT_OVERVIEW = '[data-testid="project-overview"]';
 const PROJECT_CARD = '[data-testid="project-card-WEB"]';
@@ -168,6 +180,7 @@ const FEATURE_DIALOG = '[data-testid="feature-dialog"]';
 const FEATURE_TITLE = '[data-testid="feature-title"]';
 const FEATURE_DESCRIPTION = '[data-testid="feature-description"]';
 const FEATURE_SAVE = '[data-testid="feature-save"]';
+const FEATURE_DESCRIPTION_BODY = '[data-testid="feature-1-description"]';
 
 const ENTER_KEY = {
   key: "Enter",
@@ -1131,6 +1144,37 @@ async function waitForTimelineContains(tab, needle, timeoutMs) {
   );
 }
 
+// The markdown legs assert element structure rather than flattened text: a
+// `strong` has to be a real element and a link has to carry the safe href. One
+// reader keeps those checks identical across the previews, the rendered bodies
+// and the comment timeline.
+function readMarkdownStructure(tab, selector) {
+  return tab.evaluate(
+    `(() => {
+      const root = document.querySelector(${JSON.stringify(selector)});
+      if (root === null) {
+        return null;
+      }
+      const textOf = (element) => String(element.textContent || "").trim();
+      return {
+        headings: Array.from(root.querySelectorAll("h1,h2,h3,h4,h5,h6")).map(
+          (element) => ({
+            tag: element.tagName.toLowerCase(),
+            text: textOf(element),
+          }),
+        ),
+        strongs: Array.from(root.querySelectorAll("strong")).map(textOf),
+        links: Array.from(root.querySelectorAll("a")).map((element) => ({
+          href: element.getAttribute("href"),
+          text: textOf(element),
+        })),
+        listItems: Array.from(root.querySelectorAll("li")).map(textOf),
+        codes: Array.from(root.querySelectorAll("code")).map(textOf),
+      };
+    })()`,
+  );
+}
+
 function readStatusTabs(tab) {
   return tab.evaluate(
     `Array.from(document.querySelectorAll('[data-testid^="status-tab-"]')).map((element) => ({
@@ -1742,6 +1786,46 @@ async function main() {
   await tabA.setValue(PROJECT_KEY_INPUT, "web");
   await tabA.setValue(PROJECT_NAME_INPUT, "Web project");
   await tabA.setValue(PROJECT_SUMMARY_INPUT, "Created in the browser");
+  // The description field is markdown: prove its preview renders real elements
+  // before saving the same source, then round-trip the toggle back to write
+  // mode so the save submits the textarea value.
+  const projectDescriptionSource =
+    "# Web overview\n\n**Bold** summary with a [link](https://example.com).\n\n- alpha\n- beta";
+  await tabA.setValue(PROJECT_DESCRIPTION_INPUT, projectDescriptionSource);
+  await tabA.click(PROJECT_DESCRIPTION_TOGGLE);
+  await tabA.waitFor(PROJECT_DESCRIPTION_PREVIEW, 5000);
+  await tabA.waitFor(`${PROJECT_DESCRIPTION_PREVIEW} h1`, 5000);
+  const projectDescriptionPreview = await readMarkdownStructure(
+    tabA,
+    PROJECT_DESCRIPTION_PREVIEW,
+  );
+  assert(
+    projectDescriptionPreview !== null &&
+      typeof projectDescriptionPreview === "object",
+    `project description preview ${PROJECT_DESCRIPTION_PREVIEW} was not found`,
+  );
+  assert(
+    projectDescriptionPreview.headings.some(
+      (heading) => heading.tag === "h1" && heading.text === "Web overview",
+    ),
+    `project description preview headings ${JSON.stringify(projectDescriptionPreview.headings)} omit an h1 reading "Web overview"`,
+  );
+  assert(
+    projectDescriptionPreview.strongs.includes("Bold"),
+    `project description preview strongs ${JSON.stringify(projectDescriptionPreview.strongs)} omit "Bold"`,
+  );
+  assert(
+    projectDescriptionPreview.links.some(
+      (link) => link.href === "https://example.com",
+    ),
+    `project description preview links ${JSON.stringify(projectDescriptionPreview.links)} omit href https://example.com`,
+  );
+  assert(
+    projectDescriptionPreview.listItems.length === 2,
+    `project description preview rendered ${projectDescriptionPreview.listItems.length} list item(s), expected 2 (${JSON.stringify(projectDescriptionPreview.listItems)})`,
+  );
+  await tabA.click(PROJECT_DESCRIPTION_TOGGLE);
+  await tabA.waitFor(PROJECT_DESCRIPTION_INPUT, 5000);
   await tabA.click(PROJECT_SAVE);
   await tabA.waitFor(PROJECT_OVERVIEW, 15_000);
   await waitForBodyContains(tabA, "Web project", 5000);
@@ -1764,6 +1848,40 @@ async function main() {
   assert(
     projectProgressText.includes("0%"),
     `project progress read ${JSON.stringify(projectProgressText)}, expected it to contain "0%"`,
+  );
+
+  // The saved markdown must survive the round trip: the overview body renders
+  // the same heading, bold run, link and two list items the preview showed.
+  await tabA.waitFor(PROJECT_DESCRIPTION_BODY, 10_000);
+  await tabA.waitFor(`${PROJECT_DESCRIPTION_BODY} h1`, 10_000);
+  const projectDescriptionBody = await readMarkdownStructure(
+    tabA,
+    PROJECT_DESCRIPTION_BODY,
+  );
+  assert(
+    projectDescriptionBody !== null &&
+      typeof projectDescriptionBody === "object",
+    `project description body ${PROJECT_DESCRIPTION_BODY} was not found`,
+  );
+  assert(
+    projectDescriptionBody.headings.some(
+      (heading) => heading.tag === "h1" && heading.text === "Web overview",
+    ),
+    `project description body headings ${JSON.stringify(projectDescriptionBody.headings)} omit an h1 reading "Web overview"`,
+  );
+  assert(
+    projectDescriptionBody.strongs.includes("Bold"),
+    `project description body strongs ${JSON.stringify(projectDescriptionBody.strongs)} omit "Bold"`,
+  );
+  assert(
+    projectDescriptionBody.links.some(
+      (link) => link.href === "https://example.com",
+    ),
+    `project description body links ${JSON.stringify(projectDescriptionBody.links)} omit href https://example.com`,
+  );
+  assert(
+    projectDescriptionBody.listItems.length === 2,
+    `project description body rendered ${projectDescriptionBody.listItems.length} list item(s), expected 2 (${JSON.stringify(projectDescriptionBody.listItems)})`,
   );
 
   state.phase = "screenshot project overview";
@@ -1903,7 +2021,10 @@ async function main() {
   const featureStartSelector = '[data-testid="feature-1-in_progress"]';
   const featureDoneSelector = '[data-testid="feature-1-done"]';
   const featureTitle = "Ship the plan list";
-  const featureDescription = "Keep the plan stateful and live.";
+  // Markdown source whose rendered text still carries a plain marker the row
+  // text assertion can match.
+  const featureDescription = "Plan **scope** with `code`";
+  const featureDescriptionText = "Plan scope with code";
 
   state.phase = "open seeded project overview";
   await tabA.navigate(
@@ -1941,10 +2062,28 @@ async function main() {
     featureRowSelector,
     (text) =>
       text.includes(featureTitle) &&
-      text.includes(featureDescription) &&
+      text.includes(featureDescriptionText) &&
       text.includes("Planned"),
-    `the added row showing ${JSON.stringify(featureTitle)}, its description and Planned`,
+    `the added row showing ${JSON.stringify(featureTitle)}, its rendered description and Planned`,
     10_000,
+  );
+  await tabA.waitFor(`${FEATURE_DESCRIPTION_BODY} strong`, 10_000);
+  const featureDescriptionBody = await readMarkdownStructure(
+    tabA,
+    FEATURE_DESCRIPTION_BODY,
+  );
+  assert(
+    featureDescriptionBody !== null &&
+      typeof featureDescriptionBody === "object",
+    `feature description body ${FEATURE_DESCRIPTION_BODY} was not found`,
+  );
+  assert(
+    featureDescriptionBody.strongs.includes("scope"),
+    `feature description body strongs ${JSON.stringify(featureDescriptionBody.strongs)} omit "scope"`,
+  );
+  assert(
+    featureDescriptionBody.codes.includes("code"),
+    `feature description body codes ${JSON.stringify(featureDescriptionBody.codes)} omit "code"`,
   );
   const featureCountAfterAdd = await waitForSelectorMatch(
     tabA,
@@ -2349,9 +2488,38 @@ async function main() {
     creationParentKey.length > 0,
     "new issue dialog offers no parent candidate; the seeded issues are missing",
   );
+  // The description is markdown too; the detail view below must render it as
+  // elements instead of literal punctuation.
+  const issueDescriptionSource =
+    "## Task details\n\n**bold detail** and `inline`";
+  await tabA.setValue(NEW_ISSUE_DESCRIPTION, issueDescriptionSource);
   await tabA.click(NEW_ISSUE_SUBMIT);
   await tabA.waitFor('[data-testid="toast"]', 5000);
   await tabA.waitFor(ISSUE_DETAIL, 15_000);
+  await tabA.waitFor(ISSUE_DESCRIPTION_BODY, 10_000);
+  await tabA.waitFor(`${ISSUE_DESCRIPTION_BODY} h2`, 10_000);
+  const issueDescriptionBody = await readMarkdownStructure(
+    tabA,
+    ISSUE_DESCRIPTION_BODY,
+  );
+  assert(
+    issueDescriptionBody !== null && typeof issueDescriptionBody === "object",
+    `issue description body ${ISSUE_DESCRIPTION_BODY} was not found`,
+  );
+  assert(
+    issueDescriptionBody.headings.some(
+      (heading) => heading.tag === "h2" && heading.text === "Task details",
+    ),
+    `issue description body headings ${JSON.stringify(issueDescriptionBody.headings)} omit an h2 reading "Task details"`,
+  );
+  assert(
+    issueDescriptionBody.strongs.includes("bold detail"),
+    `issue description body strongs ${JSON.stringify(issueDescriptionBody.strongs)} omit "bold detail"`,
+  );
+  assert(
+    issueDescriptionBody.codes.includes("inline"),
+    `issue description body codes ${JSON.stringify(issueDescriptionBody.codes)} omit "inline"`,
+  );
   await tabA.waitFor(RELATION_BLOCKED_BY_ROW, 10_000);
   const createdBlockedByText = String(
     await tabA.text(RELATION_BLOCKED_BY_ROW),
@@ -2527,7 +2695,23 @@ async function main() {
 
   state.phase = "comment propagation";
   const marker = `browser comment ${Date.now()}`;
-  await tabA.setValue(COMMENT_INPUT, marker);
+  // The comment is markdown: check the preview renders the bold run, then
+  // round-trip the toggle and submit the same source so the realtime wait still
+  // targets the plain marker text.
+  await tabA.setValue(COMMENT_INPUT, `**${marker}**`);
+  await tabA.click(COMMENT_PREVIEW_TOGGLE);
+  await tabA.waitFor(`${COMMENT_PREVIEW} strong`, 5000);
+  const commentPreview = await readMarkdownStructure(tabA, COMMENT_PREVIEW);
+  assert(
+    commentPreview !== null && typeof commentPreview === "object",
+    `comment preview ${COMMENT_PREVIEW} was not found`,
+  );
+  assert(
+    commentPreview.strongs.some((text) => text.includes(marker)),
+    `comment preview strongs ${JSON.stringify(commentPreview.strongs)} do not include the marker ${JSON.stringify(marker)}`,
+  );
+  await tabA.click(COMMENT_PREVIEW_TOGGLE);
+  await tabA.waitFor(COMMENT_INPUT, 5000);
   await tabA.waitFor(`${COMMENT_SUBMIT}:not([disabled])`, 5000);
 
   const startedAt = Date.now();
@@ -2539,6 +2723,24 @@ async function main() {
     `comment took ${elapsedMs}ms to reach the second tab (limit ${COMMENT_LATENCY_LIMIT_MS}ms)`,
   );
   await waitForTimelineContains(tabA, marker, 5000);
+  const commentBodyDeadline = Date.now() + 5000;
+  let commentBodyStrongs = [];
+  for (;;) {
+    commentBodyStrongs = await tabA.evaluate(
+      `Array.from(document.querySelectorAll(${JSON.stringify(`${COMMENT_BODY} strong`)})).map((element) => String(element.textContent || "").trim())`,
+    );
+    if (
+      Array.isArray(commentBodyStrongs) &&
+      commentBodyStrongs.some((text) => text.includes(marker))
+    ) {
+      break;
+    }
+    assert(
+      Date.now() < commentBodyDeadline,
+      `rendered comment strongs ${JSON.stringify(commentBodyStrongs)} do not include the marker ${JSON.stringify(marker)}`,
+    );
+    await sleep(50);
+  }
   const eventsA = await tabA.count(TIMELINE_EVENT);
 
   state.phase = "screenshot second tab";
@@ -2727,6 +2929,7 @@ async function main() {
     `PASS browser: second-tab screenshot ${SCREENSHOT_SECOND_TAB} (${screenshotBBytes} bytes)`,
     `PASS browser: created issue ${issueKey} parent row names ${creationParentKey} (${JSON.stringify(createdParentText.trim())})`,
     `PASS browser: parent ${creationParentKey} children row lists ${issueKey} (${JSON.stringify(createdChildrenText.trim())})`,
+    `PASS browser: markdown rendered as elements end to end; project preview ${PROJECT_DESCRIPTION_PREVIEW} and overview ${PROJECT_DESCRIPTION_BODY} each showed an h1, "Bold" strong, https://example.com link and 2 list items; feature ${FEATURE_DESCRIPTION_BODY} showed strong ${JSON.stringify(featureDescriptionBody.strongs.join(", "))} and code ${JSON.stringify(featureDescriptionBody.codes.join(", "))}; issue ${ISSUE_DESCRIPTION_BODY} showed h2 "Task details", strong ${JSON.stringify(issueDescriptionBody.strongs.join(", "))} and code ${JSON.stringify(issueDescriptionBody.codes.join(", "))}; comment ${COMMENT_BODY} showed strong ${JSON.stringify(commentBodyStrongs.join(", "))}; both preview toggles round-tripped to write mode`,
     `PASS browser: passkey registered as ${JSON.stringify(passkeyNickname)} through virtual authenticator ${authenticatorId} (${passkeyRows} passkey row(s) in the dialog)`,
     `PASS browser: passkey sign-in reached the board at ${passkeyPath}`,
   ];

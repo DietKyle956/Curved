@@ -494,10 +494,10 @@ became `web/src/application/workspace.ts` (orchestration) plus
 
 | Layer | Owns | Forbidden | Home |
 |---|---|---|---|
-| Domain | `Issue`, `Project`, `ProjectFeature`, `IssueEvent`, `ReadyQueue`, `Actor`, `IssueTimeline`, `ProjectList`, `NewIssueInput`, `NewFeatureInput`, `ToastKind`, and `ToastItem` types; status/priority/event label and tone maps; feature status label/tone maps; `STATUS_ORDER`; formatting and filtering rules (`initials`, `matchesQuery`, `sortForColumn`, `countByStatus`, `relativeTime`, `absoluteTime`, `eventDetail`); pure route parsing and path builders; `isProjectKey`, the single project-key validator both creation surfaces use; imports the backend status, feature status, and project key contracts | React, network APIs (`fetch`, `EventSource`), `history`/`window`, adapters, application, UI, browser storage, any backend module except `src/domain/status.ts`, `src/domain/features.ts`, and `src/domain/keys.ts` | `web/src/domain/` (`types.ts`, `presentation.ts`, `routes.ts`, `project-key.ts`) |
+| Domain | `Issue`, `Project`, `ProjectFeature`, `IssueEvent`, `ReadyQueue`, `Actor`, `IssueTimeline`, `ProjectList`, `NewIssueInput`, `NewFeatureInput`, `ToastKind`, and `ToastItem` types; status/priority/event label and tone maps; feature status label/tone maps; `STATUS_ORDER`; formatting and filtering rules (`initials`, `matchesQuery`, `sortForColumn`, `countByStatus`, `relativeTime`, `absoluteTime`, `eventDetail`); pure route parsing and path builders; a safe markdown parser (`parseMarkdown`, `isSafeMarkdownHref`) that emits a typed block and inline AST; `isProjectKey`, the single project-key validator both creation surfaces use; imports the backend status, feature status, and project key contracts | React, network APIs (`fetch`, `EventSource`), `history`/`window`, adapters, application, UI, browser storage, any backend module except `src/domain/status.ts`, `src/domain/features.ts`, and `src/domain/keys.ts` | `web/src/domain/` (`types.ts`, `presentation.ts`, `routes.ts`, `project-key.ts`, `markdown.ts`) |
 | Application | `ApiPort`, `RealtimePort`, `NavigationPort`, `PasskeyPort`, and `IssuesChangedOptions`; `ApplicationError` and its guards; `useWorkspace` orchestration: auth and session state, project selection, issue/ready/timeline loading, refresh and tick handling, action execution with error mapping, the Ctrl/Cmd+K listener | Adapters, UI, JSX or components, `fetch`, `EventSource`, history writes, backend modules. It may import React hooks (`react` state, effect, memo, callback) but renders nothing | `web/src/application/` (`ports.ts`, `errors.ts`, `workspace.ts`) |
 | Adapters | `createApiClient(): ApiPort` over `fetch`; `useIssuesChanged` and `realtime: RealtimePort` over one `EventSource`; `useHistoryRouter(): NavigationPort` over `pushState`/`replaceState`/`popstate`; `createPasskeysAdapter(): PasskeyPort` over `@simplewebauthn/browser` (WebAuthn registration and sign-in ceremonies) | UI, domain I/O; application modules other than `ports.ts` and `errors.ts` | `web/src/adapters/` (`api-client.ts`, `realtime.ts`, `history.ts`, `passkeys.ts`) |
-| UI | React components and styles only; receives data and callbacks; `ProjectOverview.tsx` renders the project overview, including the numbered Features section, and `FeatureDialog.tsx` creates a feature | `fetch`, `EventSource`, `history`, adapters, domain I/O | `web/src/ui/` (`AppView.tsx`, `Board.tsx`, `Boot.tsx`, `CommandPalette.tsx`, `DeleteProjectDialog.tsx`, `Dialog.tsx`, `FeatureDialog.tsx`, `IssueDetail.tsx`, `Modal.tsx`, `NewIssueDialog.tsx`, `PasskeysDialog.tsx`, `ProjectDialog.tsx`, `ProjectOverview.tsx`, `ProjectSetup.tsx`, `ProjectsPage.tsx`, `Queue.tsx`, `RelationSelect.tsx`, `RelationsDialog.tsx`, `Shell.tsx`, `SignIn.tsx`, `Toasts.tsx`, `ui.tsx`, `styles.css`) |
+| UI | React components and styles only; receives data and callbacks; `ProjectOverview.tsx` renders the project overview, including the numbered Features section, `FeatureDialog.tsx` creates a feature, `Markdown.tsx` renders a parsed markdown AST with React elements, and `MarkdownField.tsx` is a description textarea with a preview toggle | `fetch`, `EventSource`, `history`, adapters, domain I/O | `web/src/ui/` (`AppView.tsx`, `Board.tsx`, `Boot.tsx`, `CommandPalette.tsx`, `DeleteProjectDialog.tsx`, `Dialog.tsx`, `FeatureDialog.tsx`, `IssueDetail.tsx`, `Markdown.tsx`, `MarkdownField.tsx`, `Modal.tsx`, `NewIssueDialog.tsx`, `PasskeysDialog.tsx`, `ProjectDialog.tsx`, `ProjectOverview.tsx`, `ProjectSetup.tsx`, `ProjectsPage.tsx`, `Queue.tsx`, `RelationSelect.tsx`, `RelationsDialog.tsx`, `Shell.tsx`, `SignIn.tsx`, `Toasts.tsx`, `ui.tsx`, `styles.css`) |
 | Composition | Mount the app: wire the adapters, call the history hook and use the realtime adapter, inject the four ports into `useWorkspace`, render `AppView` | Business rules, transport, domain I/O | `web/src/main.tsx` |
 
 Adapters translate transport into the application vocabulary: `api-client.ts`
@@ -529,12 +529,14 @@ Web tree:
 ```
 web/src/
   domain/       types.ts  presentation.ts  routes.ts  project-key.ts
+                markdown.ts
   application/  ports.ts  errors.ts  workspace.ts
   adapters/     api-client.ts  realtime.ts  history.ts  passkeys.ts
   ui/           AppView.tsx  Board.tsx  Boot.tsx  CommandPalette.tsx
                 DeleteProjectDialog.tsx  Dialog.tsx  FeatureDialog.tsx
-                IssueDetail.tsx  Modal.tsx  NewIssueDialog.tsx
-                PasskeysDialog.tsx  ProjectDialog.tsx  ProjectOverview.tsx
+                IssueDetail.tsx  Markdown.tsx  MarkdownField.tsx
+                Modal.tsx  NewIssueDialog.tsx  PasskeysDialog.tsx
+                ProjectDialog.tsx  ProjectOverview.tsx
                 ProjectSetup.tsx  ProjectsPage.tsx  Queue.tsx
                 RelationSelect.tsx  RelationsDialog.tsx  Shell.tsx
                 SignIn.tsx  Toasts.tsx  ui.tsx  styles.css

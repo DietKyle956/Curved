@@ -15,6 +15,7 @@ import type {
   Status,
 } from "../domain/types.ts";
 import { Dialog } from "./Dialog.tsx";
+import { MarkdownField } from "./MarkdownField.tsx";
 import { RelationSelect } from "./RelationSelect.tsx";
 import { Button, Field } from "./ui.tsx";
 
@@ -125,20 +126,18 @@ export function NewIssueDialog({
 
         <Field label="Description">
           {(id) => (
-            <textarea
+            <MarkdownField
               id={id}
-              data-testid="new-issue-description"
+              testId="new-issue-description"
               value={description}
-              onChange={(event) => {
-                setDescription(event.target.value);
-              }}
+              onChange={setDescription}
               onKeyDown={(event) => {
                 if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                   event.preventDefault();
-                  event.currentTarget.form?.requestSubmit();
+                  event.currentTarget.closest<HTMLFormElement>("form")?.requestSubmit();
                 }
               }}
-              className="field-input min-h-24 resize-y leading-relaxed"
+              className="min-h-24 resize-y leading-relaxed"
               placeholder="Context, constraints, acceptance criteria."
             />
           )}
