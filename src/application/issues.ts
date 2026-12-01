@@ -9,7 +9,7 @@ import { parseIssueKey } from "../domain/keys.ts";
 import { mayMove } from "../domain/move-policy.ts";
 import { isSealedSpec, unfinishedChildren } from "../domain/spec.ts";
 import { DEFAULT_PRIORITY, DEFAULT_STATUS } from "../domain/status.ts";
-import type { Status } from "../domain/status.ts";
+import type { ActorType, Status } from "../domain/status.ts";
 import { isLegalTransition } from "../domain/transition.ts";
 import { emptyMeta } from "../domain/types.ts";
 import type { Issue, IssueEvent, IssueRef } from "../domain/types.ts";
@@ -160,6 +160,83 @@ export async function listIssues(
   return [];
 }
 
+interface StatusTransitionInput {
+  to: Status;
+  actor: ActorType;
+  agent: string | null;
+  body: string | null;
+  /** The issue-kind graph to consult: the pre-mark kind for spec normalization. */
+  isSpec: boolean;
+}
+
+/**
+ * Validates a transition against the edge graph and the actor/claim policy.
+ * Pure: reads only the locked record and the input.
+ */
+function assertStatusTransition(
+  locked: LockedIssueRecord,
+  input: StatusTransitionInput,
+): void {
+  const from = locked.status;
+  if (!isLegalTransition(from, input.to, input.isSpec)) {
+    throw new ServiceError(
+      "illegal_transition",
+      `issue "${locked.key}" cannot move from "${from}" to "${input.to}"`,
+    );
+  }
+  if (
+    !mayMove(
+      input.actor,
+      input.agent,
+      from,
+      input.to,
+      locked.claimedBy,
+      input.isSpec,
+    )
+  ) {
+    const who =
+      input.agent === null ? input.actor : `${input.actor} "${input.agent}"`;
+    throw new ServiceError(
+      "forbidden_transition",
+      `${who} may not move issue "${locked.key}" from "${from}" to "${input.to}"`,
+    );
+  }
+}
+
+/**
+ * The single writer for `status`-kind transitions in the issue use cases (the
+ * normal move and spec marking): re-validates the transition, moves the claim,
+ * and records the `status` event. Other use cases in `queue.ts` record their own
+ * event kinds. Callers reload the issue afterwards.
+ */
+async function writeStatusTransition(
+  ports: TransactionPorts,
+  locked: LockedIssueRecord,
+  input: StatusTransitionInput,
+): Promise<void> {
+  const from = locked.status;
+  assertStatusTransition(locked, input);
+  const claimedBy = nextClaimedBy(
+    input.actor,
+    input.agent,
+    input.to,
+    locked.claimedBy,
+  );
+  await ports.issues.updateStatus({
+    id: locked.id,
+    status: input.to,
+    claimedBy,
+  });
+  await ports.events.append({
+    issueId: locked.id,
+    kind: "status",
+    actorType: input.actor,
+    fromStatus: from,
+    toStatus: input.to,
+    body: input.body,
+  });
+}
+
 export interface UpdateIssueInput {
   key: string;
   title?: string;
@@ -228,18 +305,14 @@ export async function updateIssue(
         body: "marked as spec",
       });
       if (locked.status === "backlog") {
-        await tx.issues.updateStatus({
-          id: locked.id,
-          status: "todo",
-          claimedBy: nextClaimedBy("human", null, "todo", locked.claimedBy),
-        });
-        await tx.events.append({
-          issueId: locked.id,
-          kind: "status",
-          actorType: "human",
-          fromStatus: "backlog",
-          toStatus: "todo",
+        // Pass the pre-mark kind (non-spec): this backlog-to-todo normalization
+        // is a regular legal edge even though the row is already a spec now.
+        await writeStatusTransition(tx, locked, {
+          to: "todo",
+          actor: "human",
+          agent: null,
           body: null,
+          isSpec: locked.isSpec,
         });
       }
     } else if (input.spec === false && locked.isSpec) {
@@ -361,7 +434,6 @@ export async function moveIssue(
       }
       claimProjectKey = locked.projectKey;
 
-      const from = locked.status;
       if (locked.isSpec && actor !== "human") {
         const who = agent === null ? actor : `${actor} "${agent}"`;
         throw new ServiceError(
@@ -369,19 +441,16 @@ export async function moveIssue(
           `${who} may not move spec issue "${key}"`,
         );
       }
-      if (!isLegalTransition(from, to, locked.isSpec)) {
-        throw new ServiceError(
-          "illegal_transition",
-          `issue "${key}" cannot move from "${from}" to "${to}"`,
-        );
-      }
-      if (!mayMove(actor, agent, from, to, locked.claimedBy, locked.isSpec)) {
-        const who = agent === null ? actor : `${actor} "${agent}"`;
-        throw new ServiceError(
-          "forbidden_transition",
-          `${who} may not move issue "${key}" from "${from}" to "${to}"`,
-        );
-      }
+      const transition: StatusTransitionInput = {
+        to,
+        actor,
+        agent,
+        body: body.length === 0 ? null : body,
+        isSpec: locked.isSpec,
+      };
+      // Validation runs before the claim fence so a busy agent still gets the
+      // edge/authority error first, matching the pre-refactor order.
+      assertStatusTransition(locked, transition);
       if (claimAgent !== null && to === "in_progress") {
         const held = await tx.issues.findActiveClaims(claimAgent);
         const keys = activeClaimKeys(held, locked.projectKey);
@@ -402,7 +471,7 @@ export async function moveIssue(
         }
       }
       if (
-        from === "done" &&
+        locked.status === "done" &&
         to === "todo" &&
         parentKey !== null &&
         parentLocked !== null &&
@@ -414,16 +483,7 @@ export async function moveIssue(
         );
       }
 
-      const claimedBy = nextClaimedBy(actor, agent, to, locked.claimedBy);
-      await tx.issues.updateStatus({ id: locked.id, status: to, claimedBy });
-      await tx.events.append({
-        issueId: locked.id,
-        kind: "status",
-        actorType: actor,
-        fromStatus: from,
-        toStatus: to,
-        body: body.length === 0 ? null : body,
-      });
+      await writeStatusTransition(tx, locked, transition);
 
       return hydrateIssue(tx, locked.id, { actor, agent });
     });

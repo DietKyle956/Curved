@@ -365,7 +365,7 @@ SQL invariants preserved literally:
 | Invariant | Where it lives |
 |---|---|
 | Per-project key allocation via a counter CTE (`update projects set next_number = next_number + 1 ... insert into issues ...`) | `IssueRepository.create` in `src/adapters/postgres/repositories/issues.ts` |
-| Row lock by key (`select i.id, p.key as project_key, i.status, i.is_spec, i.claimed_by, i.blocked_reason from issues i join projects p on p.id = i.project_id where i.key = $1 for update of i`), locking only the issue row (`of i`) | `IssueRepository.lockByKey` in `src/adapters/postgres/repositories/issues.ts`, used by `moveIssue`, `submitForReview`, `releaseClaim`, `blockIssue`, and `unblockIssue` |
+| Row lock by key (`select i.id, i.key, p.key as project_key, i.status, i.is_spec, i.claimed_by, i.blocked_reason from issues i join projects p on p.id = i.project_id where i.key = $1 for update of i`), locking only the issue row (`of i`) | `IssueRepository.lockByKey` in `src/adapters/postgres/repositories/issues.ts`, used by `moveIssue`, `submitForReview`, `releaseClaim`, `blockIssue`, and `unblockIssue` |
 | Candidate selection with `for update of i skip locked` | `IssueRepository.lockClaimCandidate` in `src/adapters/postgres/repositories/issues.ts`, called by `claimNext` in `src/application/queue.ts` |
 | Advisory lock keyed by agent: `pg_advisory_xact_lock(727275, hashtext($1))` | `AgentRepository.acquireClaimLock` in `src/adapters/postgres/repositories/agents.ts`, called by `claimNext` in `src/application/queue.ts` |
 | Migration lock: `pg_advisory_lock(727274)` shared by every runner against one database | `src/adapters/postgres/migrate.ts` (`MIGRATION_LOCK_KEY`) |

@@ -124,6 +124,7 @@ export interface FeatureRepository {
 /** The claim-relevant projection of a row locked for update. */
 export interface LockedIssueRecord {
   id: number;
+  key: string;
   projectKey: string;
   status: Status;
   isSpec: boolean;

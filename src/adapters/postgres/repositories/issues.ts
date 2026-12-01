@@ -38,6 +38,7 @@ interface IssueRefRow extends QueryResultRow {
 
 interface LockedIssueRow extends QueryResultRow {
   id: number;
+  key: string;
   project_key: string;
   status: Status;
   is_spec: boolean;
@@ -87,6 +88,7 @@ function toRecord(row: IssueRow): IssueRecord {
 function toLockedRecord(row: LockedIssueRow): LockedIssueRecord {
   return {
     id: row.id,
+    key: row.key,
     projectKey: row.project_key,
     status: row.status,
     isSpec: row.is_spec,
@@ -177,7 +179,7 @@ export function createIssueRepository(db: Db): IssueRepository {
 
     async lockByKey(key: string): Promise<LockedIssueRecord | null> {
       const row = await db.one<LockedIssueRow>(
-        `select i.id, p.key as project_key, i.status, i.is_spec, i.claimed_by, i.blocked_reason
+        `select i.id, i.key, p.key as project_key, i.status, i.is_spec, i.claimed_by, i.blocked_reason
      from issues i
      join projects p on p.id = i.project_id
      where i.key = $1
