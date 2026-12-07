@@ -228,14 +228,29 @@ fn reserved_subcommands_are_explicit_shells() {
 }
 
 #[test]
-fn help_falls_through_to_the_cli_stub() {
-    let output = curved().arg("--help").output().expect("run curved --help");
+fn help_routes_to_the_cli_before_reserved_dispatch() {
+    // `migrate --help` must print the frozen help even though `migrate` is a
+    // reserved subcommand: the binary detects the help flag before dispatch and
+    // hands argv to the CLI, which never touches the database for help.
+    let migrate = curved()
+        .args(["migrate", "--help"])
+        .output()
+        .expect("run curved migrate --help");
 
-    assert_eq!(exit_code(&output), 1);
-    assert!(output.stdout.is_empty(), "--help produced stdout");
-    assert_eq!(
-        text(&output.stderr),
-        "curved: the Rust CLI is not implemented yet\n"
+    assert_eq!(exit_code(&migrate), 0, "curved migrate --help exit code");
+    assert_eq!(text(&migrate.stderr), "", "curved migrate --help stderr");
+    assert!(
+        text(&migrate.stdout).starts_with("Usage: curved migrate\n"),
+        "curved migrate --help stdout starts with the command synopsis"
+    );
+
+    let help = curved().arg("help").output().expect("run curved help");
+
+    assert_eq!(exit_code(&help), 0, "curved help exit code");
+    assert_eq!(text(&help.stderr), "", "curved help stderr");
+    assert!(
+        text(&help.stdout).starts_with("Usage: curved <command> [options]\n"),
+        "curved help stdout starts with the top-level usage"
     );
 }
 

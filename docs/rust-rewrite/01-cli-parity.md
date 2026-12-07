@@ -355,8 +355,9 @@ Clap rules: model every positional as optional (`Vec`/`Option`) and do arity
 checks manually; map `UnknownArgument` to `unknown option "<arg>"` and missing
 values to `<flag> requires a value`; never use clap's auto-exit/help/version.
 If the parity suite finds more clap divergences than section 7 predicts, port
-the TypeScript tokenizer literally (~400 lines). This is the highest-risk part
-of the cutover; goldens must win over elegance.
+the TypeScript tokenizer literally (~400 lines). That is the path taken: the
+TypeScript tokenizer was ported literally and `clap` is not a dependency. This
+is the highest-risk part of the cutover; goldens must win over elegance.
 
 DTOs use `#[derive(Serialize)]` + `#[serde(rename_all = "camelCase")]` with
 field order identical to section 5. `Option<T>` serializes `null`. For `issue

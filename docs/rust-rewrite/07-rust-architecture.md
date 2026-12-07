@@ -51,13 +51,13 @@ xtask/                  arch + contract checks; publish = false
 | `curved-postgres` | `PgPool`, `Db`, transaction factory, repositories, migrator, `PgEventHub` | application, domain | `async-trait`, `chrono`, `sqlx`, `tokio`, `thiserror` |
 | `curved-http` | dispatcher, auth/cookies, errors, webhook, SSE, static | application, domain, crypto, github | `axum`, `serde`, `serde_json`, `tokio`, `tokio-util`, `tower`, `tower-http`, `tracing`, `percent-encoding` |
 | `curved-mcp` | `rmcp` server, raw schema literals, 12 tools | application, domain | `rmcp`, `serde`, `serde_json`, `tokio`, `tracing` |
-| `curved-cli` | parser, static help, output | application, domain | `clap`, `serde_json`, `tokio` |
+| `curved-cli` | parser, static help, output | application, domain | `serde`, `serde_json`, `tokio` |
 | `curved-composition` | `Config`, wiring, shutdown, entrypoints | all adapters | `dotenvy`, `tokio`, `tracing-subscriber`, `thiserror` |
 | `curved` (bin) | argv dispatch | composition | `anyhow`, `tokio` |
 
 D1 rationale: `migrate` is already a CLI verb (`src/adapters/cli/help.ts:55-62`),
 so `serve`, `mcp`, `healthcheck`, `version`, and `hmac` are additive; dispatch
-happens before CLI parsing so MCP stdio never sees clap output. Rejected: three
+happens before CLI parsing so MCP stdio never sees parser output. Rejected: three
 binaries (duplicate config, pool,
 tracing, shutdown) and one crate with modules (Cargo cannot forbid a backward
 module import). Workspace lints: `unsafe_code = "forbid"`, clippy `all = "warn"`,
@@ -74,7 +74,6 @@ Major pins; exact patches resolved once and locked. MSRV floor 1.88 (edition 202
 | `tower` | 0.5 | http, tests | `oneshot`, middleware | none |
 | `tower-http` | 0.6 | http | `TraceLayer`, timeout | `RequestBodyLimitLayer` (1 MiB overrun must stay 400 `validation`, not 413) |
 | `sqlx` | 0.8 | postgres, testing | pool, transactions, `FromRow`, `PgListener` | `tokio-postgres` + `deadpool`, `diesel` |
-| `clap` | 4.5 | cli | token/flag parsing only | clap default help/error rendering (breaks pinned text), `argh` |
 | `serde`, `serde_json` | 1 | domain, adapters | derives, JSON bodies, tool results | `simd-json` |
 | `thiserror` | 2 | postgres, composition | typed adapter/config errors | `anyhow` in libraries |
 | `anyhow` | 1 | bin only | top-level reporting | `anyhow` in core crates |
@@ -178,7 +177,7 @@ test; `skills.test.ts` stays a docs gate; `test/helpers/db.ts` ->
 | Postgres | `DbError { source: sqlx::Error }` + `sqlstate()`/`constraint()` | stays in `curved-postgres`; repository maps `23505` per constraint |
 | HTTP | `HttpError::{Service, Internal}` -> `IntoResponse` | `{error:{code,message}}`, status table from `src/adapters/http/errors.ts:5-15`; internal -> 500 `internal` |
 | MCP | `run_tool` catches `ServiceError` | `isError` text `"<code>: <message>"` |
-| CLI | `CliError::{Service, Usage}` | `code: message` stderr, exit 1; usage exit 2 |
+| CLI | `CliError::{Usage, Service{code,message}, Other}` | usage block, exit 2; `code: message` stderr, exit 1; other failures verbatim, exit 1 |
 | Composition | `anyhow` at `main` only | stderr, exit 1 |
 
 SQLSTATE strings and constraint names never leave `curved-postgres`. Validation
@@ -315,7 +314,7 @@ the only place declaring the shared enums or key pattern.
 
 The scaffold ships the `curved` binary with dispatch before any CLI parsing: the
 first token selects one of the six reserved subcommands, so MCP stdio never sees
-clap output. Three subcommands are implemented and three are typed shells.
+parser output. Three subcommands are implemented and three are typed shells.
 
 - `version`: prints `<semver>+<git-sha>\n` and exits 0. The semver comes from
   `CARGO_PKG_VERSION` (currently `0.1.0`); the git sha is baked by a build
@@ -376,7 +375,7 @@ scaffold compiles no unused heavy adapter.
 | `webauthn-rs` JSON/state differs from `@simplewebauthn/browser` 14 | High: passkeys break | `WebAuthnEngine` port; recorded ceremony vector; browser acceptance; verify option shape and `deviceType`/`backedUp` mapping (`src/application/passkeys.ts:114-179`) |
 | Serialized challenge state can exceed the 1024-char check (`migrations/0006_passkeys.sql:47-48`) | High: insert failure with many credentials | Measure at scaffold; store portable state only if it fits; fail closed; no schema change |
 | `rmcp` pre-1.0 schema/validation wording drift | Medium: MCP contract mismatch | Exact pin; port `test/mcp.test.ts`; `insta` pins names, descriptions, schemas, error text |
-| CLI help/usage text pinned (`test/cli.test.ts:396-470`) | Medium: clap defaults differ | Keep `help.rs`; clap parses only; map errors to existing messages; snapshots |
+| CLI help/usage text pinned (`test/cli.test.ts:396-470`) | Medium: tokenizer drift | Keep `help.rs`; literal tokenizer port; map errors to existing messages; snapshots |
 | HTTP 404/405, trailing slash, empty key, 1 MiB body | Medium: API drift | Manual dispatcher; no body-limit layer; port every HTTP assertion |
 | Cancellation leaks a transaction; `sqlx` maps `int8`/`timestamptz`/`date::text`/`bytea`/`text[]` differently | Medium: leak or JSON drift | Commit/rollback guard, `Drop` rollback, cancelled-future and golden JSON tests; preserve `::int`/`::text` and ISO millis via `chrono` |
 | Allowlist rots or MCP writes stdout | Medium/High | `xtask arch` fails closed; logs stderr only; process-output tests |
@@ -392,4 +391,4 @@ against Rust. The generator plus byte-exact `--check` is the fence.
 - `rmcp` pin (no `schemars`): the 12 tool input schemas are raw JSON literals
   compared byte-for-byte against `tools/list`; record any MCP input-validation
   wording delta from the zod SDK before declaring the port complete.
-- Clap expresses `name...`, `--body-file` exclusivity, and `--priority none` without changing pinned messages; otherwise hand-port that parser.
+- The literal tokenizer expresses `name...`, `--body-file` exclusivity, and `--priority none` without changing pinned messages.

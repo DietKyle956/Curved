@@ -8,6 +8,9 @@ publish.workspace = true
 [dependencies]
 curved-application = { workspace = true }
 curved-domain = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
 
 [lints]
 workspace = true

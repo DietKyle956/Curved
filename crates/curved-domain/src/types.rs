@@ -65,8 +65,10 @@ pub struct Project {
 }
 
 /// The five issue-status counters, always all present.
+///
+/// The wire keys are the issue-status strings themselves (`in_progress`,
+/// `in_review`), so this type keeps its field names rather than camel-casing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ByStatus {
     pub backlog: i64,
     pub todo: i64,

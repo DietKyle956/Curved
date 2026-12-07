@@ -16,6 +16,19 @@ fn main() -> ExitCode {
     };
 
     let command = command.as_os_str();
+
+    // A help request belongs to the CLI's help renderer even when the first
+    // word is a reserved subcommand, so `curved migrate --help` prints the
+    // frozen help instead of migrating.
+    let help_requested = command == OsStr::new("help")
+        || args
+            .iter()
+            .skip(1)
+            .any(|argument| argument == OsStr::new("--help") || argument == OsStr::new("-h"));
+    if help_requested {
+        return run_cli(&args[1..]);
+    }
+
     if command == OsStr::new("version") {
         println!("{}", version_line());
         ExitCode::SUCCESS
