@@ -26,7 +26,7 @@ fn main() -> ExitCode {
     } else if command == OsStr::new("serve") {
         serve::run()
     } else if command == OsStr::new("migrate") {
-        migrate::run()
+        migrate::run(&args[2..])
     } else if command == OsStr::new("mcp") {
         mcp::run()
     } else {

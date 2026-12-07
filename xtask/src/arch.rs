@@ -192,7 +192,7 @@ fn rule_for(crate_name: &str) -> Option<Rule> {
         },
         "curved-testing" => Rule {
             internal: &["curved-domain", "curved-application", "curved-crypto", "curved-postgres"],
-            external: &["sqlx", "tokio", "tempfile", "serde_json"],
+            external: &["async-trait", "sqlx", "tokio", "tempfile", "serde_json"],
             dev_external: &[],
         },
         "curved" => Rule {

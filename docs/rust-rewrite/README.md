@@ -2,7 +2,7 @@
 
 Purpose: plan the replacement of Curved's TypeScript CLI and backend with a Rust binary while the Postgres schema, the React SPA, and every public contract stay fixed. These documents are the decision record and lookup tables; the Rust workspace scaffold now exists, but the TypeScript CLI and server remain the running product.
 
-Status: scaffolded. The agreed decision record and delivery plan is [`SPEC.md`](SPEC.md). Read it first. The numbered annexes are the detailed evidence and lookup tables behind it, in the order they are listed below. Where an annex conflict is resolved, the spec states the decision and records the contradiction in its Further Notes.
+Status: core ported. The domain, application ports and use cases, Postgres repositories and transaction store, crypto helpers, LISTEN hub, and the embedded migration runner behind `curved migrate` are implemented in the Rust workspace; the CLI, HTTP server, and MCP server remain Node until their cutover slices. The agreed decision record and delivery plan is [`SPEC.md`](SPEC.md). Read it first. The numbered annexes are the detailed evidence and lookup tables behind it, in the order they are listed below. Where an annex conflict is resolved, the spec states the decision and records the contradiction in its Further Notes.
 
 | Document | Contents |
 |---|---|
