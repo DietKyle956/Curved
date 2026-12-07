@@ -1,6 +1,6 @@
-//! `issue` commands: add, list, and show. Ported from `runIssueCommand` and
-//! its helpers in `src/adapters/cli/cli.ts`. Every other issue subcommand is
-//! still unimplemented in this slice.
+//! `issue` commands: add, list, and show, plus dispatch for the write verbs in
+//! the sibling `issue_*` modules. Ported from `runIssueCommand` and its
+//! helpers in `src/adapters/cli/cli.ts`.
 
 use curved_application::use_cases::agents::authenticate_agent;
 use curved_application::use_cases::issues::{
@@ -14,17 +14,10 @@ use crate::deps::CliDeps;
 use crate::error::{CliError, CliResult};
 use crate::output;
 
-/// Subcommands that exist in the Node CLI but are not ported yet.
-const UNIMPLEMENTED: [&str; 10] = [
-    "edit", "label", "comment", "block", "unblock", "relate", "unrelate", "spec", "unspec", "move",
-];
-
+/// Subcommands that exist in the Node CLI and are dispatched here. The write
+/// verbs live in their own modules under `commands/issue_*`.
 const SUPPORTED: &str =
     "add, edit, list, label, comment, block, unblock, relate, unrelate, spec, unspec, show, move";
-
-fn unimplemented() -> CliError {
-    CliError::Other("curved: the Rust CLI is not implemented yet".to_string())
-}
 
 #[derive(Debug, Default)]
 struct IssueAddFlags {
@@ -246,9 +239,18 @@ pub fn run(
 ) -> CliResult<()> {
     match subcommand {
         Some("add") => run_add(rest, json, deps, runtime),
+        Some("edit") => crate::commands::issue_edit::run(rest, json, deps, runtime),
         Some("list") => run_list(rest, json, deps, runtime),
+        Some("label") => crate::commands::issue_label::run(rest, json, deps, runtime),
+        Some("comment") => crate::commands::issue_comment::run(rest, json, deps, runtime),
+        Some("block") => crate::commands::issue_block::run_block(rest, json, deps, runtime),
+        Some("unblock") => crate::commands::issue_block::run_unblock(rest, json, deps, runtime),
+        Some("relate") => crate::commands::issue_relate::run_relate(rest, json, deps, runtime),
+        Some("unrelate") => crate::commands::issue_relate::run_unrelate(rest, json, deps, runtime),
+        Some("spec") => crate::commands::issue_spec::run_spec(rest, json, deps, runtime),
+        Some("unspec") => crate::commands::issue_spec::run_unspec(rest, json, deps, runtime),
         Some("show") => run_show(rest, json, deps, runtime),
-        Some(name) if UNIMPLEMENTED.contains(&name) => Err(unimplemented()),
+        Some("move") => crate::commands::issue_move::run(rest, json, deps, runtime),
         Some(other) => Err(CliError::Usage(format!(
             "unknown issue subcommand \"{other}\""
         ))),

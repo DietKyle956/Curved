@@ -372,11 +372,14 @@ Migration semantics must match exactly: `schema_migrations`, advisory lock
 ### Implemented slices
 
 `project` (add/list/show/edit/archive/restore/delete), `feature`
-(add/list/move), and `issue` add/list/show are implemented in `curved-cli`.
-The remaining issue write commands and the agent queue stay on the temporary
-not-implemented path until their slices land. `crates/curved/tests/cli_project_feature.rs`
-and `crates/curved/tests/cli_issue_read.rs` pin the binary contract, and the
-existing parity corpus replayed through `CURVED_CLI_BIN` pins the golden steps.
+(add/list/move), and every `issue` verb (add, edit, list, label, comment,
+block, unblock, relate, unrelate, spec, unspec, show, move) are implemented in
+`curved-cli`. The agent queue (`ready`, `claim`, `review`, `release`,
+`git-branch`) and `agent add` still take the not-implemented path until their
+slices land. `crates/curved/tests/cli_project_feature.rs`,
+`cli_issue_read.rs`, and `cli_issue_write_*.rs` pin the binary contract, and
+the existing parity corpus replayed through `CURVED_CLI_BIN` pins the golden
+steps.
 
 ## 9. Verification architecture
 
@@ -482,7 +485,12 @@ No test exercises `migrate` or a live DB failure; add goldens/integration tests.
   cannot. Choose embed, `CURVED_MIGRATIONS_DIR`, or an install path, and keep
   the ledger/lock identical.
 - **Timestamp precision** and **JSON key order** with `serde(flatten)`.
-- **`Number()`/`trim()`/UTF-16 length** edge cases.
+- **`Number()`/`trim()`/UTF-16 length** edge cases. `issue edit` carries
+  priority as `i64`, so representable integers reach the service and keep
+  Node's check order (actor and title before the range error), while fractions,
+  specials, and values beyond `i64` are rejected in the CLI because the wire
+  type cannot carry them; `js_number_display` matches `String(number)`,
+  including exponential notation above 1e21 and below 1e-6.
 - **`.env` compatibility** and no-override precedence.
 - **EPIPE/broken pipes** and driver error text vs Node's one-line message.
 - **Token RNG** must be an OS CSPRNG.

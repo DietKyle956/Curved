@@ -1,0 +1,272 @@
+//! Binary-level contract for `issue edit`.
+//!
+//! Every case drives the real `curved` binary against a freshly migrated
+//! throwaway database with a cleared environment, so inherited `PORT`, tokens,
+//! and git settings cannot change the result. Assertions pin the human
+//! confirmation line, canonical keys, the JSON key order, the no-field and
+//! priority validation messages, the human-only actor rule, the usage
+//! failures, and the fact that field edits append no timeline event.
+
+use std::process::{Command, Output};
+
+use curved_testing::TestDb;
+
+/// Runs the real binary with a cleared environment plus the two values the
+/// CLI reads: the throwaway database and an empty agent token.
+fn curved(db: &TestDb, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_curved"))
+        .args(args)
+        .env_clear()
+        .env("DATABASE_URL", db.url())
+        .env("CURVED_AGENT_TOKEN", "")
+        .output()
+        .expect("run curved")
+}
+
+fn text(bytes: &[u8]) -> &str {
+    std::str::from_utf8(bytes).expect("process output is UTF-8")
+}
+
+fn exit_code(output: &Output) -> i32 {
+    output.status.code().expect("process exited normally")
+}
+
+/// Asserts success with an empty stderr and returns stdout.
+fn ok(db: &TestDb, args: &[&str]) -> String {
+    let output = curved(db, args);
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "curved {args:?} failed: {}",
+        text(&output.stderr)
+    );
+    assert_eq!(text(&output.stderr), "", "curved {args:?} wrote to stderr");
+    text(&output.stdout).to_owned()
+}
+
+/// Asserts a specific failure code with an empty stdout and returns stderr.
+fn fail(db: &TestDb, args: &[&str], code: i32) -> String {
+    let output = curved(db, args);
+    assert_eq!(exit_code(&output), code, "curved {args:?} exit code");
+    assert_eq!(
+        text(&output.stdout),
+        "",
+        "curved {args:?} wrote to stdout on error"
+    );
+    text(&output.stderr).to_owned()
+}
+
+fn parse_json(output: &str) -> serde_json::Value {
+    serde_json::from_str(output).expect("output is JSON")
+}
+
+fn object_keys(value: &serde_json::Value) -> Vec<&str> {
+    value
+        .as_object()
+        .expect("value is an object")
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+
+/// A usage failure: exit 2, no stdout, and the message followed by the global
+/// usage block.
+fn assert_usage(db: &TestDb, args: &[&str], message: &str) {
+    let stderr = fail(db, args, 2);
+    let expected = format!("{message}\n\nUsage: curved <command> [options]\n");
+    assert!(
+        stderr.starts_with(&expected),
+        "curved {args:?} usage output: {stderr:?}"
+    );
+}
+
+/// The wire key order of one issue object.
+const ISSUE_KEYS: [&str; 19] = [
+    "id",
+    "key",
+    "projectId",
+    "projectKey",
+    "number",
+    "title",
+    "description",
+    "status",
+    "isSpec",
+    "allowedTransitions",
+    "priority",
+    "parentId",
+    "parentKey",
+    "blockedReason",
+    "claimedBy",
+    "labels",
+    "relations",
+    "createdAt",
+    "updatedAt",
+];
+
+#[tokio::test]
+async fn issue_edit_contract() {
+    let db = TestDb::create("cli_issue_write_edit")
+        .await
+        .expect("create test database");
+
+    assert_eq!(
+        ok(&db, &["project", "add", "TAC", "Tac"]),
+        "created project TAC (Tac)\n"
+    );
+    assert_eq!(
+        ok(&db, &["issue", "add", "TAC", "First", "issue"]),
+        "created issue TAC-1 (First issue)\n"
+    );
+    assert_eq!(
+        ok(&db, &["issue", "add", "TAC", "Second", "issue"]),
+        "created issue TAC-2 (Second issue)\n"
+    );
+
+    // 1. Usage failures: the parser rejects unknowns and arity mistakes before
+    //    the service runs.
+    assert_usage(&db, &["issue", "edit"], "issue edit requires <KEY>");
+    assert_usage(
+        &db,
+        &["issue", "edit", "TAC-1", "TAC-2", "--title", "X"],
+        "issue edit accepts exactly one KEY argument",
+    );
+    assert_usage(
+        &db,
+        &["issue", "edit", "TAC-1", "--bogus"],
+        "unknown option \"--bogus\"",
+    );
+    assert_usage(
+        &db,
+        &["issue", "edit", "TAC-1", "--title"],
+        "--title requires a value",
+    );
+
+    // 2. No field flag reaches the service, which rejects an empty edit.
+    assert_eq!(
+        fail(&db, &["issue", "edit", "TAC-1"], 1),
+        "validation: at least one of title, description, priority, or spec is required\n"
+    );
+
+    // 3. Priority is converted like `Number()` and then range checked, so the
+    //    error prints the converted value.
+    assert_eq!(
+        fail(&db, &["issue", "edit", "TAC-1", "--priority", "1.5"], 1),
+        "validation: issue priority must be an integer between 1 and 4, got \"1.5\"\n"
+    );
+    assert_eq!(
+        fail(&db, &["issue", "edit", "TAC-1", "--priority", "9"], 1),
+        "validation: issue priority must be an integer between 1 and 4, got \"9\"\n"
+    );
+    // An out-of-range integer reaches the service, so Node's check order holds:
+    // the actor refusal wins over the priority range error.
+    assert_eq!(
+        fail(
+            &db,
+            &[
+                "issue",
+                "edit",
+                "TAC-1",
+                "--priority",
+                "9",
+                "--actor",
+                "agent",
+                "--agent",
+                "bot",
+            ],
+            1,
+        ),
+        "forbidden_transition: actor \"agent\" may not edit issue \"TAC-1\"\n"
+    );
+    // JavaScript switches to exponential notation above 1e21 and adds the
+    // explicit plus sign; the unwrapped value cannot reach the wire type.
+    assert_eq!(
+        fail(&db, &["issue", "edit", "TAC-1", "--priority", "1e21"], 1),
+        "validation: issue priority must be an integer between 1 and 4, got \"1e+21\"\n"
+    );
+
+    // 4. Edits are human only; the raw actor/agent flags reach the service and
+    //    are refused there regardless of the credentials in the environment.
+    assert_eq!(
+        fail(
+            &db,
+            &[
+                "issue", "edit", "TAC-1", "--actor", "agent", "--agent", "bot",
+            ],
+            1,
+        ),
+        "forbidden_transition: actor \"agent\" may not edit issue \"TAC-1\"\n"
+    );
+
+    // 5. A title edit reports the canonical key even when given padded.
+    assert_eq!(
+        ok(&db, &["issue", "edit", "TAC-001", "--title", "Renamed"]),
+        "updated issue TAC-1\n"
+    );
+    let edited = parse_json(&ok(&db, &["--json", "issue", "show", "TAC-1"]));
+    assert_eq!(edited["key"], "TAC-1");
+    assert_eq!(edited["title"], "Renamed");
+
+    // 6. A description edit is visible on the show surface.
+    assert_eq!(
+        ok(
+            &db,
+            &["issue", "edit", "TAC-1", "--description", "New body"],
+        ),
+        "updated issue TAC-1\n"
+    );
+    let edited = parse_json(&ok(&db, &["--json", "issue", "show", "TAC-1"]));
+    assert_eq!(edited["description"], "New body");
+
+    // 7. A priority edit accepts hex like `Number()` did and is visible.
+    assert_eq!(
+        ok(&db, &["issue", "edit", "TAC-1", "--priority", "0x2"]),
+        "updated issue TAC-1\n"
+    );
+    let edited = parse_json(&ok(&db, &["--json", "issue", "show", "TAC-1"]));
+    assert_eq!(edited["priority"], 2);
+
+    // 8. Repeated flags: the last occurrence wins; flags may follow the KEY.
+    assert_eq!(
+        ok(
+            &db,
+            &[
+                "issue", "edit", "--title", "Ignored", "TAC-2", "--title", "Chosen"
+            ],
+        ),
+        "updated issue TAC-2\n"
+    );
+    let second = parse_json(&ok(&db, &["--json", "issue", "show", "TAC-2"]));
+    assert_eq!(second["title"], "Chosen");
+
+    // 9. JSON edit output is the Issue itself, in the pinned wire key order.
+    let edit_json = ok(
+        &db,
+        &["--json", "issue", "edit", "TAC-2", "--priority", "4"],
+    );
+    let edited = parse_json(&edit_json);
+    assert_eq!(object_keys(&edited), ISSUE_KEYS, "issue wire key order");
+    assert_eq!(edited["key"], "TAC-2");
+    assert_eq!(edited["title"], "Chosen");
+    assert_eq!(edited["priority"], 4);
+
+    // 10. Field edits are not history: still one `created` event, and the
+    //     human show block keeps a single timeline row.
+    let shown = parse_json(&ok(&db, &["--json", "issue", "show", "TAC-1"]));
+    let events = shown["events"].as_array().expect("events is an array");
+    assert_eq!(events.len(), 1, "field edits append no event");
+    assert_eq!(events[0]["kind"], "created");
+    let human = ok(&db, &["issue", "show", "TAC-1"]);
+    let lines: Vec<&str> = human.lines().collect();
+    assert_eq!(lines.len(), 18, "show block line count: {human:?}");
+    assert_eq!(lines[16], "timeline:");
+    assert_eq!(lines[17].split('\t').next(), Some("1"));
+    assert_eq!(lines[4], "title: Renamed");
+    assert_eq!(lines[5], "description: New body");
+    assert_eq!(lines[3], "priority: 2");
+
+    // 11. Unknown keys still fail after a successful parse.
+    assert_eq!(
+        fail(&db, &["issue", "edit", "TAC-009", "--title", "X"], 1),
+        "not_found: issue \"TAC-9\" not found\n"
+    );
+}
