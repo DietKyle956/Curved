@@ -1,0 +1,764 @@
+{
+  "requests": [
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"actor\": {\n    \"type\": \"human\",\n    \"name\": null\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "me.human-bearer",
+      "method": "GET",
+      "path": "/api/me",
+      "status": 200
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"actor\": {\n    \"type\": \"agent\",\n    \"name\": \"alice\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "me.agent",
+      "method": "GET",
+      "path": "/api/me",
+      "status": 200
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_authenticated\",\n    \"message\": \"authentication required\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "me.unauthenticated",
+      "method": "GET",
+      "path": "/api/me",
+      "status": 401
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"actor\": {\n    \"type\": \"human\",\n    \"name\": null\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "set-cookie": [
+          "curved_session=<nonce>; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000"
+        ]
+      },
+      "id": "session.login",
+      "method": "POST",
+      "path": "/api/session",
+      "status": 200
+    },
+    {
+      "auth": "human-cookie",
+      "body": "{\n  \"projects\": [\n    {\n      \"id\": 2,\n      \"key\": \"DEL\",\n      \"name\": \"Delete me\",\n      \"summary\": \"\",\n      \"description\": \"\",\n      \"status\": \"planned\",\n      \"priority\": null,\n      \"startDate\": null,\n      \"targetDate\": null,\n      \"archivedAt\": null,\n      \"nextNumber\": 1,\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\",\n      \"progress\": {\n        \"total\": 0,\n        \"done\": 0,\n        \"byStatus\": {\n          \"backlog\": 0,\n          \"todo\": 0,\n          \"in_progress\": 0,\n          \"in_review\": 0,\n          \"done\": 0\n        }\n      }\n    },\n    {\n      \"id\": 1,\n      \"key\": \"TAC\",\n      \"name\": \"Tactics\",\n      \"summary\": \"\",\n      \"description\": \"\",\n      \"status\": \"planned\",\n      \"priority\": null,\n      \"startDate\": null,\n      \"targetDate\": null,\n      \"archivedAt\": null,\n      \"nextNumber\": 4,\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\",\n      \"progress\": {\n        \"total\": 3,\n        \"done\": 0,\n        \"byStatus\": {\n          \"backlog\": 0,\n          \"todo\": 3,\n          \"in_progress\": 0,\n          \"in_review\": 0,\n          \"done\": 0\n        }\n      }\n    }\n  ]\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.list.cookie",
+      "method": "GET",
+      "path": "/api/projects",
+      "status": 200
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"projects\": [\n    {\n      \"id\": 2,\n      \"key\": \"DEL\",\n      \"name\": \"Delete me\",\n      \"summary\": \"\",\n      \"description\": \"\",\n      \"status\": \"planned\",\n      \"priority\": null,\n      \"startDate\": null,\n      \"targetDate\": null,\n      \"archivedAt\": null,\n      \"nextNumber\": 1,\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\",\n      \"progress\": {\n        \"total\": 0,\n        \"done\": 0,\n        \"byStatus\": {\n          \"backlog\": 0,\n          \"todo\": 0,\n          \"in_progress\": 0,\n          \"in_review\": 0,\n          \"done\": 0\n        }\n      }\n    },\n    {\n      \"id\": 1,\n      \"key\": \"TAC\",\n      \"name\": \"Tactics\",\n      \"summary\": \"\",\n      \"description\": \"\",\n      \"status\": \"planned\",\n      \"priority\": null,\n      \"startDate\": null,\n      \"targetDate\": null,\n      \"archivedAt\": null,\n      \"nextNumber\": 4,\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\",\n      \"progress\": {\n        \"total\": 3,\n        \"done\": 0,\n        \"byStatus\": {\n          \"backlog\": 0,\n          \"todo\": 3,\n          \"in_progress\": 0,\n          \"in_review\": 0,\n          \"done\": 0\n        }\n      }\n    }\n  ]\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.list.agent",
+      "method": "GET",
+      "path": "/api/projects",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"projects\": [\n    {\n      \"id\": 2,\n      \"key\": \"DEL\",\n      \"name\": \"Delete me\",\n      \"summary\": \"\",\n      \"description\": \"\",\n      \"status\": \"planned\",\n      \"priority\": null,\n      \"startDate\": null,\n      \"targetDate\": null,\n      \"archivedAt\": null,\n      \"nextNumber\": 1,\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\",\n      \"progress\": {\n        \"total\": 0,\n        \"done\": 0,\n        \"byStatus\": {\n          \"backlog\": 0,\n          \"todo\": 0,\n          \"in_progress\": 0,\n          \"in_review\": 0,\n          \"done\": 0\n        }\n      }\n    },\n    {\n      \"id\": 1,\n      \"key\": \"TAC\",\n      \"name\": \"Tactics\",\n      \"summary\": \"\",\n      \"description\": \"\",\n      \"status\": \"planned\",\n      \"priority\": null,\n      \"startDate\": null,\n      \"targetDate\": null,\n      \"archivedAt\": null,\n      \"nextNumber\": 4,\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\",\n      \"progress\": {\n        \"total\": 3,\n        \"done\": 0,\n        \"byStatus\": {\n          \"backlog\": 0,\n          \"todo\": 3,\n          \"in_progress\": 0,\n          \"in_review\": 0,\n          \"done\": 0\n        }\n      }\n    }\n  ]\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.list.include-archived",
+      "method": "GET",
+      "path": "/api/projects?includeArchived=true",
+      "status": 200
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_authenticated\",\n    \"message\": \"authentication required\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.list.unauthenticated",
+      "method": "GET",
+      "path": "/api/projects",
+      "status": 401
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"project\": {\n    \"id\": 3,\n    \"key\": \"OPS\",\n    \"name\": \"Operations\",\n    \"summary\": \"\",\n    \"description\": \"\",\n    \"status\": \"planned\",\n    \"priority\": null,\n    \"startDate\": null,\n    \"targetDate\": null,\n    \"archivedAt\": null,\n    \"nextNumber\": 1,\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\",\n    \"progress\": {\n      \"total\": 0,\n      \"done\": 0,\n      \"byStatus\": {\n        \"backlog\": 0,\n        \"todo\": 0,\n        \"in_progress\": 0,\n        \"in_review\": 0,\n        \"done\": 0\n      }\n    }\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.create.human",
+      "method": "POST",
+      "path": "/api/projects",
+      "status": 201
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"error\": {\n    \"code\": \"forbidden_transition\",\n    \"message\": \"this action is restricted to humans\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.create.agent",
+      "method": "POST",
+      "path": "/api/projects",
+      "status": 403
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"duplicate\",\n    \"message\": \"project key \\\"TAC\\\" already exists\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.create.duplicate",
+      "method": "POST",
+      "path": "/api/projects",
+      "status": 409
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"validation\",\n    \"message\": \"\\\"name\\\" must be a string\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.create.missing-name",
+      "method": "POST",
+      "path": "/api/projects",
+      "status": 400
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"project\": {\n    \"id\": 1,\n    \"key\": \"TAC\",\n    \"name\": \"Tactics\",\n    \"summary\": \"\",\n    \"description\": \"\",\n    \"status\": \"planned\",\n    \"priority\": null,\n    \"startDate\": null,\n    \"targetDate\": null,\n    \"archivedAt\": null,\n    \"nextNumber\": 4,\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\",\n    \"progress\": {\n      \"total\": 3,\n      \"done\": 0,\n      \"byStatus\": {\n        \"backlog\": 0,\n        \"todo\": 3,\n        \"in_progress\": 0,\n        \"in_review\": 0,\n        \"done\": 0\n      }\n    }\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.get.human",
+      "method": "GET",
+      "path": "/api/projects/TAC",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_found\",\n    \"message\": \"project \\\"NOPE\\\" not found\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.get.unknown",
+      "method": "GET",
+      "path": "/api/projects/NOPE",
+      "status": 404
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"validation\",\n    \"message\": \"at least one project field is required\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.patch.empty",
+      "method": "PATCH",
+      "path": "/api/projects/TAC",
+      "status": 400
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"validation\",\n    \"message\": \"a project key cannot change\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.patch.key",
+      "method": "PATCH",
+      "path": "/api/projects/TAC",
+      "status": 400
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"project\": {\n    \"id\": 1,\n    \"key\": \"TAC\",\n    \"name\": \"Tactics Updated\",\n    \"summary\": \"\",\n    \"description\": \"\",\n    \"status\": \"planned\",\n    \"priority\": null,\n    \"startDate\": null,\n    \"targetDate\": null,\n    \"archivedAt\": null,\n    \"nextNumber\": 4,\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\",\n    \"progress\": {\n      \"total\": 3,\n      \"done\": 0,\n      \"byStatus\": {\n        \"backlog\": 0,\n        \"todo\": 3,\n        \"in_progress\": 0,\n        \"in_review\": 0,\n        \"done\": 0\n      }\n    }\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.patch.human",
+      "method": "PATCH",
+      "path": "/api/projects/TAC",
+      "status": 200
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"error\": {\n    \"code\": \"forbidden_transition\",\n    \"message\": \"this action is restricted to humans\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.patch.agent",
+      "method": "PATCH",
+      "path": "/api/projects/TAC",
+      "status": 403
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"validation\",\n    \"message\": \"deleting project \\\"DEL\\\" requires the same key as confirmKey\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.delete.confirm-mismatch",
+      "method": "DELETE",
+      "path": "/api/projects/DEL",
+      "status": 400
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"error\": {\n    \"code\": \"forbidden_transition\",\n    \"message\": \"this action is restricted to humans\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.delete.agent",
+      "method": "DELETE",
+      "path": "/api/projects/DEL",
+      "status": 403
+    },
+    {
+      "auth": "human-bearer",
+      "body": "",
+      "headers": {},
+      "id": "projects.delete.human",
+      "method": "DELETE",
+      "path": "/api/projects/DEL",
+      "status": 204
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_found\",\n    \"message\": \"project \\\"DEL\\\" not found\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.delete.again",
+      "method": "DELETE",
+      "path": "/api/projects/DEL",
+      "status": 404
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"features\": []\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "features.list.human",
+      "method": "GET",
+      "path": "/api/projects/TAC/features",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"feature\": {\n    \"id\": 1,\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 1,\n    \"title\": \"Plan the work\",\n    \"description\": \"First plan\",\n    \"status\": \"planned\",\n    \"allowedTransitions\": [\n      \"in_progress\"\n    ],\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "features.create.human",
+      "method": "POST",
+      "path": "/api/projects/TAC/features",
+      "status": 201
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"feature\": {\n    \"id\": 1,\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 1,\n    \"title\": \"Plan the work\",\n    \"description\": \"First plan\",\n    \"status\": \"in_progress\",\n    \"allowedTransitions\": [\n      \"planned\",\n      \"done\"\n    ],\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "features.move.human",
+      "method": "PATCH",
+      "path": "/api/projects/TAC/features/1",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"feature\": {\n    \"id\": 1,\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 1,\n    \"title\": \"Plan the work\",\n    \"description\": \"First plan\",\n    \"status\": \"planned\",\n    \"allowedTransitions\": [\n      \"in_progress\"\n    ],\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "features.move.back",
+      "method": "PATCH",
+      "path": "/api/projects/TAC/features/1",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"illegal_transition\",\n    \"message\": \"feature F1 cannot move from \\\"planned\\\" to \\\"done\\\"\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "features.move.illegal",
+      "method": "PATCH",
+      "path": "/api/projects/TAC/features/1",
+      "status": 409
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"error\": {\n    \"code\": \"forbidden_transition\",\n    \"message\": \"this action is restricted to humans\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "features.move.agent",
+      "method": "PATCH",
+      "path": "/api/projects/TAC/features/1",
+      "status": 403
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_found\",\n    \"message\": \"feature F99 not found in project \\\"TAC\\\"\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "features.move.unknown",
+      "method": "PATCH",
+      "path": "/api/projects/TAC/features/99",
+      "status": 404
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issue\": {\n    \"id\": 4,\n    \"key\": \"TAC-4\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 4,\n    \"title\": \"First issue\",\n    \"description\": \"A first issue\",\n    \"status\": \"backlog\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"todo\"\n    ],\n    \"priority\": 2,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.create.human",
+      "method": "POST",
+      "path": "/api/issues",
+      "status": 201
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"issue\": {\n    \"id\": 5,\n    \"key\": \"TAC-5\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 5,\n    \"title\": \"Agent issue\",\n    \"description\": \"\",\n    \"status\": \"backlog\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [],\n    \"priority\": 3,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.create.agent",
+      "method": "POST",
+      "path": "/api/issues",
+      "status": 201
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"error\": {\n    \"code\": \"forbidden_transition\",\n    \"message\": \"actor \\\"agent\\\" may not create a spec issue\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.create.spec-agent",
+      "method": "POST",
+      "path": "/api/issues",
+      "status": 403
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"validation\",\n    \"message\": \"\\\"title\\\" must be a string\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.create.missing-title",
+      "method": "POST",
+      "path": "/api/issues",
+      "status": 400
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issues\": [\n    {\n      \"id\": 1,\n      \"key\": \"TAC-1\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 1,\n      \"title\": \"Blocked work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"backlog\",\n        \"in_progress\"\n      ],\n      \"priority\": 1,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 2,\n      \"key\": \"TAC-2\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 2,\n      \"title\": \"Review work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"backlog\",\n        \"in_progress\"\n      ],\n      \"priority\": 2,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 3,\n      \"key\": \"TAC-3\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 3,\n      \"title\": \"Release work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"backlog\",\n        \"in_progress\"\n      ],\n      \"priority\": 3,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 4,\n      \"key\": \"TAC-4\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 4,\n      \"title\": \"First issue\",\n      \"description\": \"A first issue\",\n      \"status\": \"backlog\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"todo\"\n      ],\n      \"priority\": 2,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 5,\n      \"key\": \"TAC-5\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 5,\n      \"title\": \"Agent issue\",\n      \"description\": \"\",\n      \"status\": \"backlog\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"todo\"\n      ],\n      \"priority\": 3,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    }\n  ]\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.list.human",
+      "method": "GET",
+      "path": "/api/issues",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issues\": [\n    {\n      \"id\": 1,\n      \"key\": \"TAC-1\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 1,\n      \"title\": \"Blocked work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"backlog\",\n        \"in_progress\"\n      ],\n      \"priority\": 1,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 2,\n      \"key\": \"TAC-2\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 2,\n      \"title\": \"Review work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"backlog\",\n        \"in_progress\"\n      ],\n      \"priority\": 2,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 3,\n      \"key\": \"TAC-3\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 3,\n      \"title\": \"Release work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"backlog\",\n        \"in_progress\"\n      ],\n      \"priority\": 3,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 4,\n      \"key\": \"TAC-4\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 4,\n      \"title\": \"First issue\",\n      \"description\": \"A first issue\",\n      \"status\": \"backlog\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"todo\"\n      ],\n      \"priority\": 2,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 5,\n      \"key\": \"TAC-5\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 5,\n      \"title\": \"Agent issue\",\n      \"description\": \"\",\n      \"status\": \"backlog\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"todo\"\n      ],\n      \"priority\": 3,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    }\n  ]\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.list.filter",
+      "method": "GET",
+      "path": "/api/issues?project=TAC",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"validation\",\n    \"message\": \"project key \\\"bad\\\" must match ^[A-Z][A-Z0-9]{1,9}$\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.list.malformed-project",
+      "method": "GET",
+      "path": "/api/issues?project=bad",
+      "status": 400
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_found\",\n    \"message\": \"project \\\"ZZZ\\\" not found\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.list.unknown-project",
+      "method": "GET",
+      "path": "/api/issues?project=ZZZ",
+      "status": 404
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issue\": {\n    \"id\": 4,\n    \"key\": \"TAC-4\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 4,\n    \"title\": \"First issue\",\n    \"description\": \"A first issue\",\n    \"status\": \"backlog\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"todo\"\n    ],\n    \"priority\": 2,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  },\n  \"events\": [\n    {\n      \"id\": 4,\n      \"issueId\": 4,\n      \"kind\": \"created\",\n      \"actorType\": \"human\",\n      \"fromStatus\": null,\n      \"toStatus\": \"backlog\",\n      \"body\": null,\n      \"createdAt\": \"<timestamp>\"\n    }\n  ],\n  \"children\": []\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.get.padded",
+      "method": "GET",
+      "path": "/api/issues/TAC-0004",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_found\",\n    \"message\": \"issue \\\"NOPE-1\\\" not found\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.get.unknown",
+      "method": "GET",
+      "path": "/api/issues/NOPE-1",
+      "status": 404
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issue\": {\n    \"id\": 4,\n    \"key\": \"TAC-4\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 4,\n    \"title\": \"First issue updated\",\n    \"description\": \"A first issue\",\n    \"status\": \"backlog\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"todo\"\n    ],\n    \"priority\": 2,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.patch.human",
+      "method": "PATCH",
+      "path": "/api/issues/TAC-4",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"validation\",\n    \"message\": \"an issue's project cannot change\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.patch.project",
+      "method": "PATCH",
+      "path": "/api/issues/TAC-4",
+      "status": 400
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"error\": {\n    \"code\": \"forbidden_transition\",\n    \"message\": \"this action is restricted to humans\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.patch.agent",
+      "method": "PATCH",
+      "path": "/api/issues/TAC-4",
+      "status": 403
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issue\": {\n    \"id\": 4,\n    \"key\": \"TAC-4\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 4,\n    \"title\": \"First issue updated\",\n    \"description\": \"A first issue\",\n    \"status\": \"backlog\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"todo\"\n    ],\n    \"priority\": 2,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [\n      \"bug\",\n      \"ui\"\n    ],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.labels.human",
+      "method": "POST",
+      "path": "/api/issues/TAC-4/labels",
+      "status": 200
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"error\": {\n    \"code\": \"forbidden_transition\",\n    \"message\": \"this action is restricted to humans\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.labels.agent",
+      "method": "POST",
+      "path": "/api/issues/TAC-4/labels",
+      "status": 403
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"event\": {\n    \"id\": 7,\n    \"issueId\": 4,\n    \"kind\": \"comment\",\n    \"actorType\": \"human\",\n    \"fromStatus\": null,\n    \"toStatus\": null,\n    \"body\": \"Looks good to me\",\n    \"createdAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.comments.human",
+      "method": "POST",
+      "path": "/api/issues/TAC-4/comments",
+      "status": 201
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"validation\",\n    \"message\": \"comment body must not be empty\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.comments.blank",
+      "method": "POST",
+      "path": "/api/issues/TAC-4/comments",
+      "status": 400
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issue\": {\n    \"id\": 1,\n    \"key\": \"TAC-1\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 1,\n    \"title\": \"Blocked work\",\n    \"description\": \"\",\n    \"status\": \"todo\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"backlog\",\n      \"in_progress\"\n    ],\n    \"priority\": 1,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": [\n        \"TAC-3\"\n      ]\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.relations.add",
+      "method": "POST",
+      "path": "/api/issues/TAC-1/relations",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issue\": {\n    \"id\": 1,\n    \"key\": \"TAC-1\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 1,\n    \"title\": \"Blocked work\",\n    \"description\": \"\",\n    \"status\": \"todo\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"backlog\",\n      \"in_progress\"\n    ],\n    \"priority\": 1,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": [\n        \"TAC-3\"\n      ]\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.relations.add-duplicate",
+      "method": "POST",
+      "path": "/api/issues/TAC-1/relations",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issue\": {\n    \"id\": 1,\n    \"key\": \"TAC-1\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 1,\n    \"title\": \"Blocked work\",\n    \"description\": \"\",\n    \"status\": \"todo\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"backlog\",\n      \"in_progress\"\n    ],\n    \"priority\": 1,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.relations.remove",
+      "method": "DELETE",
+      "path": "/api/issues/TAC-1/relations/TAC-3",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issue\": {\n    \"id\": 1,\n    \"key\": \"TAC-1\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 1,\n    \"title\": \"Blocked work\",\n    \"description\": \"\",\n    \"status\": \"todo\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"backlog\",\n      \"in_progress\"\n    ],\n    \"priority\": 1,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.relations.remove-absent",
+      "method": "DELETE",
+      "path": "/api/issues/TAC-1/relations/TAC-3",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"validation\",\n    \"message\": \"issue \\\"TAC-1\\\" cannot block itself\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.relations.self",
+      "method": "POST",
+      "path": "/api/issues/TAC-1/relations",
+      "status": 400
+    },
+    {
+      "auth": "human-cookie",
+      "body": "{\n  \"ready\": [\n    {\n      \"id\": 1,\n      \"key\": \"TAC-1\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 1,\n      \"title\": \"Blocked work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"backlog\",\n        \"in_progress\"\n      ],\n      \"priority\": 1,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 2,\n      \"key\": \"TAC-2\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 2,\n      \"title\": \"Review work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"backlog\",\n        \"in_progress\"\n      ],\n      \"priority\": 2,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 3,\n      \"key\": \"TAC-3\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 3,\n      \"title\": \"Release work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"backlog\",\n        \"in_progress\"\n      ],\n      \"priority\": 3,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    }\n  ],\n  \"busy\": []\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "ready.human-cookie",
+      "method": "GET",
+      "path": "/api/ready",
+      "status": 200
+    },
+    {
+      "auth": "human-cookie",
+      "body": "{\n  \"ready\": [\n    {\n      \"id\": 1,\n      \"key\": \"TAC-1\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 1,\n      \"title\": \"Blocked work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"backlog\",\n        \"in_progress\"\n      ],\n      \"priority\": 1,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 2,\n      \"key\": \"TAC-2\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 2,\n      \"title\": \"Review work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"backlog\",\n        \"in_progress\"\n      ],\n      \"priority\": 2,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 3,\n      \"key\": \"TAC-3\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 3,\n      \"title\": \"Release work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"backlog\",\n        \"in_progress\"\n      ],\n      \"priority\": 3,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    }\n  ],\n  \"busy\": []\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "ready.human-filter",
+      "method": "GET",
+      "path": "/api/ready?project=TAC",
+      "status": 200
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"ready\": [\n    {\n      \"id\": 1,\n      \"key\": \"TAC-1\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 1,\n      \"title\": \"Blocked work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"in_progress\"\n      ],\n      \"priority\": 1,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 2,\n      \"key\": \"TAC-2\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 2,\n      \"title\": \"Review work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"in_progress\"\n      ],\n      \"priority\": 2,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 3,\n      \"key\": \"TAC-3\",\n      \"projectId\": 1,\n      \"projectKey\": \"TAC\",\n      \"number\": 3,\n      \"title\": \"Release work\",\n      \"description\": \"\",\n      \"status\": \"todo\",\n      \"isSpec\": false,\n      \"allowedTransitions\": [\n        \"in_progress\"\n      ],\n      \"priority\": 3,\n      \"parentId\": null,\n      \"parentKey\": null,\n      \"blockedReason\": null,\n      \"claimedBy\": null,\n      \"labels\": [],\n      \"relations\": {\n        \"blocks\": [],\n        \"blockedBy\": []\n      },\n      \"createdAt\": \"<timestamp>\",\n      \"updatedAt\": \"<timestamp>\"\n    }\n  ],\n  \"busy\": []\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "ready.agent",
+      "method": "GET",
+      "path": "/api/ready?project=TAC",
+      "status": 200
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"issue\": {\n    \"id\": 1,\n    \"key\": \"TAC-1\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 1,\n    \"title\": \"Blocked work\",\n    \"description\": \"\",\n    \"status\": \"in_progress\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"todo\",\n      \"in_review\"\n    ],\n    \"priority\": 1,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": \"alice\",\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "claims.next.first",
+      "method": "POST",
+      "path": "/api/claims/next?project=TAC",
+      "status": 201
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"error\": {\n    \"code\": \"agent_busy\",\n    \"message\": \"agent \\\"alice\\\" already holds issue \\\"TAC-1\\\"\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "claims.next.busy",
+      "method": "POST",
+      "path": "/api/claims/next?project=TAC",
+      "status": 409
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"forbidden_transition\",\n    \"message\": \"this action is restricted to agents\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.block.human",
+      "method": "POST",
+      "path": "/api/issues/TAC-1/block",
+      "status": 403
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"issue\": {\n    \"id\": 1,\n    \"key\": \"TAC-1\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 1,\n    \"title\": \"Blocked work\",\n    \"description\": \"\",\n    \"status\": \"todo\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"in_progress\"\n    ],\n    \"priority\": 1,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": \"Waiting on upstream\",\n    \"claimedBy\": null,\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.block.agent",
+      "method": "POST",
+      "path": "/api/issues/TAC-1/block",
+      "status": 200
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"issue\": {\n    \"id\": 2,\n    \"key\": \"TAC-2\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 2,\n    \"title\": \"Review work\",\n    \"description\": \"\",\n    \"status\": \"in_progress\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"todo\",\n      \"in_review\"\n    ],\n    \"priority\": 2,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": \"alice\",\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "claims.next.second",
+      "method": "POST",
+      "path": "/api/claims/next?project=TAC",
+      "status": 201
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"issue\": {\n    \"id\": 2,\n    \"key\": \"TAC-2\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 2,\n    \"title\": \"Review work\",\n    \"description\": \"\",\n    \"status\": \"in_review\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [],\n    \"priority\": 2,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": \"alice\",\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.transition.agent-review",
+      "method": "POST",
+      "path": "/api/issues/TAC-2/transition",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issue\": {\n    \"id\": 2,\n    \"key\": \"TAC-2\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 2,\n    \"title\": \"Review work\",\n    \"description\": \"\",\n    \"status\": \"done\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"todo\"\n    ],\n    \"priority\": 2,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": \"alice\",\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.transition.human-done",
+      "method": "POST",
+      "path": "/api/issues/TAC-2/transition",
+      "status": 200
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"issue\": {\n    \"id\": 3,\n    \"key\": \"TAC-3\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 3,\n    \"title\": \"Release work\",\n    \"description\": \"\",\n    \"status\": \"in_progress\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"todo\",\n      \"in_review\"\n    ],\n    \"priority\": 3,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": \"alice\",\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "claims.next.third",
+      "method": "POST",
+      "path": "/api/claims/next?project=TAC",
+      "status": 201
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"forbidden_transition\",\n    \"message\": \"this action is restricted to agents\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.release.human",
+      "method": "POST",
+      "path": "/api/issues/TAC-3/release",
+      "status": 403
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"issue\": {\n    \"id\": 3,\n    \"key\": \"TAC-3\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 3,\n    \"title\": \"Release work\",\n    \"description\": \"\",\n    \"status\": \"todo\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"in_progress\"\n    ],\n    \"priority\": 3,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.release.agent",
+      "method": "POST",
+      "path": "/api/issues/TAC-3/release",
+      "status": 200
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"error\": {\n    \"code\": \"no_ready_issue\",\n    \"message\": \"no ready issue is available for agent \\\"alice\\\"\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "claims.next.no-ready",
+      "method": "POST",
+      "path": "/api/claims/next?project=OPS",
+      "status": 409
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"error\": {\n    \"code\": \"forbidden_transition\",\n    \"message\": \"this action is restricted to humans\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.unblock.agent",
+      "method": "POST",
+      "path": "/api/issues/TAC-1/unblock",
+      "status": 403
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issue\": {\n    \"id\": 1,\n    \"key\": \"TAC-1\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 1,\n    \"title\": \"Blocked work\",\n    \"description\": \"\",\n    \"status\": \"todo\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"backlog\",\n      \"in_progress\"\n    ],\n    \"priority\": 1,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.unblock.human",
+      "method": "POST",
+      "path": "/api/issues/TAC-1/unblock",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issue\": {\n    \"id\": 4,\n    \"key\": \"TAC-4\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 4,\n    \"title\": \"First issue updated\",\n    \"description\": \"A first issue\",\n    \"status\": \"todo\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"backlog\",\n      \"in_progress\"\n    ],\n    \"priority\": 2,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [\n      \"bug\",\n      \"ui\"\n    ],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.transition.legal",
+      "method": "POST",
+      "path": "/api/issues/TAC-4/transition",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"illegal_transition\",\n    \"message\": \"issue \\\"TAC-4\\\" cannot move from \\\"todo\\\" to \\\"done\\\"\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "issues.transition.illegal",
+      "method": "POST",
+      "path": "/api/issues/TAC-4/transition",
+      "status": 409
+    }
+  ]
+}

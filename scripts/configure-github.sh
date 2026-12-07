@@ -2,12 +2,12 @@
 # Apply the GitHub repository settings the integration-branch workflow needs.
 #
 # `working` is the CI-gated integration branch: feature pull requests target it,
-# the `Verify` workflow is a required check, and only merge commits are allowed
-# so the released history is merge commits only. `main` is the released branch:
-# it is written only by a human promotion merge, so it carries no required
-# status checks of its own (the `working` tip is gated by the required `Verify`
-# check on its feature PRs, and the push to `main` runs `Verify` before
-# `deploy`).
+# the `Verify`, `Parity`, and `Rust` checks are required, and only merge commits
+# are allowed so the released history is merge commits only. `main` is the
+# released branch: it is written only by a human promotion merge, so it carries
+# no required status checks of its own (the `working` tip is gated by the
+# required `Verify`, `Parity`, and `Rust` checks on its feature PRs, and the
+# push to `main` runs all three before `deploy`).
 #
 # This script never creates the `working` branch. Create it once from main:
 #
@@ -32,8 +32,8 @@ Apply the GitHub settings for the integration-branch workflow:
     approve pull requests
   - Merge commits only; squash, rebase, and auto-merge disabled; head
     branches deleted on merge
-  - `working` protection: required `Verify` check, no force pushes, no
-    deletions
+  - `working` protection: required `Verify`, `Parity`, and `Rust` checks, no
+    force pushes, no deletions
   - `main` protection: no required checks, no force pushes, no deletions
 
 The `working` branch must already exist; it is never created here.
@@ -76,11 +76,11 @@ if [ -z "$repo" ]; then
   fi
 fi
 
-# `working`: feature pull requests land here behind the required Verify check.
-# `main`: reached only by a human promotion merge, so no required check; the
-# feature PRs were checked on `working`, and the push to `main` is verified
-# again before deploy.
-working_body='{"required_status_checks":{"strict":false,"contexts":["Verify"]},"enforce_admins":false,"required_pull_request_reviews":null,"restrictions":null,"required_linear_history":false,"allow_force_pushes":false,"allow_deletions":false,"required_conversation_resolution":false}'
+# `working`: feature pull requests land here behind the required Verify, Parity,
+# and Rust checks. `main`: reached only by a human promotion merge, so no
+# required check; the feature PRs were checked on `working`, and the push to
+# `main` is verified again before deploy.
+working_body='{"required_status_checks":{"strict":false,"contexts":["Verify","Parity","Rust"]},"enforce_admins":false,"required_pull_request_reviews":null,"restrictions":null,"required_linear_history":false,"allow_force_pushes":false,"allow_deletions":false,"required_conversation_resolution":false}'
 main_body='{"required_status_checks":null,"enforce_admins":false,"required_pull_request_reviews":null,"restrictions":null,"required_linear_history":false,"allow_force_pushes":false,"allow_deletions":false,"required_conversation_resolution":false}'
 
 if [ "$dry_run" -eq 1 ]; then

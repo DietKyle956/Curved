@@ -1,0 +1,262 @@
+table agents
+table auth_sessions
+table issue_events
+table issue_labels
+table issue_relations
+table issues
+table labels
+table passkey_credentials
+table project_features
+table projects
+table schema_migrations
+table webauthn_challenges
+column agents.created_at type=timestamp with time zone udt=timestamptz nullable=NO default=now()
+column agents.id type=integer udt=int4 nullable=NO default=-
+column agents.name type=text udt=text nullable=NO default=-
+column agents.token_hash type=text udt=text nullable=NO default=-
+column auth_sessions.created_at type=timestamp with time zone udt=timestamptz nullable=NO default=now()
+column auth_sessions.credential_id type=text udt=text nullable=YES default=-
+column auth_sessions.expires_at type=timestamp with time zone udt=timestamptz nullable=NO default=-
+column auth_sessions.method type=text udt=text nullable=NO default=-
+column auth_sessions.token_hash type=text udt=text nullable=NO default=-
+column issue_events.actor_type type=text udt=text nullable=NO default=-
+column issue_events.body type=text udt=text nullable=YES default=-
+column issue_events.created_at type=timestamp with time zone udt=timestamptz nullable=NO default=now()
+column issue_events.from_status type=text udt=text nullable=YES default=-
+column issue_events.id type=bigint udt=int8 nullable=NO default=-
+column issue_events.issue_id type=integer udt=int4 nullable=NO default=-
+column issue_events.kind type=text udt=text nullable=NO default=-
+column issue_events.to_status type=text udt=text nullable=YES default=-
+column issue_labels.issue_id type=integer udt=int4 nullable=NO default=-
+column issue_labels.label_id type=integer udt=int4 nullable=NO default=-
+column issue_relations.blocked_issue_id type=integer udt=int4 nullable=NO default=-
+column issue_relations.blocking_issue_id type=integer udt=int4 nullable=NO default=-
+column issue_relations.created_at type=timestamp with time zone udt=timestamptz nullable=NO default=now()
+column issues.blocked_reason type=text udt=text nullable=YES default=-
+column issues.claimed_by type=text udt=text nullable=YES default=-
+column issues.created_at type=timestamp with time zone udt=timestamptz nullable=NO default=now()
+column issues.description type=text udt=text nullable=NO default=''::text
+column issues.id type=integer udt=int4 nullable=NO default=-
+column issues.is_spec type=boolean udt=bool nullable=NO default=false
+column issues.key type=text udt=text nullable=NO default=-
+column issues.number type=integer udt=int4 nullable=NO default=-
+column issues.parent_id type=integer udt=int4 nullable=YES default=-
+column issues.priority type=integer udt=int4 nullable=NO default=3
+column issues.project_id type=integer udt=int4 nullable=NO default=-
+column issues.status type=text udt=text nullable=NO default='backlog'::text
+column issues.title type=text udt=text nullable=NO default=-
+column issues.updated_at type=timestamp with time zone udt=timestamptz nullable=NO default=now()
+column labels.created_at type=timestamp with time zone udt=timestamptz nullable=NO default=now()
+column labels.id type=integer udt=int4 nullable=NO default=-
+column labels.name type=text udt=text nullable=NO default=-
+column labels.project_id type=integer udt=int4 nullable=NO default=-
+column passkey_credentials.backed_up type=boolean udt=bool nullable=NO default=-
+column passkey_credentials.counter type=bigint udt=int8 nullable=NO default=0
+column passkey_credentials.created_at type=timestamp with time zone udt=timestamptz nullable=NO default=now()
+column passkey_credentials.device_type type=text udt=text nullable=NO default=-
+column passkey_credentials.id type=text udt=text nullable=NO default=-
+column passkey_credentials.last_used_at type=timestamp with time zone udt=timestamptz nullable=YES default=-
+column passkey_credentials.nickname type=text udt=text nullable=NO default=-
+column passkey_credentials.public_key type=bytea udt=bytea nullable=NO default=-
+column passkey_credentials.rp_id type=text udt=text nullable=YES default=-
+column passkey_credentials.transports type=ARRAY udt=_text nullable=NO default='{}'::text[]
+column project_features.created_at type=timestamp with time zone udt=timestamptz nullable=NO default=now()
+column project_features.description type=text udt=text nullable=NO default=''::text
+column project_features.id type=integer udt=int4 nullable=NO default=-
+column project_features.number type=integer udt=int4 nullable=NO default=-
+column project_features.project_id type=integer udt=int4 nullable=NO default=-
+column project_features.status type=text udt=text nullable=NO default='planned'::text
+column project_features.title type=text udt=text nullable=NO default=-
+column project_features.updated_at type=timestamp with time zone udt=timestamptz nullable=NO default=now()
+column projects.archived_at type=timestamp with time zone udt=timestamptz nullable=YES default=-
+column projects.created_at type=timestamp with time zone udt=timestamptz nullable=NO default=now()
+column projects.description type=text udt=text nullable=NO default=''::text
+column projects.id type=integer udt=int4 nullable=NO default=-
+column projects.key type=text udt=text nullable=NO default=-
+column projects.name type=text udt=text nullable=NO default=-
+column projects.next_number type=integer udt=int4 nullable=NO default=1
+column projects.priority type=integer udt=int4 nullable=YES default=-
+column projects.start_date type=date udt=date nullable=YES default=-
+column projects.status type=text udt=text nullable=NO default='planned'::text
+column projects.summary type=text udt=text nullable=NO default=''::text
+column projects.target_date type=date udt=date nullable=YES default=-
+column projects.updated_at type=timestamp with time zone udt=timestamptz nullable=NO default=now()
+column schema_migrations.applied_at type=timestamp with time zone udt=timestamptz nullable=NO default=now()
+column schema_migrations.version type=text udt=text nullable=NO default=-
+column webauthn_challenges.challenge type=text udt=text nullable=NO default=-
+column webauthn_challenges.expires_at type=timestamp with time zone udt=timestamptz nullable=NO default=-
+column webauthn_challenges.id type=text udt=text nullable=NO default=-
+column webauthn_challenges.kind type=text udt=text nullable=NO default=-
+constraint agents agents_created_at_not_null type=n NOT NULL created_at
+constraint agents agents_id_not_null type=n NOT NULL id
+constraint agents agents_name_key type=u UNIQUE (name)
+constraint agents agents_name_length type=c CHECK (((char_length(name) >= 1) AND (char_length(name) <= 100)))
+constraint agents agents_name_not_null type=n NOT NULL name
+constraint agents agents_name_trimmed type=c CHECK ((name = btrim(name)))
+constraint agents agents_pkey type=p PRIMARY KEY (id)
+constraint agents agents_token_hash_format type=c CHECK ((token_hash ~ '^[0-9a-f]{64}$'::text))
+constraint agents agents_token_hash_key type=u UNIQUE (token_hash)
+constraint agents agents_token_hash_not_null type=n NOT NULL token_hash
+constraint auth_sessions auth_sessions_created_at_not_null type=n NOT NULL created_at
+constraint auth_sessions auth_sessions_credential_id_fkey type=f FOREIGN KEY (credential_id) REFERENCES passkey_credentials(id) ON DELETE SET NULL
+constraint auth_sessions auth_sessions_expires_at_not_null type=n NOT NULL expires_at
+constraint auth_sessions auth_sessions_expiry type=c CHECK ((expires_at > created_at))
+constraint auth_sessions auth_sessions_method_not_null type=n NOT NULL method
+constraint auth_sessions auth_sessions_method_valid type=c CHECK ((method = ANY (ARRAY['token'::text, 'passkey'::text])))
+constraint auth_sessions auth_sessions_pkey type=p PRIMARY KEY (token_hash)
+constraint auth_sessions auth_sessions_token_hash_format type=c CHECK ((token_hash ~ '^[0-9a-f]{64}$'::text))
+constraint auth_sessions auth_sessions_token_hash_not_null type=n NOT NULL token_hash
+constraint issue_events issue_events_actor_type_not_null type=n NOT NULL actor_type
+constraint issue_events issue_events_actor_valid type=c CHECK ((actor_type = ANY (ARRAY['agent'::text, 'human'::text, 'git'::text, 'system'::text])))
+constraint issue_events issue_events_body_length type=c CHECK (((body IS NULL) OR (char_length(body) >= 1)))
+constraint issue_events issue_events_created_at_not_null type=n NOT NULL created_at
+constraint issue_events issue_events_from_status_valid type=c CHECK (((from_status IS NULL) OR (from_status = ANY (ARRAY['backlog'::text, 'todo'::text, 'in_progress'::text, 'in_review'::text, 'done'::text]))))
+constraint issue_events issue_events_id_not_null type=n NOT NULL id
+constraint issue_events issue_events_issue_id_fkey type=f FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE
+constraint issue_events issue_events_issue_id_not_null type=n NOT NULL issue_id
+constraint issue_events issue_events_kind_not_null type=n NOT NULL kind
+constraint issue_events issue_events_kind_valid type=c CHECK ((kind = ANY (ARRAY['created'::text, 'status'::text, 'comment'::text, 'claim'::text, 'release'::text, 'review_submitted'::text, 'blocked'::text, 'unblocked'::text, 'labels'::text, 'relation'::text, 'spec'::text])))
+constraint issue_events issue_events_pkey type=p PRIMARY KEY (id)
+constraint issue_events issue_events_to_status_valid type=c CHECK (((to_status IS NULL) OR (to_status = ANY (ARRAY['backlog'::text, 'todo'::text, 'in_progress'::text, 'in_review'::text, 'done'::text]))))
+constraint issue_labels issue_labels_issue_id_fkey type=f FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE
+constraint issue_labels issue_labels_issue_id_not_null type=n NOT NULL issue_id
+constraint issue_labels issue_labels_label_id_fkey type=f FOREIGN KEY (label_id) REFERENCES labels(id) ON DELETE CASCADE
+constraint issue_labels issue_labels_label_id_not_null type=n NOT NULL label_id
+constraint issue_labels issue_labels_pkey type=p PRIMARY KEY (issue_id, label_id)
+constraint issue_relations issue_relations_blocked_issue_id_fkey type=f FOREIGN KEY (blocked_issue_id) REFERENCES issues(id) ON DELETE CASCADE
+constraint issue_relations issue_relations_blocked_issue_id_not_null type=n NOT NULL blocked_issue_id
+constraint issue_relations issue_relations_blocking_issue_id_fkey type=f FOREIGN KEY (blocking_issue_id) REFERENCES issues(id) ON DELETE CASCADE
+constraint issue_relations issue_relations_blocking_issue_id_not_null type=n NOT NULL blocking_issue_id
+constraint issue_relations issue_relations_created_at_not_null type=n NOT NULL created_at
+constraint issue_relations issue_relations_not_self type=c CHECK ((blocking_issue_id <> blocked_issue_id))
+constraint issue_relations issue_relations_pkey type=p PRIMARY KEY (blocking_issue_id, blocked_issue_id)
+constraint issues issues_blocked_reason_length type=c CHECK (((blocked_reason IS NULL) OR ((char_length(btrim(blocked_reason)) >= 1) AND (char_length(btrim(blocked_reason)) <= 2000))))
+constraint issues issues_claimed_by_fkey type=f FOREIGN KEY (claimed_by) REFERENCES agents(name)
+constraint issues issues_created_at_not_null type=n NOT NULL created_at
+constraint issues issues_description_not_null type=n NOT NULL description
+constraint issues issues_id_not_null type=n NOT NULL id
+constraint issues issues_is_spec_not_null type=n NOT NULL is_spec
+constraint issues issues_key_format type=c CHECK ((key ~ '^[A-Z][A-Z0-9]{1,9}-[0-9]{1,6}$'::text))
+constraint issues issues_key_key type=u UNIQUE (key)
+constraint issues issues_key_not_null type=n NOT NULL key
+constraint issues issues_number_not_null type=n NOT NULL number
+constraint issues issues_number_positive type=c CHECK ((number >= 1))
+constraint issues issues_parent_id_fkey type=f FOREIGN KEY (parent_id) REFERENCES issues(id) ON DELETE CASCADE
+constraint issues issues_parent_not_self type=c CHECK (((parent_id IS NULL) OR (parent_id <> id)))
+constraint issues issues_pkey type=p PRIMARY KEY (id)
+constraint issues issues_priority_not_null type=n NOT NULL priority
+constraint issues issues_priority_valid type=c CHECK ((priority = ANY (ARRAY[1, 2, 3, 4])))
+constraint issues issues_project_id_fkey type=f FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+constraint issues issues_project_id_not_null type=n NOT NULL project_id
+constraint issues issues_project_number_unique type=u UNIQUE (project_id, number)
+constraint issues issues_status_not_null type=n NOT NULL status
+constraint issues issues_status_valid type=c CHECK ((status = ANY (ARRAY['backlog'::text, 'todo'::text, 'in_progress'::text, 'in_review'::text, 'done'::text])))
+constraint issues issues_title_length type=c CHECK (((char_length(btrim(title)) >= 1) AND (char_length(btrim(title)) <= 500)))
+constraint issues issues_title_not_null type=n NOT NULL title
+constraint issues issues_updated_at_not_null type=n NOT NULL updated_at
+constraint labels labels_created_at_not_null type=n NOT NULL created_at
+constraint labels labels_id_not_null type=n NOT NULL id
+constraint labels labels_name_length type=c CHECK (((char_length(name) >= 1) AND (char_length(name) <= 50)))
+constraint labels labels_name_not_null type=n NOT NULL name
+constraint labels labels_name_trimmed type=c CHECK ((name = btrim(name)))
+constraint labels labels_pkey type=p PRIMARY KEY (id)
+constraint labels labels_project_id_fkey type=f FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+constraint labels labels_project_id_not_null type=n NOT NULL project_id
+constraint labels labels_project_name_unique type=u UNIQUE (project_id, name)
+constraint passkey_credentials passkey_credentials_backed_up_not_null type=n NOT NULL backed_up
+constraint passkey_credentials passkey_credentials_counter_nonnegative type=c CHECK ((counter >= 0))
+constraint passkey_credentials passkey_credentials_counter_not_null type=n NOT NULL counter
+constraint passkey_credentials passkey_credentials_created_at_not_null type=n NOT NULL created_at
+constraint passkey_credentials passkey_credentials_device_type_not_null type=n NOT NULL device_type
+constraint passkey_credentials passkey_credentials_device_type_valid type=c CHECK ((device_type = ANY (ARRAY['singleDevice'::text, 'multiDevice'::text])))
+constraint passkey_credentials passkey_credentials_id_length type=c CHECK (((char_length(id) >= 1) AND (char_length(id) <= 1024)))
+constraint passkey_credentials passkey_credentials_id_not_null type=n NOT NULL id
+constraint passkey_credentials passkey_credentials_nickname_length type=c CHECK (((char_length(nickname) >= 1) AND (char_length(nickname) <= 60)))
+constraint passkey_credentials passkey_credentials_nickname_not_null type=n NOT NULL nickname
+constraint passkey_credentials passkey_credentials_nickname_trimmed type=c CHECK ((nickname = btrim(nickname)))
+constraint passkey_credentials passkey_credentials_pkey type=p PRIMARY KEY (id)
+constraint passkey_credentials passkey_credentials_public_key_not_null type=n NOT NULL public_key
+constraint passkey_credentials passkey_credentials_rp_id_format type=c CHECK (((rp_id IS NULL) OR ((rp_id = lower(rp_id)) AND ((char_length(rp_id) >= 1) AND (char_length(rp_id) <= 253)))))
+constraint passkey_credentials passkey_credentials_transports_not_null type=n NOT NULL transports
+constraint project_features project_features_created_at_not_null type=n NOT NULL created_at
+constraint project_features project_features_description_length type=c CHECK ((char_length(description) <= 20000))
+constraint project_features project_features_description_not_null type=n NOT NULL description
+constraint project_features project_features_id_not_null type=n NOT NULL id
+constraint project_features project_features_number_not_null type=n NOT NULL number
+constraint project_features project_features_number_positive type=c CHECK ((number > 0))
+constraint project_features project_features_pkey type=p PRIMARY KEY (id)
+constraint project_features project_features_project_id_fkey type=f FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+constraint project_features project_features_project_id_not_null type=n NOT NULL project_id
+constraint project_features project_features_project_number_unique type=u UNIQUE (project_id, number)
+constraint project_features project_features_status_not_null type=n NOT NULL status
+constraint project_features project_features_status_valid type=c CHECK ((status = ANY (ARRAY['planned'::text, 'in_progress'::text, 'done'::text])))
+constraint project_features project_features_title_length type=c CHECK (((char_length(btrim(title)) >= 1) AND (char_length(btrim(title)) <= 200)))
+constraint project_features project_features_title_not_null type=n NOT NULL title
+constraint project_features project_features_updated_at_not_null type=n NOT NULL updated_at
+constraint projects projects_created_at_not_null type=n NOT NULL created_at
+constraint projects projects_description_length type=c CHECK ((char_length(description) <= 20000))
+constraint projects projects_description_not_null type=n NOT NULL description
+constraint projects projects_id_not_null type=n NOT NULL id
+constraint projects projects_key_format type=c CHECK ((key ~ '^[A-Z][A-Z0-9]{1,9}$'::text))
+constraint projects projects_key_key type=u UNIQUE (key)
+constraint projects projects_key_not_null type=n NOT NULL key
+constraint projects projects_name_length type=c CHECK (((char_length(btrim(name)) >= 1) AND (char_length(btrim(name)) <= 200)))
+constraint projects projects_name_not_null type=n NOT NULL name
+constraint projects projects_next_number_not_null type=n NOT NULL next_number
+constraint projects projects_next_number_positive type=c CHECK ((next_number >= 1))
+constraint projects projects_pkey type=p PRIMARY KEY (id)
+constraint projects projects_priority_valid type=c CHECK (((priority IS NULL) OR (priority = ANY (ARRAY[1, 2, 3, 4]))))
+constraint projects projects_status_not_null type=n NOT NULL status
+constraint projects projects_status_valid type=c CHECK ((status = ANY (ARRAY['backlog'::text, 'planned'::text, 'in_progress'::text, 'paused'::text, 'completed'::text, 'canceled'::text])))
+constraint projects projects_summary_length type=c CHECK ((char_length(btrim(summary)) <= 255))
+constraint projects projects_summary_not_null type=n NOT NULL summary
+constraint projects projects_updated_at_not_null type=n NOT NULL updated_at
+constraint schema_migrations schema_migrations_applied_at_not_null type=n NOT NULL applied_at
+constraint schema_migrations schema_migrations_pkey type=p PRIMARY KEY (version)
+constraint schema_migrations schema_migrations_version_not_null type=n NOT NULL version
+constraint webauthn_challenges webauthn_challenges_challenge_length type=c CHECK (((char_length(challenge) >= 1) AND (char_length(challenge) <= 1024)))
+constraint webauthn_challenges webauthn_challenges_challenge_not_null type=n NOT NULL challenge
+constraint webauthn_challenges webauthn_challenges_expires_at_not_null type=n NOT NULL expires_at
+constraint webauthn_challenges webauthn_challenges_id_length type=c CHECK (((char_length(id) >= 1) AND (char_length(id) <= 128)))
+constraint webauthn_challenges webauthn_challenges_id_not_null type=n NOT NULL id
+constraint webauthn_challenges webauthn_challenges_kind_not_null type=n NOT NULL kind
+constraint webauthn_challenges webauthn_challenges_kind_valid type=c CHECK ((kind = ANY (ARRAY['registration'::text, 'authentication'::text])))
+constraint webauthn_challenges webauthn_challenges_pkey type=p PRIMARY KEY (id)
+index CREATE INDEX auth_sessions_expires_at_idx ON public.auth_sessions USING btree (expires_at)
+index CREATE INDEX issue_relations_blocked_idx ON public.issue_relations USING btree (blocked_issue_id)
+index CREATE INDEX issues_parent_idx ON public.issues USING btree (parent_id) WHERE (parent_id IS NOT NULL)
+index CREATE INDEX project_features_project_id_idx ON public.project_features USING btree (project_id)
+index CREATE INDEX webauthn_challenges_expires_at_idx ON public.webauthn_challenges USING btree (expires_at)
+index CREATE UNIQUE INDEX agents_name_key ON public.agents USING btree (name)
+index CREATE UNIQUE INDEX agents_pkey ON public.agents USING btree (id)
+index CREATE UNIQUE INDEX agents_token_hash_key ON public.agents USING btree (token_hash)
+index CREATE UNIQUE INDEX auth_sessions_pkey ON public.auth_sessions USING btree (token_hash)
+index CREATE UNIQUE INDEX issue_events_pkey ON public.issue_events USING btree (id)
+index CREATE UNIQUE INDEX issue_labels_pkey ON public.issue_labels USING btree (issue_id, label_id)
+index CREATE UNIQUE INDEX issue_relations_pkey ON public.issue_relations USING btree (blocking_issue_id, blocked_issue_id)
+index CREATE UNIQUE INDEX issues_key_key ON public.issues USING btree (key)
+index CREATE UNIQUE INDEX issues_one_active_claim_per_agent_project ON public.issues USING btree (claimed_by, project_id) WHERE ((status = ANY (ARRAY['in_progress'::text, 'in_review'::text])) AND (claimed_by IS NOT NULL))
+index CREATE UNIQUE INDEX issues_pkey ON public.issues USING btree (id)
+index CREATE UNIQUE INDEX issues_project_number_unique ON public.issues USING btree (project_id, number)
+index CREATE UNIQUE INDEX labels_pkey ON public.labels USING btree (id)
+index CREATE UNIQUE INDEX labels_project_name_unique ON public.labels USING btree (project_id, name)
+index CREATE UNIQUE INDEX passkey_credentials_pkey ON public.passkey_credentials USING btree (id)
+index CREATE UNIQUE INDEX project_features_pkey ON public.project_features USING btree (id)
+index CREATE UNIQUE INDEX project_features_project_number_unique ON public.project_features USING btree (project_id, number)
+index CREATE UNIQUE INDEX projects_key_key ON public.projects USING btree (key)
+index CREATE UNIQUE INDEX projects_pkey ON public.projects USING btree (id)
+index CREATE UNIQUE INDEX schema_migrations_pkey ON public.schema_migrations USING btree (version)
+index CREATE UNIQUE INDEX webauthn_challenges_pkey ON public.webauthn_challenges USING btree (id)
+trigger issue_events issue_events_append_only timing=BEFORE event=DELETE EXECUTE FUNCTION issue_events_append_only()
+trigger issue_events issue_events_append_only timing=BEFORE event=UPDATE EXECUTE FUNCTION issue_events_append_only()
+trigger issue_events issue_events_notify_change_after_insert timing=AFTER event=INSERT EXECUTE FUNCTION notify_issue_change()
+trigger issues issues_notify_change_after_insert timing=AFTER event=INSERT EXECUTE FUNCTION notify_issue_change()
+trigger issues issues_notify_change_after_update timing=AFTER event=UPDATE EXECUTE FUNCTION notify_issue_change()
+trigger project_features project_features_notify_change_after_insert timing=AFTER event=INSERT EXECUTE FUNCTION notify_project_feature_change()
+trigger project_features project_features_notify_change_after_update timing=AFTER event=UPDATE EXECUTE FUNCTION notify_project_feature_change()
+sequence agents_id_seq
+sequence issue_events_id_seq
+sequence issues_id_seq
+sequence labels_id_seq
+sequence project_features_id_seq
+sequence projects_id_seq

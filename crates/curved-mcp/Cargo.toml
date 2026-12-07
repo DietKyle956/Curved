@@ -1,0 +1,13 @@
+[package]
+name = "curved-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+curved-application = { workspace = true }
+curved-domain = { workspace = true }
+
+[lints]
+workspace = true
