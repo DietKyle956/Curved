@@ -15,8 +15,7 @@ pub use deps::CliDeps;
 pub use error::{CliError, CliResult};
 
 /// Top-level commands the catalog knows but this slice does not implement yet.
-const UNIMPLEMENTED_COMMANDS: [&str; 8] = [
-    "issue",
+const UNIMPLEMENTED_COMMANDS: [&str; 7] = [
     "migrate",
     "agent",
     "ready",
@@ -90,6 +89,12 @@ fn main(argv: &[String], deps: &CliDeps<'_>) -> CliResult<()> {
         let subcommand = args.get(1).map(String::as_str);
         let rest = args.get(2..).unwrap_or(&[]);
         return commands::features::run(subcommand, rest, json, deps, deps.runtime);
+    }
+
+    if command == "issue" {
+        let subcommand = args.get(1).map(String::as_str);
+        let rest = args.get(2..).unwrap_or(&[]);
+        return commands::issues::run(subcommand, rest, json, deps, deps.runtime);
     }
 
     if UNIMPLEMENTED_COMMANDS.contains(&command.as_str()) {

@@ -139,14 +139,14 @@ fn format_project_show(project: &ProjectWithProgress) -> String {
 /// A value parsed the way JavaScript's `Number(raw)` would parse it, keeping
 /// the special values distinct so error messages can print them verbatim.
 #[derive(Debug, Clone, Copy)]
-enum JsNumber {
+pub(crate) enum JsNumber {
     NaN,
     Infinity,
     NegInfinity,
     Finite(f64),
 }
 
-fn js_number(raw: &str) -> JsNumber {
+pub(crate) fn js_number(raw: &str) -> JsNumber {
     let trimmed = js_trim(raw);
     if trimmed.is_empty() {
         return JsNumber::Finite(0.0);
@@ -248,7 +248,7 @@ fn is_js_decimal(text: &str) -> bool {
 /// finite float converts back to an exact integer.
 const I64_UPPER: f64 = 9_223_372_036_854_775_808.0;
 
-fn js_number_display(value: f64) -> String {
+pub(crate) fn js_number_display(value: f64) -> String {
     if value.fract() == 0.0 && (-I64_UPPER..I64_UPPER).contains(&value) {
         format!("{}", value as i64)
     } else {

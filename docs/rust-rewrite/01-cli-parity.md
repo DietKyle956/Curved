@@ -369,6 +369,15 @@ Migration semantics must match exactly: `schema_migrations`, advisory lock
 `727274`, lexicographic `*.sql`, one transaction per file
 (`src/adapters/postgres/migrate.ts:5-107`).
 
+### Implemented slices
+
+`project` (add/list/show/edit/archive/restore/delete), `feature`
+(add/list/move), and `issue` add/list/show are implemented in `curved-cli`.
+The remaining issue write commands and the agent queue stay on the temporary
+not-implemented path until their slices land. `crates/curved/tests/cli_project_feature.rs`
+and `crates/curved/tests/cli_issue_read.rs` pin the binary contract, and the
+existing parity corpus replayed through `CURVED_CLI_BIN` pins the golden steps.
+
 ## 9. Verification architecture
 
 | Layer | Tool | Proves |
