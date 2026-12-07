@@ -15,15 +15,7 @@ pub use deps::CliDeps;
 pub use error::{CliError, CliResult};
 
 /// Top-level commands the catalog knows but this slice does not implement yet.
-const UNIMPLEMENTED_COMMANDS: [&str; 7] = [
-    "migrate",
-    "agent",
-    "ready",
-    "claim",
-    "review",
-    "release",
-    "git-branch",
-];
+const UNIMPLEMENTED_COMMANDS: [&str; 1] = ["migrate"];
 
 /// Runs one CLI invocation, rendering errors to stderr and mapping them to the
 /// contract's exit codes: 2 for usage, 1 for service and other failures.
@@ -95,6 +87,32 @@ fn main(argv: &[String], deps: &CliDeps<'_>) -> CliResult<()> {
         let subcommand = args.get(1).map(String::as_str);
         let rest = args.get(2..).unwrap_or(&[]);
         return commands::issues::run(subcommand, rest, json, deps, deps.runtime);
+    }
+
+    if command == "agent" {
+        let subcommand = args.get(1).map(String::as_str);
+        let rest = args.get(2..).unwrap_or(&[]);
+        return commands::agents::run(subcommand, rest, json, deps, deps.runtime);
+    }
+
+    if command == "ready" {
+        return commands::ready::run(&args[1..], json, deps, deps.runtime);
+    }
+
+    if command == "claim" {
+        return commands::claim::run(&args[1..], json, deps, deps.runtime);
+    }
+
+    if command == "review" {
+        return commands::review::run(&args[1..], json, deps, deps.runtime);
+    }
+
+    if command == "release" {
+        return commands::release::run(&args[1..], json, deps, deps.runtime);
+    }
+
+    if command == "git-branch" {
+        return commands::git_branch::run(&args[1..], json, deps, deps.runtime);
     }
 
     if UNIMPLEMENTED_COMMANDS.contains(&command.as_str()) {
