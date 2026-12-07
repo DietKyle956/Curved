@@ -83,7 +83,7 @@ fn read_port() -> Result<u16, String> {
 
 fn read_token() -> Result<String, String> {
     match env::var(TOKEN_ENV) {
-        Ok(token) if !token.is_empty() => {
+        Ok(token) if !token.trim().is_empty() => {
             if token.contains(['\r', '\n']) {
                 Err(format!("{TOKEN_ENV} must not contain a newline"))
             } else {

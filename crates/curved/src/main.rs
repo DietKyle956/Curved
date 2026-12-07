@@ -7,7 +7,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::process::ExitCode;
 
-use curved_composition::{run_cli, run_healthcheck, run_hmac, run_unimplemented, version_line};
+use curved_composition::{mcp, migrate, run_cli, run_healthcheck, run_hmac, serve, version_line};
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().collect();
@@ -24,11 +24,11 @@ fn main() -> ExitCode {
     } else if command == OsStr::new("healthcheck") {
         run_healthcheck()
     } else if command == OsStr::new("serve") {
-        run_unimplemented("serve")
+        serve::run()
     } else if command == OsStr::new("migrate") {
-        run_unimplemented("migrate")
+        migrate::run()
     } else if command == OsStr::new("mcp") {
-        run_unimplemented("mcp")
+        mcp::run()
     } else {
         run_cli(&args[1..])
     }

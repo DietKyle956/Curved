@@ -35,6 +35,20 @@ fn accepts_the_real_workspace() {
 }
 
 #[test]
+fn rejects_a_workspace_missing_required_members() {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let manifest = fixtures.join("incomplete-workspace").join("Cargo.toml");
+    let output = run_arch(&manifest);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("missing required crate"),
+        "stderr was: {stderr}"
+    );
+}
+
+#[test]
 fn rejects_forbidden_edges() {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let cases: &[(&str, &[&str])] = &[

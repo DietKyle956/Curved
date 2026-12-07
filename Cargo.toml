@@ -63,6 +63,6 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
-dbg_macro = "warn"
-todo = "warn"
-unimplemented = "warn"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

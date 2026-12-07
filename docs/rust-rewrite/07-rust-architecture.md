@@ -47,7 +47,7 @@ xtask/                  arch + contract checks; publish = false
 | `curved-application` | ports, record structs, use cases, read model, `PortError` | domain | `async-trait`, `chrono`, `serde_json` |
 | `curved-crypto` | `Sha256TokenCodec`, `constant_time_eq`, nonces | application | `async-trait`, `base64`, `getrandom`, `hex`, `sha2`, `subtle` |
 | `curved-webauthn` | `WebAuthnEngine` implementation, option/state JSON | application | `async-trait`, `base64`, `serde_json`, `webauthn-rs` |
-| `curved-github` | signature verify, raw body, JSON parse | domain, crypto | `hmac`, `sha2`, `serde_json` |
+| `curved-github` | signature verify, raw body, JSON parse | domain, crypto | `hmac`, `sha2`, `hex`, `serde_json` |
 | `curved-postgres` | `PgPool`, `Db`, transaction factory, repositories, migrator, `PgEventHub` | application, domain | `async-trait`, `chrono`, `sqlx`, `tokio`, `thiserror` |
 | `curved-http` | dispatcher, auth/cookies, errors, webhook, SSE, static | application, domain, crypto, github | `axum`, `serde`, `serde_json`, `tokio`, `tokio-util`, `tower`, `tower-http`, `tracing`, `percent-encoding` |
 | `curved-mcp` | `rmcp` server, raw schema literals, 12 tools | application, domain | `rmcp`, `serde`, `serde_json`, `tokio`, `tracing` |
@@ -275,17 +275,24 @@ adapter depends on composition, the binary, or a peer outside `http -> github`.
 root-level `src/adapters/*.ts` escape hatch (`ARCH.md:680-684`). Fixture crates
 must fail for domain -> application, application -> postgres, postgres -> http,
 http -> postgres, mcp -> cli, and domain + `tokio`, replacing the five failing
-trees in `test/architecture.test.ts`.
+trees in `test/architecture.test.ts`. The checker also fails closed when any
+required member crate (the ten library crates, `curved-testing`, `curved`, and
+`xtask`) is missing from `cargo metadata`, so deleting a member cannot make
+forbidden edges unverifiable.
 
 ### 5.2 CI
 
-Add a `rust` job to `.github/workflows/verify.yml` (Postgres 18 on 55432):
-`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -D warnings`,
-`cargo xtask arch`, `cargo xtask contract --check`, `cargo test --workspace --
---test-threads=1`, `cargo build --workspace --release`, and `cargo deny check
-advisories bans licenses sources` (advisories, licenses, duplicate majors; not
-the edge fence). Keep the web job: `npm ci`, web typecheck, `npm run build:web`,
-updated web-only `scripts/check-architecture.mjs`, web-only Node tests.
+The `rust` job in `.github/workflows/verify.yml` runs `cargo fmt --all
+--check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo xtask
+arch`, `cargo test --workspace -- --test-threads=1`, and `cargo build
+--workspace --release`, with no Node setup. DB-backed tests run against a
+`postgres:18-alpine` service on `55432` with the same `DATABASE_URL` and
+`TEST_DATABASE_URL` pair the `verify` job uses. `cargo xtask contract --check`
+lands with the generated web contract slice and `cargo deny check advisories
+bans licenses sources` with the dependency-policy slice, so neither is claimed
+as running today. Keep the web job: `npm ci`, web typecheck, `npm run
+build:web`, updated web-only `scripts/check-architecture.mjs`, web-only Node
+tests.
 
 ### 5.3 Web boundary
 

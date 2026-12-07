@@ -113,7 +113,7 @@ working               integration branch, Verify/Parity/Rust-gated
 | `.dockerignore` | Build-context exclusions for the image build. |
 | `Cargo.toml` | Rust workspace root: the ten library crates, the one `curved` binary, the testing crate, and xtask, plus the pinned `[workspace.dependencies]` table and workspace lints. |
 | `rust-toolchain.toml` | Stable toolchain with `rustfmt` and `clippy`, matching CI. |
-| `.cargo/config.toml` | Cargo alias `xtask = "run --package xtask --"`. |
+| `.cargo/config.toml` | Cargo alias `xtask = "run --quiet --package xtask --"`. |
 | `crates/` | Rust workspace members (`curved-domain` through `curved-composition`, plus `curved-testing`) and the `curved` binary crate; each manifest declares its internal edges. |
 | `xtask/` | `publish = false` helper crate: the `arch` boundary gate over `cargo metadata`, its failing fixture crates, and the gate tests. |
 | `deploy/` | Production compose stack (`docker-compose.yml`), the Caddy TLS config (internal CA locally, ACME with optional HSTS, gzip/zstd except SSE, `/api/events` flushed), the environment template, and `release.sh` (pre-deploy backup, build, migrate, recreate app then caddy, authenticated probe with the HSTS rule under ACME, latest tag, atomic state, rollback); app and Caddy are compose-network only, Postgres binds loopback. |
@@ -193,10 +193,7 @@ working               integration branch, Verify/Parity/Rust-gated
   reviewed pull request. The goldens are the frozen Node oracle for the Rust
   port, never hand-edited.
 - `npm run acceptance` green before the item is reported done.
-- The Rust workspace gates are green: `cargo fmt --all --check`,
-  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo xtask arch`,
-  `cargo test --workspace -- --test-threads=1`, and
-  `cargo build --workspace --release`.
+- The Rust workspace gates listed under Current state are green.
 - The feature PR is merged into `working` through CI (`Verify`, `Parity`, and `Rust`) and auto-merge,
   and the `working` -> `main` promotion PR is open for human review.
 - Any durable decision, risk, or follow-up is recorded on the issue or in the owning doc.

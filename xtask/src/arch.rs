@@ -21,14 +21,21 @@ struct Rule {
     dev_external: &'static [&'static str],
 }
 
-/// Async runtimes and database crates that must never reach the domain crate.
-const FORBIDDEN_DOMAIN_CRATES: &[&str] = &[
-    "tokio",
-    "async-std",
-    "smol",
-    "futures",
-    "async-trait",
-    "sqlx",
+/// Crates every build of the workspace must contain.
+const REQUIRED_MEMBERS: &[&str] = &[
+    "curved-domain",
+    "curved-application",
+    "curved-crypto",
+    "curved-webauthn",
+    "curved-github",
+    "curved-postgres",
+    "curved-http",
+    "curved-mcp",
+    "curved-cli",
+    "curved-composition",
+    "curved-testing",
+    "curved",
+    "xtask",
 ];
 
 /// Loads the workspace and reports the architecture verdict.
@@ -62,6 +69,20 @@ fn validate(metadata: &Metadata) -> bool {
         .collect();
     let mut valid = true;
 
+    let mut missing: Vec<&str> = REQUIRED_MEMBERS
+        .iter()
+        .copied()
+        .filter(|name| !members.contains(name))
+        .collect();
+    if !missing.is_empty() {
+        missing.sort_unstable();
+        eprintln!(
+            "error: workspace is missing required crate(s): {}",
+            missing.join(", ")
+        );
+        valid = false;
+    }
+
     for package in &metadata.packages {
         let Some(rule) = rule_for(&package.name) else {
             eprintln!(
@@ -93,16 +114,6 @@ fn validate(metadata: &Metadata) -> bool {
                 "error: {} -> {} ({}) is not an allowed dependency",
                 package.name, dependency_name, kind
             );
-
-            let forbidden_domain_dependency = package.name.as_str() == "curved-domain"
-                && !is_member
-                && is_forbidden_domain_crate(dependency_name);
-            if forbidden_domain_dependency {
-                eprintln!(
-                    "error: curved-domain -> {} ({}) is an async runtime or database crate, and curved-domain must never depend on one",
-                    dependency_name, kind
-                );
-            }
         }
     }
 
@@ -114,22 +125,56 @@ fn validate(metadata: &Metadata) -> bool {
 fn rule_for(crate_name: &str) -> Option<Rule> {
     let rule = match crate_name {
         "curved-domain" => Rule { internal: &[], external: &["serde"], dev_external: &[] },
-        "curved-application" => Rule { internal: &["curved-domain"], external: &[], dev_external: &[] },
-        "curved-crypto" => Rule { internal: &["curved-application"], external: &[], dev_external: &[] },
-        "curved-webauthn" => Rule { internal: &["curved-application"], external: &[], dev_external: &[] },
+        "curved-application" => Rule {
+            internal: &["curved-domain"],
+            external: &["async-trait", "chrono", "serde_json"],
+            dev_external: &[],
+        },
+        "curved-crypto" => Rule {
+            internal: &["curved-application"],
+            external: &["async-trait", "base64", "getrandom", "hex", "sha2", "subtle"],
+            dev_external: &[],
+        },
+        "curved-webauthn" => Rule {
+            internal: &["curved-application"],
+            external: &["async-trait", "base64", "serde_json", "webauthn-rs"],
+            dev_external: &[],
+        },
         "curved-github" => Rule {
             internal: &["curved-domain", "curved-crypto"],
             external: &["hmac", "sha2", "hex", "serde_json"],
             dev_external: &[],
         },
-        "curved-postgres" => Rule { internal: &["curved-application", "curved-domain"], external: &[], dev_external: &[] },
-        "curved-http" => Rule {
-            internal: &["curved-application", "curved-domain", "curved-crypto", "curved-github"],
-            external: &[],
+        "curved-postgres" => Rule {
+            internal: &["curved-application", "curved-domain"],
+            external: &["async-trait", "chrono", "sqlx", "tokio", "thiserror"],
             dev_external: &[],
         },
-        "curved-mcp" => Rule { internal: &["curved-application", "curved-domain"], external: &[], dev_external: &[] },
-        "curved-cli" => Rule { internal: &["curved-application", "curved-domain"], external: &[], dev_external: &[] },
+        "curved-http" => Rule {
+            internal: &["curved-application", "curved-domain", "curved-crypto", "curved-github"],
+            external: &[
+                "axum",
+                "serde",
+                "serde_json",
+                "tokio",
+                "tokio-util",
+                "tower",
+                "tower-http",
+                "tracing",
+                "percent-encoding",
+            ],
+            dev_external: &[],
+        },
+        "curved-mcp" => Rule {
+            internal: &["curved-application", "curved-domain"],
+            external: &["rmcp", "serde", "serde_json", "tokio", "tracing"],
+            dev_external: &[],
+        },
+        "curved-cli" => Rule {
+            internal: &["curved-application", "curved-domain"],
+            external: &["clap", "serde_json", "tokio"],
+            dev_external: &[],
+        },
         "curved-composition" => Rule {
             internal: &[
                 "curved-domain",
@@ -142,7 +187,7 @@ fn rule_for(crate_name: &str) -> Option<Rule> {
                 "curved-mcp",
                 "curved-cli",
             ],
-            external: &[],
+            external: &["dotenvy", "tokio", "tracing-subscriber", "thiserror"],
             dev_external: &[],
         },
         "curved-testing" => Rule {
@@ -172,9 +217,4 @@ fn kind_name(kind: &DependencyKind) -> &'static str {
     } else {
         "unknown"
     }
-}
-
-/// Returns true for runtime or database crates the domain crate must avoid.
-fn is_forbidden_domain_crate(crate_name: &str) -> bool {
-    FORBIDDEN_DOMAIN_CRATES.contains(&crate_name)
 }

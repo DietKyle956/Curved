@@ -20,7 +20,7 @@ pub use hmac::run_hmac;
 pub use version::version_line;
 
 /// Reports a reserved subcommand that has no Rust implementation yet.
-pub fn run_unimplemented(name: &str) -> ExitCode {
+pub(crate) fn run_unimplemented(name: &str) -> ExitCode {
     eprintln!("curved {name}: not implemented yet");
     ExitCode::FAILURE
 }

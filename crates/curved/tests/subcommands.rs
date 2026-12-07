@@ -190,6 +190,24 @@ fn healthcheck_fails_closed_without_a_token() {
 }
 
 #[test]
+fn healthcheck_rejects_an_invalid_port() {
+    let output = curved()
+        .arg("healthcheck")
+        .env("CURVED_UI_TOKEN", "test")
+        .env("PORT", "not-a-port")
+        .output()
+        .expect("run curved healthcheck with an invalid port");
+
+    assert_eq!(exit_code(&output), 1);
+    assert!(output.stdout.is_empty(), "healthcheck produced stdout");
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("PORT"),
+        "missing port diagnostic: {stderr:?}"
+    );
+}
+
+#[test]
 fn reserved_subcommands_are_explicit_shells() {
     for name in ["serve", "migrate", "mcp"] {
         let output = curved()
