@@ -77,9 +77,12 @@ allowlist, and binary selectors are in [Parity harness](parity.md).
 
 ## Rust workspace
 
-The Rust workspace under `crates/` and `xtask/` is scaffolded but is not yet
-the running product; see
-[Rust architecture](rust-rewrite/07-rust-architecture.md). Its gates run
+The Rust workspace under `crates/` and `xtask/` holds the ported core: the pure
+domain rules, the application ports and use cases, the Postgres repositories and
+transaction store, the crypto helpers, the LISTEN event hub, and the embedded
+migration runner behind `curved migrate`. The CLI, HTTP server, and MCP server
+remain Node until their cutover slices; see
+[Rust architecture](rust-rewrite/07-rust-architecture.md). Rust gates run
 locally with:
 
 - `cargo fmt --all --check`

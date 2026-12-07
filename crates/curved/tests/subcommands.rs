@@ -209,7 +209,9 @@ fn healthcheck_rejects_an_invalid_port() {
 
 #[test]
 fn reserved_subcommands_are_explicit_shells() {
-    for name in ["serve", "migrate", "mcp"] {
+    // `migrate` is implemented; it is exercised against a throwaway database
+    // in `curved-testing/tests/migrate.rs` and the orchestrator's smoke run.
+    for name in ["serve", "mcp"] {
         let output = curved()
             .arg(name)
             .output()
