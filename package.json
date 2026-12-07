@@ -10,6 +10,8 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.server.json && tsc -p tsconfig.web.json",
     "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "parity": "node --test --test-concurrency=1 test/parity/*.test.ts",
+    "parity:generate": "PARITY_UPDATE=1 node --test --test-concurrency=1 test/parity/*.test.ts",
     "check:arch": "node scripts/check-architecture.mjs",
     "check:docs": "node scripts/check-docs.mjs",
     "check": "npm run typecheck && npm run check:arch && npm run check:docs && npm test",
