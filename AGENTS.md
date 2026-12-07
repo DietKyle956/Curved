@@ -65,8 +65,8 @@ The loop for every task:
 4. Open the pull request against `working`:
    `gh pr create --base working --head <KEY>-<slug>`. The PR body is generated
    with the `pr` skill; this is not optional.
-5. CI's required checks are `Verify` and `Parity`, which run on every push and
-   pull request targeting `working` or `main`.
+5. CI's required checks are `Verify`, `Parity`, and `Rust`, which run on every
+   push and pull request targeting `working` or `main`.
 6. The `Auto-merge to working` workflow waits for the required checks, merges
    the feature PR with a merge commit, opens the `working` -> `main` promotion
    PR in the same run, and deletes the feature branch. Do not merge feature PRs
@@ -83,9 +83,9 @@ The loop for every task:
 main                  released history, human-approved merges only
   ^
   |  promotion PR (a human merges after review)
-working               integration branch, Verify-gated
+working               integration branch, Verify/Parity/Rust-gated
   ^
-  |  feature PR (auto-merged when Verify is green)
+  |  feature PR (auto-merged when the required checks are green)
 <KEY>-<slug>          one branch per Curved issue
 ```
 
@@ -96,7 +96,8 @@ working               integration branch, Verify-gated
 - Model: the domain layer enforces the status machine and actor matrix, the human-only spec graph and its Done/hierarchy guards, one active issue per agent per project (partial unique index), an append-only `issue_events` timeline whose rows leave only with a deleted project, per-project sequential keys, labels, and blocking relations; each project also owns a numbered feature plan (`F1`, `F2`, ...) with a closed `planned` / `in_progress` / `done` graph that humans and agents may populate and only humans may move; projects are human-managed with archive as the reversible stop and delete as the irreversible one; agents act only through the tool interface; blocked issues are absent from ready and unclaimable, and specs are absent from ready and progress counts.
 - Auth: humans use the UI bearer or an opaque `curved_session` cookie, including passkey login; agents present `crv_` bearer tokens. `POST /webhooks/github` verifies `x-hub-signature-256`, then moves pull requests to In Review and merged pull requests to Done as the `git` actor; `git-branch` prints the issue branch.
 - Architecture: `ARCH.md` holds `src/domain` -> `src/application` -> `src/adapters` -> `src/composition` under a one-way dependency rule enforced by `scripts/check-architecture.mjs`; the web tree mirrors it as `domain`, `application`, `adapters`, and `ui` with a single `main.tsx` root.
-- Gates: `./scripts/init.sh` runs the baseline and prints the last ten commits; `npm run parity` replays the frozen Node goldens through the CLI, MCP, and HTTP seams and is a required CI check alongside `Verify`; this file carries no numbers.
+- Rust scaffold: the workspace exists as one `curved` binary dispatching six reserved subcommands (`serve`, `migrate`, `mcp`, `healthcheck`, `version`, `hmac`) before CLI parsing; `version`, `hmac`, and `healthcheck` are implemented, the rest are typed shells; `cargo xtask arch` enforces the crate matrix from `cargo metadata` against failing fixture crates; the TypeScript CLI/server remain the running product.
+- Gates: `./scripts/init.sh` runs the baseline and prints the last ten commits; `npm run parity` replays the frozen Node goldens through the CLI, MCP, and HTTP seams and is a required CI check alongside `Verify` and `Rust`; the Rust workspace gates are `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo xtask arch`, `cargo test --workspace -- --test-threads=1`, and `cargo build --workspace --release`; this file carries no numbers.
 - Next work: `curved ready`. The Rust port is validated slice by slice against the Node oracle in `test/parity/`; see `docs/parity.md`.
 
 ## Directory page
@@ -110,6 +111,11 @@ working               integration branch, Verify-gated
 | `AGENTS.md` | This file: constraints and startup path. |
 | `Dockerfile` | Multi-stage `node:26-slim` production image: build (`npm ci`, `build:web`, prune dev), then a runtime stage as `USER node`. |
 | `.dockerignore` | Build-context exclusions for the image build. |
+| `Cargo.toml` | Rust workspace root: the ten library crates, the one `curved` binary, the testing crate, and xtask, plus the pinned `[workspace.dependencies]` table and workspace lints. |
+| `rust-toolchain.toml` | Stable toolchain with `rustfmt` and `clippy`, matching CI. |
+| `.cargo/config.toml` | Cargo alias `xtask = "run --package xtask --"`. |
+| `crates/` | Rust workspace members (`curved-domain` through `curved-composition`, plus `curved-testing`) and the `curved` binary crate; each manifest declares its internal edges. |
+| `xtask/` | `publish = false` helper crate: the `arch` boundary gate over `cargo metadata`, its failing fixture crates, and the gate tests. |
 | `deploy/` | Production compose stack (`docker-compose.yml`), the Caddy TLS config (internal CA locally, ACME with optional HSTS, gzip/zstd except SSE, `/api/events` flushed), the environment template, and `release.sh` (pre-deploy backup, build, migrate, recreate app then caddy, authenticated probe with the HSTS rule under ACME, latest tag, atomic state, rollback); app and Caddy are compose-network only, Postgres binds loopback. |
 | `deploy/backup.sh` | Backup writer: atomically publishes a private `<kind>/<timestamp>` set with a `pg_dump` custom dump, the Caddy data and config archives, `manifest.txt`, and `SHA256SUMS`; `flock`, relative `latest` symlink, retention per kind, `nightly` and `pre-deploy` kinds. |
 | `deploy/restore.sh` | Restore path: checksum-verified Postgres restore into the production database (stops the app, leaves it stopped) or a `--database` drill, plus Caddy volume restore; requires `--yes`. |
@@ -120,8 +126,8 @@ working               integration branch, Verify-gated
 | `deploy/bootstrap-host.sh` | Idempotent Ubuntu 24.04 host bootstrap: Docker install, Docker data root on the data volume with the mount dependency, log rotation and prune timer, 0700 backup directory with the daily backup timer and one initial nightly set, hourly keepalive units and `/usr/local/bin/curved-keepalive`, key-only `deploy` user and sshd drop-in, ext4 data volume and UUID fstab entry, checkout, mode-600 env, compose up. |
 | `deploy/verify-host.sh` | Read-only host verifier: OS, deploy account, sshd policy, ext4 mount, 150 GB storage, Docker data root, daemon config, mount dependency and prune timer, keepalive timer and script, backup directory, timer, freshness and integrity, env, checkout, listener allowlist, stack health, `tls-certificate`, `http-redirect`, `hsts`, `compression`, `caddy-issuance`, the 200/401 HTTPS API, and the webhook signature check (unsigned `401`, signed unknown-key `200`). |
 | `deploy/webhook.sh` | Creates or updates the GitHub `pull_request` webhook for the deployed host (default `https://$CURVED_DOMAIN/webhooks/github`), always PATCHing an existing same-URL hook so the secret is reapplied; `--repo`, `--url`, `--env-file`, `--dry-run`. |
-| `.github/workflows/verify.yml` | CI gate: push and pull requests to `working` and `main` plus manual dispatch, Postgres 18 service, typecheck, architecture check, docs check, tests, web build; the `Parity` job replays the frozen Node goldens over the same Postgres service and env; only on `main`, the `deploy` job (`needs: [verify, parity]`) SSHes with the `DEPLOY_*` secrets and runs `deploy/release.sh`, so a feature PR to `working` never deploys. |
-| `.github/workflows/auto-merge.yml` | Auto-merge to `working`: on a non-draft `working` pull request from this repository, waits for the required `Verify` and `Parity` checks, re-checks the head sha so a newer push wins, merges with a merge commit, runs `scripts/open-promotion-pr.sh main working` in the same run, and deletes the feature branch; concurrency group `auto-merge-<PR>`. |
+| `.github/workflows/verify.yml` | CI gate: push and pull requests to `working` and `main` plus manual dispatch, Postgres 18 service, typecheck, architecture check, docs check, tests, web build; the `Parity` job replays the frozen Node goldens over the same Postgres service and env; the `Rust` job runs `cargo fmt`, `clippy`, `cargo xtask arch`, `cargo test`, and a release build with no Node setup; only on `main`, the `deploy` job (`needs: [verify, parity, rust]`) SSHes with the `DEPLOY_*` secrets and runs `deploy/release.sh`, so a feature PR to `working` never deploys. |
+| `.github/workflows/auto-merge.yml` | Auto-merge to `working`: on a non-draft `working` pull request from this repository, waits for the required `Verify`, `Parity`, and `Rust` checks, re-checks the head sha so a newer push wins, merges with a merge commit, runs `scripts/open-promotion-pr.sh main working` in the same run, and deletes the feature branch; concurrency group `auto-merge-<PR>`. |
 | `.github/workflows/promote.yml` | Promotion trigger: a push to `working` or a manual dispatch runs `scripts/open-promotion-pr.sh main working` to open or refresh the `working` -> `main` PR, which a human merges. Bot pushes do not start workflows, so auto-merge calls the script directly. |
 | `.github/workflows/rotate-ui-token.yml` | Manual `workflow_dispatch` token recovery: validates the `DEPLOY_*` and `CURVED_UI_TOKEN` secrets, pipes the token over stdin to `deploy@$DEPLOY_HOST`, atomically rewrites the mode-600 env line with backup and release re-run on failure, runs `deploy/release.sh`, and proves a 200 from `POST /api/session`. Concurrency group `rotate-ui-token`. |
 | `src/domain/` | Pure rules and types: status, project-status, and transition contract, `spec.ts` (spec graph, sealed-spec and unfinished-child predicates), `features.ts` (feature statuses and their closed graph), actor matrix, claim and move policy, validation (including feature title, description, status, and number), key parsing, domain errors, shared record types. |
@@ -138,7 +144,7 @@ working               integration branch, Verify-gated
 | `test/parity/` | Frozen-oracle harness for the Rust port: `lib/` holds the throwaway-database helpers (`curved_parity_<pid>_<epoch>`), process drivers for the CLI, MCP, and HTTP server, normalization plus shape checks, golden read/write, and the divergence parser; `core.test.ts` covers the harness itself; `golden/` holds generated transcripts and fixtures; `divergences.toml` is the reviewed allowlist of intended Node/Rust differences. See `docs/parity.md`. |
 | `scripts/init.sh` | Baseline runner: prints the last ten commits, then install, database, check, build. `--no-install` skips install and the gh lookup. |
 | `scripts/open-promotion-pr.sh` | Open or refresh the `working` -> `main` promotion PR (`[base] [head]`, default `main`/`working`): no-op when one is already open or `working` is not ahead, otherwise `gh pr create` with a commit list; idempotent when a concurrent run wins. Used by `promote.yml` and `auto-merge.yml`. |
-| `scripts/configure-github.sh` | Idempotent repository setup (`--dry-run`, `--help`; `GH_REPO` overrides the checkout's repo): requires an existing `working` (never creates it), sets the Actions token to read-only and allows Actions to create and approve pull requests, merge commits only with squash/rebase off, delete-branch-on-merge, native auto-merge off, and branch protection (`working` requires `Verify` and `Parity`, non-strict; `main` has no required checks; both block force pushes and deletion). |
+| `scripts/configure-github.sh` | Idempotent repository setup (`--dry-run`, `--help`; `GH_REPO` overrides the checkout's repo): requires an existing `working` (never creates it), sets the Actions token to read-only and allows Actions to create and approve pull requests, merge commits only with squash/rebase off, delete-branch-on-merge, native auto-merge off, and branch protection (`working` requires `Verify`, `Parity`, and `Rust`, non-strict; `main` has no required checks; both block force pushes and deletion). |
 | `scripts/check-architecture.mjs` | Import-direction check over `src/**/*.ts` and `web/src/**/*.ts(x)`; exits 1 on any violation. |
 | `scripts/agent-smoke.sh` | Agent gate (`npm run smoke:agent`): stub `ssh` and a throwaway git fixture over the two deploy helpers, covering the 55432 refusal, strict SSH options, local/deployed parity, and the tunnel probe with no Docker, database, or network. |
 | `scripts/clean-state.sh` | End-of-session gate. Idempotent, writes nothing. |
@@ -163,7 +169,7 @@ working               integration branch, Verify-gated
 - Work on an issue branch cut from `working`, never `main` or `working`
   directly: `curved git-branch <KEY>` prints it, the branch contains the key,
   and the PR title starts with `<KEY>`. Push the branch and open a PR with
-  `gh pr create --base working`; CI (`Verify` and `Parity`) runs on the PR.
+  `gh pr create --base working`; CI (`Verify`, `Parity`, and `Rust`) runs on the PR.
   Do not merge the feature PR by hand and do not enable GitHub native
   auto-merge (disabled): the `Auto-merge to working` workflow merges it with a
   merge commit once the required checks are green. Do not push to `main`
@@ -187,7 +193,11 @@ working               integration branch, Verify-gated
   reviewed pull request. The goldens are the frozen Node oracle for the Rust
   port, never hand-edited.
 - `npm run acceptance` green before the item is reported done.
-- The feature PR is merged into `working` through CI (`Verify` and `Parity`) and auto-merge,
+- The Rust workspace gates are green: `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo xtask arch`,
+  `cargo test --workspace -- --test-threads=1`, and
+  `cargo build --workspace --release`.
+- The feature PR is merged into `working` through CI (`Verify`, `Parity`, and `Rust`) and auto-merge,
   and the `working` -> `main` promotion PR is open for human review.
 - Any durable decision, risk, or follow-up is recorded on the issue or in the owning doc.
 
@@ -196,6 +206,6 @@ working               integration branch, Verify-gated
 1. Note unresolved risk or blockers explicitly on the issue.
 2. Run `./scripts/clean-state.sh`.
 3. Commit the work and push the issue branch; let `Auto-merge to working` land
-   it once `Verify` is green. Confirm the `working` -> `main` promotion PR
+   it once `Verify`, `Parity`, and `Rust` are green. Confirm the `working` -> `main` promotion PR
    exists (`gh workflow run promote.yml --ref working` if it is missing), and
    never merge that promotion PR: a human does.

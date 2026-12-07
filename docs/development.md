@@ -75,6 +75,22 @@ Regenerate only for an intended contract change:
 Never hand-edit a golden. The full layout, normalization rules, divergence
 allowlist, and binary selectors are in [Parity harness](parity.md).
 
+## Rust workspace
+
+The Rust workspace under `crates/` and `xtask/` is scaffolded but is not yet
+the running product; see
+[Rust architecture](rust-rewrite/07-rust-architecture.md). Its gates run
+locally with:
+
+- `cargo fmt --all --check`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo xtask arch`
+- `cargo test --workspace -- --test-threads=1`
+- `cargo build --workspace --release`
+
+The same commands run in the `Rust` CI job. Node remains required for the SPA
+build and the existing Node gates.
+
 ## Branch flow
 
 `main` is the released history and `working` is the integration branch. Every

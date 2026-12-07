@@ -1,0 +1,68 @@
+[workspace]
+members = ["crates/*", "xtask"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[workspace.dependencies]
+curved-domain = { path = "crates/curved-domain" }
+curved-application = { path = "crates/curved-application" }
+curved-crypto = { path = "crates/curved-crypto" }
+curved-webauthn = { path = "crates/curved-webauthn" }
+curved-github = { path = "crates/curved-github" }
+curved-postgres = { path = "crates/curved-postgres" }
+curved-http = { path = "crates/curved-http" }
+curved-mcp = { path = "crates/curved-mcp" }
+curved-cli = { path = "crates/curved-cli" }
+curved-composition = { path = "crates/curved-composition" }
+curved-testing = { path = "crates/curved-testing" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "process", "time", "io-util", "net"] }
+axum = "0.8"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace", "timeout"] }
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "chrono", "macros"] }
+clap = { version = "4.5", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rmcp = { version = "=3.12.1", default-features = false, features = ["server"] }
+webauthn-rs = "0.5"
+sha2 = "0.10"
+hmac = "0.12"
+subtle = "2.6"
+base64 = "0.22"
+hex = "0.4"
+getrandom = "0.3"
+chrono = "0.4"
+async-trait = "0.1"
+tokio-util = { version = "0.7", features = ["rt"] }
+dotenvy = "0.15"
+percent-encoding = "2.3"
+insta = "1"
+assert_cmd = "2"
+predicates = "3"
+reqwest = "0.12"
+tempfile = "3"
+cargo_metadata = "0.20"
+
+# The scaffold declares the intended crate edges before each slice uses them;
+# `cargo xtask arch` is the authority on whether an edge is allowed.
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
+unused_dependencies = "allow"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"

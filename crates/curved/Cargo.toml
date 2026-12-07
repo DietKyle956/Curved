@@ -1,0 +1,16 @@
+[package]
+name = "curved"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "curved"
+path = "src/main.rs"
+
+[dependencies]
+curved-composition = { workspace = true }
+
+[lints]
+workspace = true
