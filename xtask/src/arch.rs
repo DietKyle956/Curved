@@ -196,9 +196,9 @@ fn rule_for(crate_name: &str) -> Option<Rule> {
             dev_external: &[],
         },
         "curved" => Rule {
-            internal: &["curved-composition"],
+            internal: &["curved-composition", "curved-testing"],
             external: &["anyhow", "tokio"],
-            dev_external: &["assert_cmd", "predicates"],
+            dev_external: &["assert_cmd", "predicates", "serde_json", "tokio"],
         },
         "xtask" => Rule { internal: &[], external: &["cargo_metadata"], dev_external: &[] },
         _ => return None,

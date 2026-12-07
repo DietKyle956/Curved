@@ -244,8 +244,11 @@ fn is_js_decimal(text: &str) -> bool {
     chars.next().is_none()
 }
 
+/// Magnitude bound of `i64` as an `f64` (`2^63`), used to decide whether a
+/// finite float converts back to an exact integer.
+const I64_UPPER: f64 = 9_223_372_036_854_775_808.0;
+
 fn js_number_display(value: f64) -> String {
-    const I64_UPPER: f64 = 9_223_372_036_854_775_808.0;
     if value.fract() == 0.0 && (-I64_UPPER..I64_UPPER).contains(&value) {
         format!("{}", value as i64)
     } else {
@@ -271,7 +274,6 @@ fn project_priority(raw: &str) -> CliResult<i64> {
     };
     match number {
         JsNumber::Finite(value) => {
-            const I64_UPPER: f64 = 9_223_372_036_854_775_808.0;
             if value.fract() != 0.0 || !(-I64_UPPER..I64_UPPER).contains(&value) {
                 Err(invalid())
             } else {

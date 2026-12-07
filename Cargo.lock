@@ -235,6 +235,9 @@ name = "curved"
 version = "0.1.0"
 dependencies = [
  "curved-composition",
+ "curved-testing",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

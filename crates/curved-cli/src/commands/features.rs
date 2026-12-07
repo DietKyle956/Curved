@@ -77,9 +77,13 @@ fn bad_feature_number() -> CliError {
     CliError::Usage("feature number must be a positive integer".to_string())
 }
 
+/// Largest integer a JavaScript number represents exactly
+/// (`Number.MAX_SAFE_INTEGER`), so Node's CLI accepts it as a feature number.
+const MAX_SAFE_FEATURE_NUMBER: i64 = 9_007_199_254_740_991;
+
 /// Rejects anything that is not a positive integer before the service does,
 /// so a junk number is a usage error rather than a validation error.
-fn parse_feature_number(raw: &str) -> CliResult<i32> {
+fn parse_feature_number(raw: &str) -> CliResult<i64> {
     let bytes = raw.as_bytes();
     let digits_only = bytes
         .first()
@@ -89,8 +93,10 @@ fn parse_feature_number(raw: &str) -> CliResult<i32> {
         return Err(bad_feature_number());
     }
     let number = raw.parse::<i64>().map_err(|_| bad_feature_number())?;
-    // The service keys features by `i32`; a larger number cannot name a row.
-    i32::try_from(number).map_err(|_| bad_feature_number())
+    if number > MAX_SAFE_FEATURE_NUMBER {
+        return Err(bad_feature_number());
+    }
+    Ok(number)
 }
 
 /// Dispatches one feature subcommand. The subcommand and remaining words were
@@ -212,6 +218,15 @@ pub fn run(
                 ));
             }
             let number = parse_feature_number(raw_number)?;
+            // The service keys features by `i32`; a larger number cannot name
+            // a row, so report the same `not_found` the service would.
+            if number > i64::from(i32::MAX) {
+                return Err(CliError::Service {
+                    code: "not_found".to_string(),
+                    message: format!("feature F{number} not found in project \"{project}\""),
+                });
+            }
+            let number = i32::try_from(number).expect("numbers above i32::MAX are rejected above");
             let feature = runtime.block_on(move_feature(
                 deps.ports,
                 MoveFeatureInput {
@@ -255,13 +270,26 @@ mod tests {
         assert_eq!(parse_feature_number("99").expect("accepts 99"), 99);
         assert_eq!(
             parse_feature_number(&i32::MAX.to_string()).expect("accepts i32::MAX"),
-            i32::MAX
+            i64::from(i32::MAX)
+        );
+        assert_eq!(
+            parse_feature_number("9007199254740991").expect("accepts MAX_SAFE_INTEGER"),
+            9_007_199_254_740_991
         );
     }
 
     #[test]
     fn feature_number_rejects_everything_else() {
-        for raw in ["abc", "0", "01", "-1", "", "1.5", "999999999999999999999"] {
+        for raw in [
+            "abc",
+            "0",
+            "01",
+            "-1",
+            "",
+            "1.5",
+            "9007199254740992",
+            "999999999999999999999",
+        ] {
             match parse_feature_number(raw) {
                 Ok(number) => panic!("{raw:?} should be rejected, parsed {number}"),
                 Err(error) => assert_eq!(
