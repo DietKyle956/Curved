@@ -253,6 +253,9 @@ version = "0.1.0"
 dependencies = [
  "curved-application",
  "curved-domain",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -353,7 +356,9 @@ dependencies = [
 name = "curved-webauthn"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "curved-application",
+ "serde_json",
 ]
 
 [[package]]

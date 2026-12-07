@@ -172,7 +172,7 @@ fn rule_for(crate_name: &str) -> Option<Rule> {
         },
         "curved-cli" => Rule {
             internal: &["curved-application", "curved-domain"],
-            external: &["clap", "serde_json", "tokio"],
+            external: &["clap", "serde", "serde_json", "tokio"],
             dev_external: &[],
         },
         "curved-composition" => Rule {
