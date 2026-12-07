@@ -128,6 +128,13 @@ project, no claim is required, and a spec may sit on either side. The `relation`
 event records actor `agent` and the agent's name in its body when an agent makes
 the change.
 
+The [capability matrix](capability-matrix.md) records every CLI, MCP, and HTTP
+operation and marks the human-only and agent-only rows. MCP stays at exactly
+these twelve tools; issue edits, label replacement, status-filtered issue
+lists, and the other non-MCP operations are available through the CLI and HTTP
+API. Any MCP gap found by the audit is recorded as an out-of-scope decision on
+CRV-28.
+
 Successful results are the payload as pretty-printed JSON in a single text
 content block. A service error becomes a text block of `<code>: <message>` with
 `isError: true`, for example `not_authenticated: ...` or `agent_busy: ...`.

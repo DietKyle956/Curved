@@ -878,6 +878,157 @@ async function cliLeg(databaseUrl) {
     `created issue ${PROJECT_KEY}-1 (Acceptance CLI task)\n`,
   );
 
+  // CRV-29: field edits change the issue without appending an event, labels
+  // replace and clear as one sorted set, and status filtering feeds listIssues.
+  const editedIssue = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "edit",
+      `${PROJECT_KEY}-1`,
+      "--title",
+      "Acceptance CLI task edited",
+      "--description",
+      "Edited scope",
+      "--priority",
+      "2",
+      "--json",
+    ]),
+    "issue edit",
+  );
+  assert(
+    leg,
+    editedIssue.title === "Acceptance CLI task edited" &&
+      editedIssue.description === "Edited scope" &&
+      editedIssue.priority === 2 &&
+      editedIssue.status === "todo",
+    `issue edit returned ${JSON.stringify({
+      title: editedIssue.title,
+      description: editedIssue.description,
+      priority: editedIssue.priority,
+      status: editedIssue.status,
+    })}`,
+  );
+  const afterEdit = readCliJson(
+    leg,
+    await runCli(databaseUrl, ["issue", "show", `${PROJECT_KEY}-1`, "--json"]),
+    "issue show after edit",
+  );
+  assert(
+    leg,
+    Array.isArray(afterEdit.events) && afterEdit.events.length === 1,
+    `issue show after edit listed ${JSON.stringify(truncate(JSON.stringify(afterEdit.events)))}, expected only the created event`,
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "edit",
+      `${PROJECT_KEY}-01`,
+      "--priority",
+      "2",
+    ]),
+    "issue edit with a padded key",
+    `updated issue ${PROJECT_KEY}-1\n`,
+  );
+
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["issue", "list", PROJECT_KEY, "--status", "todo"]),
+    "issue list --status todo",
+    `${PROJECT_KEY}-1\ttodo\t2\tAcceptance CLI task edited\t-\t-\n`,
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "list",
+      PROJECT_KEY,
+      "--status",
+      "backlog",
+    ]),
+    "issue list --status backlog",
+    "",
+  );
+  expectFailure(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "list",
+      PROJECT_KEY,
+      "--status",
+      "nope",
+      "--json",
+    ]),
+    "issue list with an invalid status",
+    1,
+    "validation:",
+  );
+
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "label",
+      `${PROJECT_KEY}-1`,
+      "zeta",
+      "bug",
+    ]),
+    "issue label",
+    `set labels on ${PROJECT_KEY}-1: bug, zeta\n`,
+  );
+  const labelled = readCliJson(
+    leg,
+    await runCli(databaseUrl, ["issue", "show", `${PROJECT_KEY}-1`, "--json"]),
+    "issue show after label",
+  );
+  assert(
+    leg,
+    JSON.stringify(labelled.labels) === JSON.stringify(["bug", "zeta"]),
+    `issue show labels were ${JSON.stringify(labelled.labels)}, expected ["bug","zeta"]`,
+  );
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, ["issue", "label", `${PROJECT_KEY}-1`]),
+    "issue label clear",
+    `set labels on ${PROJECT_KEY}-1: -\n`,
+  );
+  const afterClear = readCliJson(
+    leg,
+    await runCli(databaseUrl, ["issue", "show", `${PROJECT_KEY}-1`, "--json"]),
+    "issue show after label clear",
+  );
+  assert(
+    leg,
+    Array.isArray(afterClear.labels) && afterClear.labels.length === 0,
+    `issue show labels after clear were ${JSON.stringify(afterClear.labels)}, expected []`,
+  );
+  const labelEvents = (afterClear.events ?? []).filter(
+    (event) => event?.kind === "labels",
+  );
+  assert(
+    leg,
+    labelEvents.length === 2,
+    `issue show listed ${labelEvents.length} labels events, expected 2`,
+  );
+
+  expectFailure(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "label",
+      `${PROJECT_KEY}-1`,
+      "x",
+      "--actor",
+      "agent",
+      "--agent",
+      "bot",
+    ]),
+    "issue label as an agent actor",
+    1,
+    "forbidden_transition:",
+  );
+
   // CRV-3: a parent is create-only and its detail lists direct children.
   // A separate project keeps this from consuming the ${PROJECT_KEY} numbers
   // the later webhook leg pins to -2.

@@ -93,7 +93,10 @@ variables. `npm run mcp` and `node src/composition/mcp.ts` are the same entry
 point. stdout belongs to JSON-RPC; logs go to stderr.
 
 If only HTTP is reachable, use the `curved-api` skill. If only a shell is
-reachable, use `curved-cli`.
+reachable, use `curved-cli`; there, `curved issue add --as-agent`,
+`curved issue list --as-agent`, and `curved issue show --as-agent` attribute
+the create to actor `agent` and make caller-relative data such as
+`allowedTransitions` agent-relative, matching what the MCP tools see.
 
 Health check: call `list_ready`. A `not_authenticated` text result means
 `CURVED_AGENT_TOKEN` is missing, empty, or not a `crv_` agent token.

@@ -48,14 +48,41 @@ Bare `curved help`, `curved --help`, and `curved -h` print the top-level usage.
   `--yes` is required and there is no restore, and the freed key can be reused.
 - `node src/composition/cli.ts issue add <PROJECT> <title...>
   [--description <text>] [--priority <1-4>] [--status <status>] [--parent <KEY>]
-  [--spec]` - create an issue; keys are assigned atomically. `--spec` creates a
-  human-owned spec in `todo`; any other explicit status is rejected.
-- `node src/composition/cli.ts issue list [PROJECT]` - list issues, optionally
-  scoped to one project; the fifth column is the blocked reason or `-`, and the
-  sixth is `spec` or `-`.
-- `node src/composition/cli.ts issue show <KEY>` - print the issue, its `spec`
-  flag, and its timeline in ascending event order, plus its `labels`, `blocks`,
-  and `blocked_by`.
+  [--spec] [--as-agent]` - create an issue; keys are assigned atomically.
+  `--spec` creates a human-owned spec in `todo`; any other explicit status is
+  rejected. `--as-agent` creates the issue as actor `agent` behind
+  `CURVED_AGENT_TOKEN`, the same attribution as MCP's `create_issue`, so the new
+  issue's `allowedTransitions` are agent-relative; `--spec` with `--as-agent`
+  is `forbidden_transition`.
+- `node src/composition/cli.ts issue edit <KEY> [--title <text>]
+  [--description <text>] [--priority <1-4>] [--actor <type>] [--agent <name>]` -
+  edit an issue's title, description, or priority; humans only. At least one
+  field flag is required, otherwise the command exits 1 with
+  `validation: at least one of title, description, priority, or spec is
+  required`. The project cannot change, and `--project` is an unknown option
+  (exit 2). Field edits append no timeline event. Prints
+  `updated issue <KEY>`; `--json` prints the issue.
+- `node src/composition/cli.ts issue label <KEY> [label...] [--actor <type>]
+  [--agent <name>]` - replace the issue's label set; humans only. Each
+  positional after the key is one label; with no labels the set is cleared.
+  Labels are trimmed, deduplicated, and sorted, and the write appends exactly
+  one `labels` event. Prints
+  `set labels on <KEY>: <labels joined by ", ">` (or the same line ending in
+  `-` for the empty set); `--json` prints the issue. A non-human actor such as
+  `--actor agent --agent <name>` is rejected with `forbidden_transition`.
+- `node src/composition/cli.ts issue list [PROJECT] [--status <status>]
+  [--as-agent]` - list issues, optionally scoped to one project and filtered to
+  one status; the fifth column is the blocked reason or `-`, and the sixth is
+  `spec` or `-`. An invalid status exits 1 with `validation: issue status ...`,
+  and an unknown project whose result is empty exits 1 with `not_found`.
+  `--as-agent` resolves `CURVED_AGENT_TOKEN` and loads each row for actor
+  `agent`, so caller-relative data such as transitions is agent-relative.
+- `node src/composition/cli.ts issue show <KEY> [--as-agent]` - print the
+  issue, its `spec` flag, and its timeline in ascending event order, plus its
+  `labels`, `blocks`, and `blocked_by`. `--as-agent` resolves
+  `CURVED_AGENT_TOKEN` and reads the issue as actor `agent` under that agent's
+  name, so its `allowedTransitions` are agent-relative. `--json` prints the
+  issue with its events and children, as before.
 - `node src/composition/cli.ts issue spec <KEY>` - mark a human-owned spec; a
   Backlog issue moves to Todo in the same transaction, and In Review must move
   first.
@@ -125,6 +152,17 @@ Bare `curved help`, `curved --help`, and `curved -h` print the top-level usage.
   `{ "key": ..., "branch": ... }`.
 - `node src/composition/cli.ts help [<command>...]` - print the top-level usage,
   or help for one command path such as `help issue move`.
+
+`--as-agent` is available on `issue add`, `issue list`, `issue show`, `issue
+comment`, `issue relate`, `issue unrelate`, and `feature add`. It reads
+`CURVED_AGENT_TOKEN` through the same helper as the agent-only commands and
+never falls back to the human actor; a missing or blank token exits 1 with
+`not_authenticated`. For `issue add` the create is attributed to actor `agent`
+without a name, matching MCP's `create_issue`. For `issue list` and `issue
+show` the read context is `{ actor: "agent", agent }`, so caller-relative data
+such as `allowedTransitions` is agent-relative. On `issue comment`, `issue
+relate`, and `issue unrelate`, which also take `--actor`/`--agent`, `--as-agent`
+cannot be combined with them.
 
 `--actor` accepts `agent`, `human`, `git`, or `system`; actor defaults and the
 legal status edges are enforced by the application layer.

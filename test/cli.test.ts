@@ -80,6 +80,7 @@ interface FeatureJson {
 interface ShowPayload {
   key: string;
   status: string;
+  allowedTransitions: string[];
   priority: number;
   title: string;
   description: string;
@@ -2349,4 +2350,369 @@ test("feature help renders the group and every subcommand", async () => {
   const viaHelp = await runCli(["help", "feature", "move"]);
   assert.equal(viaHelp.code, 0, viaHelp.stderr);
   assert.equal(viaHelp.stdout, move.stdout);
+});
+
+test("issue help lists edit and label and documents the new flags", async () => {
+  const group = await runCli(["issue", "--help"]);
+  assert.equal(group.code, 0, group.stderr);
+  assert.ok(group.stdout.includes("issue edit <KEY>"), group.stdout);
+  assert.ok(group.stdout.includes("issue label <KEY>"), group.stdout);
+
+  const edit = await runCli(["issue", "edit", "--help"]);
+  assert.equal(edit.code, 0, edit.stderr);
+  assert.match(edit.stdout, /^Usage: curved issue edit <KEY>/);
+  for (const flag of [
+    "--title <text>",
+    "--description <text>",
+    "--priority <1-4>",
+    "--actor",
+    "--agent <name>",
+  ]) {
+    assert.ok(edit.stdout.includes(flag), `missing ${flag} in:\n${edit.stdout}`);
+  }
+
+  const label = await runCli(["issue", "label", "--help"]);
+  assert.equal(label.code, 0, label.stderr);
+  assert.match(label.stdout, /^Usage: curved issue label <KEY>/);
+  for (const flag of ["--actor", "--agent <name>"]) {
+    assert.ok(label.stdout.includes(flag), `missing ${flag} in:\n${label.stdout}`);
+  }
+
+  const list = await runCli(["issue", "list", "--help"]);
+  assert.equal(list.code, 0, list.stderr);
+  for (const flag of ["--status", "--as-agent"]) {
+    assert.ok(list.stdout.includes(flag), `missing ${flag} in:\n${list.stdout}`);
+  }
+
+  const show = await runCli(["issue", "show", "--help"]);
+  assert.equal(show.code, 0, show.stderr);
+  assert.ok(show.stdout.includes("--as-agent"), show.stdout);
+
+  const add = await runCli(["issue", "add", "--help"]);
+  assert.equal(add.code, 0, add.stderr);
+  assert.ok(add.stdout.includes("--as-agent"), add.stdout);
+});
+
+test("issue edit updates fields with --json and appends no event", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+  const created = await runCli(["issue", "add", "TAC", "Original title", "--json"]);
+  assert.equal(created.code, 0, created.stderr);
+
+  const edited = await runCli([
+    "issue",
+    "edit",
+    "TAC-1",
+    "--title",
+    "Edited title",
+    "--description",
+    "Edited description",
+    "--priority",
+    "1",
+    "--json",
+  ]);
+  assert.equal(edited.code, 0, edited.stderr);
+  const updated = JSON.parse(edited.stdout) as {
+    key: string;
+    title: string;
+    description: string;
+    priority: number;
+    status: string;
+  };
+  assert.equal(updated.key, "TAC-1");
+  assert.equal(updated.title, "Edited title");
+  assert.equal(updated.description, "Edited description");
+  assert.equal(updated.priority, 1);
+  assert.equal(updated.status, "backlog");
+
+  const padded = await runCli([
+    "issue",
+    "edit",
+    "TAC-001",
+    "--title",
+    "Padded title",
+  ]);
+  assert.equal(padded.code, 0, padded.stderr);
+  assert.equal(padded.stdout, "updated issue TAC-1\n");
+
+  const human = await runCli(["issue", "edit", "TAC-1", "--priority", "2"]);
+  assert.equal(human.code, 0, human.stderr);
+  assert.equal(human.stdout, "updated issue TAC-1\n");
+
+  const shown = await runCli(["issue", "show", "TAC-1", "--json"]);
+  assert.equal(shown.code, 0, shown.stderr);
+  const payload = JSON.parse(shown.stdout) as ShowPayload;
+  assert.equal(payload.title, "Padded title");
+  assert.equal(payload.priority, 2);
+  assert.deepEqual(
+    payload.events.map((event) => event.kind),
+    ["created"],
+  );
+});
+
+test("issue edit rejects empty edits, non-human actors, and unknown options", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+  const created = await runCli(["issue", "add", "TAC", "Edit target", "--json"]);
+  assert.equal(created.code, 0, created.stderr);
+
+  const noFields = await runCli(["issue", "edit", "TAC-1"]);
+  assert.equal(noFields.code, 1);
+  assert.match(noFields.stderr, /^validation: /);
+  assert.match(
+    noFields.stderr,
+    /at least one of title, description, priority, or spec is required/,
+  );
+  assert.equal(noFields.stdout, "");
+
+  const forbidden = await runCli([
+    "issue",
+    "edit",
+    "TAC-1",
+    "--title",
+    "Nope",
+    "--actor",
+    "agent",
+    "--agent",
+    "bot",
+  ]);
+  assert.equal(forbidden.code, 1);
+  assert.match(forbidden.stderr, /^forbidden_transition: /);
+  assert.equal(forbidden.stdout, "");
+
+  const unknown = await runCli(["issue", "edit", "TAC-1", "--project", "TAC"]);
+  assert.equal(unknown.code, 2);
+  assert.match(unknown.stderr, /unknown option "--project"/);
+  assert.equal(unknown.stdout, "");
+
+  const missingKey = await runCli(["issue", "edit", "--title", "Nope"]);
+  assert.equal(missingKey.code, 2);
+  assert.match(missingKey.stderr, /issue edit requires <KEY>/);
+  assert.equal(missingKey.stdout, "");
+});
+
+test("issue label replaces labels, sorts and dedupes, and clears the set", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+  const created = await runCli(["issue", "add", "TAC", "Label target", "--json"]);
+  assert.equal(created.code, 0, created.stderr);
+
+  const first = await runCli(["issue", "label", "TAC-1", "bug", "ui"]);
+  assert.equal(first.code, 0, first.stderr);
+  assert.equal(first.stdout, "set labels on TAC-1: bug, ui\n");
+
+  const afterFirst = await runCli(["issue", "show", "TAC-1", "--json"]);
+  assert.equal(afterFirst.code, 0, afterFirst.stderr);
+  const firstPayload = JSON.parse(afterFirst.stdout) as ShowPayload;
+  assert.deepEqual(firstPayload.labels, ["bug", "ui"]);
+
+  const replaced = await runCli([
+    "issue",
+    "label",
+    "TAC-1",
+    " ui ",
+    "bug",
+    "bug",
+    "zeta",
+  ]);
+  assert.equal(replaced.code, 0, replaced.stderr);
+  assert.equal(replaced.stdout, "set labels on TAC-1: bug, ui, zeta\n");
+
+  const afterReplace = await runCli(["issue", "show", "TAC-1", "--json"]);
+  assert.equal(afterReplace.code, 0, afterReplace.stderr);
+  const replacedPayload = JSON.parse(afterReplace.stdout) as ShowPayload;
+  assert.deepEqual(replacedPayload.labels, ["bug", "ui", "zeta"]);
+
+  const cleared = await runCli(["issue", "label", "TAC-1"]);
+  assert.equal(cleared.code, 0, cleared.stderr);
+  assert.equal(cleared.stdout, "set labels on TAC-1: -\n");
+
+  const afterClear = await runCli(["issue", "show", "TAC-1", "--json"]);
+  assert.equal(afterClear.code, 0, afterClear.stderr);
+  const payload = JSON.parse(afterClear.stdout) as ShowPayload;
+  assert.deepEqual(payload.labels, []);
+  assert.equal(
+    payload.events.filter((event) => event.kind === "labels").length,
+    3,
+  );
+});
+
+test("issue label validates its key and actor", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+
+  const unknown = await runCli(["issue", "label", "TAC-99", "bug"]);
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.stderr, /^not_found: /);
+  assert.equal(unknown.stdout, "");
+
+  const created = await runCli(["issue", "add", "TAC", "Label target", "--json"]);
+  assert.equal(created.code, 0, created.stderr);
+
+  const forbidden = await runCli([
+    "issue",
+    "label",
+    "TAC-1",
+    "bug",
+    "--actor",
+    "agent",
+    "--agent",
+    "bot",
+  ]);
+  assert.equal(forbidden.code, 1);
+  assert.match(forbidden.stderr, /^forbidden_transition: /);
+  assert.equal(forbidden.stdout, "");
+
+  const missing = await runCli(["issue", "label"]);
+  assert.equal(missing.code, 2);
+  assert.match(missing.stderr, /issue label requires <KEY>/);
+  assert.equal(missing.stdout, "");
+});
+
+test("issue list --status filters JSON and the six-column human row", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+  const backlog = await runCli(["issue", "add", "TAC", "Backlog task", "--json"]);
+  assert.equal(backlog.code, 0, backlog.stderr);
+  const todo = await runCli([
+    "issue",
+    "add",
+    "TAC",
+    "Todo task",
+    "--status",
+    "todo",
+    "--json",
+  ]);
+  assert.equal(todo.code, 0, todo.stderr);
+  const review = await runCli([
+    "issue",
+    "add",
+    "TAC",
+    "Review task",
+    "--status",
+    "in_review",
+    "--json",
+  ]);
+  assert.equal(review.code, 0, review.stderr);
+
+  const filtered = await runCli([
+    "issue",
+    "list",
+    "TAC",
+    "--status",
+    "todo",
+    "--json",
+  ]);
+  assert.equal(filtered.code, 0, filtered.stderr);
+  const issues = JSON.parse(filtered.stdout) as IssueJson[];
+  assert.deepEqual(
+    issues.map((issue) => issue.key),
+    ["TAC-2"],
+  );
+
+  const human = await runCli(["issue", "list", "TAC", "--status", "todo"]);
+  assert.equal(human.code, 0, human.stderr);
+  assert.equal(human.stdout, "TAC-2\ttodo\t3\tTodo task\t-\t-\n");
+
+  const invalid = await runCli(["issue", "list", "TAC", "--status", "bogus"]);
+  assert.equal(invalid.code, 1);
+  assert.match(invalid.stderr, /^validation: issue status /);
+  assert.equal(invalid.stdout, "");
+
+  const unknownProject = await runCli([
+    "issue",
+    "list",
+    "NOPE",
+    "--status",
+    "todo",
+  ]);
+  assert.equal(unknownProject.code, 1);
+  assert.match(unknownProject.stderr, /^not_found: /);
+  assert.equal(unknownProject.stdout, "");
+});
+
+test("issue add, list, and show --as-agent use the token identity", async () => {
+  const project = await runCli(["project", "add", "TAC", "Tac", "--json"]);
+  assert.equal(project.code, 0, project.stderr);
+
+  const registered = await runCli(["agent", "add", "bot", "--json"]);
+  assert.equal(registered.code, 0, registered.stderr);
+  const { token } = JSON.parse(registered.stdout) as { token: string };
+  const env = { CURVED_AGENT_TOKEN: token };
+
+  const agentIssue = await runCli(
+    ["issue", "add", "TAC", "Agent task", "--as-agent"],
+    env,
+  );
+  assert.equal(agentIssue.code, 0, agentIssue.stderr);
+  assert.equal(agentIssue.stdout, "created issue TAC-1 (Agent task)\n");
+
+  const shownAgent = await runCli(["issue", "show", "TAC-1", "--json"]);
+  assert.equal(shownAgent.code, 0, shownAgent.stderr);
+  const shownAgentPayload = JSON.parse(shownAgent.stdout) as ShowPayload;
+  const [createdEvent] = shownAgentPayload.events;
+  assert.ok(createdEvent, "expected a created event in the timeline");
+  assert.equal(createdEvent.kind, "created");
+  assert.equal(createdEvent.actorType, "agent");
+
+  const spec = await runCli(
+    ["issue", "add", "TAC", "Agent spec", "--spec", "--as-agent"],
+    env,
+  );
+  assert.equal(spec.code, 1);
+  assert.match(spec.stderr, /^forbidden_transition: /);
+  assert.equal(spec.stdout, "");
+
+  const todo = await runCli([
+    "issue",
+    "add",
+    "TAC",
+    "Todo task",
+    "--status",
+    "todo",
+    "--json",
+  ]);
+  assert.equal(todo.code, 0, todo.stderr);
+  const todoIssue = JSON.parse(todo.stdout) as { key: string };
+  const todoKey = todoIssue.key;
+
+  const humanList = await runCli(["issue", "list", "TAC", "--json"]);
+  assert.equal(humanList.code, 0, humanList.stderr);
+  const humanIssues = JSON.parse(humanList.stdout) as IssueJson[];
+  const humanListed = humanIssues.find((issue) => issue.key === todoKey);
+  assert.ok(humanListed, "expected the todo issue in the human list");
+  assert.deepEqual(humanListed.allowedTransitions, ["backlog", "in_progress"]);
+
+  const agentList = await runCli(
+    ["issue", "list", "TAC", "--as-agent", "--json"],
+    env,
+  );
+  assert.equal(agentList.code, 0, agentList.stderr);
+  const agentIssues = JSON.parse(agentList.stdout) as IssueJson[];
+  const agentListed = agentIssues.find((issue) => issue.key === todoKey);
+  assert.ok(agentListed, "expected the todo issue in the agent list");
+  assert.deepEqual(agentListed.allowedTransitions, ["in_progress"]);
+
+  const humanShow = await runCli(["issue", "show", todoKey, "--json"]);
+  assert.equal(humanShow.code, 0, humanShow.stderr);
+  const humanShowPayload = JSON.parse(humanShow.stdout) as ShowPayload;
+  assert.deepEqual(humanShowPayload.allowedTransitions, [
+    "backlog",
+    "in_progress",
+  ]);
+
+  const agentShow = await runCli(
+    ["issue", "show", todoKey, "--as-agent", "--json"],
+    env,
+  );
+  assert.equal(agentShow.code, 0, agentShow.stderr);
+  const agentShowPayload = JSON.parse(agentShow.stdout) as ShowPayload;
+  assert.deepEqual(agentShowPayload.allowedTransitions, ["in_progress"]);
+
+  const missing = await runCli(["issue", "show", todoKey, "--as-agent"], {
+    CURVED_AGENT_TOKEN: "",
+  });
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /^not_authenticated: no agent token/);
+  assert.equal(missing.stdout, "");
 });
