@@ -3,8 +3,9 @@ name: curved-cli
 description: >-
   Run the Curved issue tracker from a shell. Use for any Curved CLI command:
   project add/list/show/edit/archive/restore/delete, feature
-  add/list/move, issue add/list/show/comment/move/block/unblock/relate/unrelate,
-  agent add, ready, claim, review, release, and git-branch, including --json
+  add/list/move, issue add/list/show/edit/label/comment/move/block/unblock,
+  relate/unrelate, agent add, ready, claim, review, release, and git-branch,
+  including --json
   output and the DATABASE_URL and CURVED_AGENT_TOKEN setup. For the agent work
   loop and MCP tools use curved-agent; for HTTP use curved-api.
 metadata:
@@ -48,7 +49,9 @@ directly, not over HTTP. It never runs SQL itself.
   queue.
 - Agent-only actions: claim, review, release, block. Human-only actions:
   unblock, arbitrary moves, issue edits, labels, project create/edit/archive,
-  and project delete. Git-only edge: `in_review -> done` on a merged pull
+  and project delete. `--as-agent` on `issue add`, `issue list`, or `issue
+  show` sets agent attribution for creates and reads; it does not let an agent
+  edit or label an issue. Git-only edge: `in_review -> done` on a merged pull
   request.
 - Humans and agents may add and remove blocking relations between any two
   existing issues in any project, including different projects. Neither issue
@@ -67,9 +70,11 @@ directly, not over HTTP. It never runs SQL itself.
   reachable from the machine running the CLI: local Compose (`npm run db`) or
   an operator-provided route. Never assume a public Postgres port.
 - `ready`, `claim`, `review`, `release`, `issue block`, `feature add
-  --as-agent`, and `issue relate`/`issue unrelate` with `--as-agent` need
-  `CURVED_AGENT_TOKEN` set to a `crv_` token minted by `curved agent add
-  <name>`. Only the hash is stored, so the token is shown once.
+  --as-agent`, `issue add`/`issue list`/`issue show` with `--as-agent`, and
+  `issue relate`/`issue unrelate` with `--as-agent` need `CURVED_AGENT_TOKEN`
+  set to a `crv_` token minted by `curved agent add <name>`. Only the hash is
+  stored, so the token is shown once. A missing or blank token exits 1 with
+  `not_authenticated`.
 - Commands below use `curved`. From a checkout without an installed wrapper,
   replace it with `node src/composition/cli.ts` (or `npm run cli -- ...`).
 - Usage errors exit 2 with the usage text; service errors exit 1 with
@@ -127,19 +132,41 @@ respectively.
 ## Issues
 
 - `issue add <PROJECT> <title...> [--description <text>] [--priority <1-4>]
-  [--status <status>] [--parent <KEY>] [--spec]` creates an issue. Title is
-  trimmed to 1..500; status defaults to `backlog`; priority defaults to 3;
-  `--status todo` is what makes an issue claimable; a parent must be in the
-  same project. `--spec` is human-only, starts in `todo`, and rejects any other
-  explicit status.
-- `issue list [PROJECT]` prints tab-separated
+  [--status <status>] [--parent <KEY>] [--spec] [--as-agent]` creates an
+  issue. Title is trimmed to 1..500; status defaults to `backlog`; priority
+  defaults to 3; `--status todo` is what makes an issue claimable; a parent
+  must be in the same project. `--spec` is human-only, starts in `todo`, and
+  rejects any other explicit status. `--as-agent` creates it as actor `agent`
+  behind `CURVED_AGENT_TOKEN`, matching MCP's `create_issue`, so the new
+  issue's transitions are agent-relative; `--spec --as-agent` is
+  `forbidden_transition`.
+- `issue edit <KEY> [--title <text>] [--description <text>]
+  [--priority <1-4>] [--actor <agent|human|git|system>] [--agent <name>]`
+  edits title, description, or priority; humans only. At least one field flag
+  is required, or the command exits 1 with `validation: at least one of title,
+  description, priority, or spec is required`. The project cannot change and
+  `--project` is an unknown option (exit 2). The edit appends no timeline
+  event and prints `updated issue <KEY>`; `--json` prints the issue.
+- `issue label <KEY> [label...] [--actor <agent|human|git|system>]
+  [--agent <name>]` replaces the issue's whole label set; humans only. Each
+  positional after the key is one label, and no labels clears the set. Labels
+  are trimmed, deduplicated, and sorted, and the write appends exactly one
+  `labels` event. It prints `set labels on <KEY>: <labels joined by ", ">`, or
+  `set labels on <KEY>: -` when clearing; `--json` prints the issue. An agent
+  or other non-human actor is rejected with `forbidden_transition`.
+- `issue list [PROJECT] [--status <status>] [--as-agent]` prints tab-separated
   `key status priority title blocked_reason spec`, with `-` for no reason or
-  not a spec.
-- `issue show <KEY>` prints `key`, `status`, `spec`, `priority`, `title`,
-  `description`, `parent`, `children` and one indented row per child,
+  not a spec, optionally scoped to one project and one status. An invalid
+  status exits 1 with `validation: issue status ...`; an unknown project whose
+  result is empty exits 1 with `not_found`. `--as-agent` reads as actor
+  `agent`, so caller-relative data is agent-relative.
+- `issue show <KEY> [--as-agent]` prints `key`, `status`, `spec`, `priority`,
+  `title`, `description`, `parent`, `children` and one indented row per child,
   `labels`, `blocks`, `blocked_by`, `blocked_reason`, `claimed_by`,
   `created_at`, `updated_at`, then `timeline:` and one row per event as
-  `id kind actor_type created_at body` with `-` for a null body.
+  `id kind actor_type created_at body` with `-` for a null body. `--as-agent`
+  reads as actor `agent` under the token's name, so `allowedTransitions` are
+  agent-relative; a missing or blank token is `not_authenticated`.
 - `issue spec <KEY>` marks a human-owned spec; a Backlog issue normalizes to
   Todo in the same transaction, and an In Review issue must move first.
 - `issue unspec <KEY>` clears the spec flag and leaves status unchanged.

@@ -19,6 +19,7 @@ import {
   moveIssue,
   updateIssue,
 } from "../../application/issues.ts";
+import { setIssueLabels } from "../../application/labels.ts";
 import type { Ports } from "../../application/ports.ts";
 import {
   createProject,
@@ -489,6 +490,7 @@ interface IssueAddFlags {
   status: string | undefined;
   parent: string | undefined;
   spec: boolean;
+  asAgent: boolean;
 }
 
 function parseIssueAddArgs(rest: readonly string[]): {
@@ -502,6 +504,7 @@ function parseIssueAddArgs(rest: readonly string[]): {
     status: undefined,
     parent: undefined,
     spec: false,
+    asAgent: false,
   };
 
   for (let index = 0; index < rest.length; index += 1) {
@@ -511,6 +514,10 @@ function parseIssueAddArgs(rest: readonly string[]): {
     }
     if (arg === "--spec") {
       flags.spec = true;
+      continue;
+    }
+    if (arg === "--as-agent") {
+      flags.asAgent = true;
       continue;
     }
     if (
@@ -542,6 +549,153 @@ function parseIssueAddArgs(rest: readonly string[]): {
   }
 
   return { positionals, flags };
+}
+
+function parseIssueEditArgs(rest: readonly string[]): {
+  positionals: string[];
+  title: string | undefined;
+  description: string | undefined;
+  priority: string | undefined;
+  actor: string | undefined;
+  agent: string | undefined;
+} {
+  const positionals: string[] = [];
+  let title: string | undefined;
+  let description: string | undefined;
+  let priority: string | undefined;
+  let actor: string | undefined;
+  let agent: string | undefined;
+
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+    if (arg === undefined) {
+      continue;
+    }
+    if (
+      arg === "--title" ||
+      arg === "--description" ||
+      arg === "--priority" ||
+      arg === "--actor" ||
+      arg === "--agent"
+    ) {
+      const value = rest[index + 1];
+      if (value === undefined) {
+        throw new UsageError(`${arg} requires a value`);
+      }
+      index += 1;
+      if (arg === "--title") {
+        title = value;
+      } else if (arg === "--description") {
+        description = value;
+      } else if (arg === "--priority") {
+        priority = value;
+      } else if (arg === "--actor") {
+        actor = value;
+      } else {
+        agent = value;
+      }
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      throw new UsageError(`unknown option "${arg}"`);
+    }
+    positionals.push(arg);
+  }
+
+  return { positionals, title, description, priority, actor, agent };
+}
+
+function parseIssueLabelArgs(rest: readonly string[]): {
+  positionals: string[];
+  actor: string | undefined;
+  agent: string | undefined;
+} {
+  const positionals: string[] = [];
+  let actor: string | undefined;
+  let agent: string | undefined;
+
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+    if (arg === undefined) {
+      continue;
+    }
+    if (arg === "--actor" || arg === "--agent") {
+      const value = rest[index + 1];
+      if (value === undefined) {
+        throw new UsageError(`${arg} requires a value`);
+      }
+      index += 1;
+      if (arg === "--actor") {
+        actor = value;
+      } else {
+        agent = value;
+      }
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      throw new UsageError(`unknown option "${arg}"`);
+    }
+    positionals.push(arg);
+  }
+
+  return { positionals, actor, agent };
+}
+
+function parseIssueListArgs(rest: readonly string[]): {
+  positionals: string[];
+  status: string | undefined;
+  asAgent: boolean;
+} {
+  const positionals: string[] = [];
+  let status: string | undefined;
+  let asAgent = false;
+
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+    if (arg === undefined) {
+      continue;
+    }
+    if (arg === "--as-agent") {
+      asAgent = true;
+      continue;
+    }
+    if (arg === "--status") {
+      const value = rest[index + 1];
+      if (value === undefined) {
+        throw new UsageError("--status requires a value");
+      }
+      index += 1;
+      status = value;
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      throw new UsageError(`unknown option "${arg}"`);
+    }
+    positionals.push(arg);
+  }
+
+  return { positionals, status, asAgent };
+}
+
+function parseIssueShowArgs(rest: readonly string[]): {
+  positionals: string[];
+  asAgent: boolean;
+} {
+  const positionals: string[] = [];
+  let asAgent = false;
+
+  for (const arg of rest) {
+    if (arg === "--as-agent") {
+      asAgent = true;
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      throw new UsageError(`unknown option "${arg}"`);
+    }
+    positionals.push(arg);
+  }
+
+  return { positionals, asAgent };
 }
 
 function parseIssueCommentArgs(rest: readonly string[]): {
@@ -752,15 +906,30 @@ async function runIssueCommand(
     }
     const title = words.join(" ");
     const issue = await deps.withPorts((ports) =>
-      createIssue(ports, {
-        project,
-        title,
-        description: flags.description,
-        priority: flags.priority === undefined ? undefined : Number(flags.priority),
-        status: flags.status,
-        parent: flags.parent,
-        spec: flags.spec ? true : undefined,
-      }),
+      flags.asAgent
+        ? withAgent(ports, deps, () =>
+            createIssue(ports, {
+              project,
+              title,
+              description: flags.description,
+              priority:
+                flags.priority === undefined ? undefined : Number(flags.priority),
+              status: flags.status,
+              parent: flags.parent,
+              spec: flags.spec ? true : undefined,
+              actor: "agent",
+            }),
+          )
+        : createIssue(ports, {
+            project,
+            title,
+            description: flags.description,
+            priority:
+              flags.priority === undefined ? undefined : Number(flags.priority),
+            status: flags.status,
+            parent: flags.parent,
+            spec: flags.spec ? true : undefined,
+          }),
     );
     if (json) {
       printJson(issue);
@@ -770,13 +939,67 @@ async function runIssueCommand(
     return;
   }
 
+  if (subcommand === "edit") {
+    const { positionals, title, description, priority, actor, agent } =
+      parseIssueEditArgs(rest);
+    const [key, ...extra] = positionals;
+    if (key === undefined) {
+      throw new UsageError("issue edit requires <KEY>");
+    }
+    if (extra.length > 0) {
+      throw new UsageError("issue edit accepts exactly one KEY argument");
+    }
+    const issue = await deps.withPorts((ports) =>
+      updateIssue(ports, {
+        key,
+        title,
+        description,
+        priority: priority === undefined ? undefined : Number(priority),
+        actor,
+        agent,
+      }),
+    );
+    if (json) {
+      printJson(issue);
+    } else {
+      process.stdout.write(`updated issue ${issue.key}\n`);
+    }
+    return;
+  }
+
+  if (subcommand === "label") {
+    const { positionals, actor, agent } = parseIssueLabelArgs(rest);
+    const [key, ...labels] = positionals;
+    if (key === undefined) {
+      throw new UsageError("issue label requires <KEY>");
+    }
+    const issue = await deps.withPorts((ports) =>
+      setIssueLabels(ports, { key, labels, actor, agent }),
+    );
+    if (json) {
+      printJson(issue);
+    } else {
+      process.stdout.write(
+        `set labels on ${issue.key}: ${issue.labels.length === 0 ? "-" : issue.labels.join(", ")}\n`,
+      );
+    }
+    return;
+  }
+
   if (subcommand === "list") {
-    const [project, ...extra] = rest;
+    const { positionals, status, asAgent } = parseIssueListArgs(rest);
+    const [project, ...extra] = positionals;
     if (extra.length > 0) {
       throw new UsageError("issue list accepts at most one PROJECT argument");
     }
-    const filter = project === undefined ? undefined : { project };
-    const issues = await deps.withPorts((ports) => listIssues(ports, filter));
+    const filter = { project, status };
+    const issues = await deps.withPorts((ports) =>
+      asAgent
+        ? withAgent(ports, deps, (agent) =>
+            listIssues(ports, filter, { actor: "agent", agent }),
+          )
+        : listIssues(ports, filter),
+    );
     if (json) {
       printJson(issues);
     } else {
@@ -940,7 +1163,8 @@ async function runIssueCommand(
   }
 
   if (subcommand === "show") {
-    const [key, ...extra] = rest;
+    const { positionals, asAgent } = parseIssueShowArgs(rest);
+    const [key, ...extra] = positionals;
     if (key === undefined) {
       throw new UsageError("issue show requires <KEY>");
     }
@@ -948,7 +1172,11 @@ async function runIssueCommand(
       throw new UsageError("issue show accepts exactly one KEY argument");
     }
     const { issue, events, children } = await deps.withPorts((ports) =>
-      getIssueTimeline(ports, key),
+      asAgent
+        ? withAgent(ports, deps, (agent) =>
+            getIssueTimeline(ports, key, { actor: "agent", agent }),
+          )
+        : getIssueTimeline(ports, key),
     );
     if (json) {
       printJson({ ...issue, events, children });
@@ -1005,7 +1233,7 @@ async function runIssueCommand(
 
   throw new UsageError(
     subcommand === undefined
-      ? "issue requires a subcommand (add, list, comment, block, unblock, relate, unrelate, spec, unspec, show, move)"
+      ? "issue requires a subcommand (add, edit, list, label, comment, block, unblock, relate, unrelate, spec, unspec, show, move)"
       : `unknown issue subcommand "${subcommand}"`,
   );
 }

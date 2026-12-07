@@ -153,6 +153,7 @@ The same loop is available over MCP over stdio and over the HTTP API:
 | --- | --- |
 | [docs/workflow.md](docs/workflow.md) | Statuses, the actor matrix, claims, blocking |
 | [docs/cli.md](docs/cli.md) | Every CLI command and flag |
+| [docs/capability-matrix.md](docs/capability-matrix.md) | Every CLI, MCP, and HTTP operation, its actor lane, and parity status |
 | [docs/api.md](docs/api.md) | HTTP auth, routes, errors, realtime, the GitHub webhook |
 | [docs/clients.md](docs/clients.md) | The web client, the MCP server, and the agent skills |
 | [docs/operations.md](docs/operations.md) | Image, Compose stack, host provisioning, backups, releases, CI |

@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { test } from "node:test";
+import { COMMANDS, hasSubcommands } from "../src/adapters/cli/help.ts";
+
+const REPO_ROOT = resolve(import.meta.dirname, "..");
+
+function readRepoFile(relativePath: string): string {
+  return readFileSync(resolve(REPO_ROOT, relativePath), "utf8");
+}
+
+/** The data rows of the first table under `## <heading>`, header and separator removed. */
+function sectionRows(markdown: string, heading: string): string[][] {
+  const lines = markdown.split("\n");
+  const start = lines.findIndex((line) => line.trim() === `## ${heading}`);
+  assert.notEqual(start, -1, `missing section ## ${heading}`);
+
+  const table: string[][] = [];
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    if (line.startsWith("## ")) break;
+    if (!line.startsWith("|")) continue;
+    table.push(
+      line
+        .split("|")
+        .slice(1, -1)
+        .map((cell) => cell.trim()),
+    );
+  }
+
+  assert.ok(table.length >= 2, `section ## ${heading} has no table`);
+  return table.slice(2);
+}
+
+/** A table cell with one enclosing code span removed. */
+function plainCell(cell: string): string {
+  const code = /^`(.+)`$/.exec(cell);
+  return code ? code[1]! : cell;
+}
+
+function assertExactSet(
+  matrixRows: string[][],
+  source: readonly string[],
+  label: string,
+): void {
+  const keys = matrixRows.map((row) => plainCell(row[0]!));
+
+  assert.equal(new Set(keys).size, keys.length, `${label} has duplicate rows`);
+  assert.equal(
+    keys.length,
+    source.length,
+    `${label} row count ${keys.length} differs from source count ${source.length}`,
+  );
+
+  for (const key of source) {
+    assert.ok(keys.includes(key), `${label} is missing the row for ${key}`);
+  }
+  for (const key of keys) {
+    assert.ok(source.includes(key), `${label} has an unexpected row for ${key}`);
+  }
+
+  for (const row of matrixRows) {
+    assert.ok(
+      row[1] !== undefined && row[1].length > 0,
+      `${label} row ${plainCell(row[0]!)} has an empty Actor cell`,
+    );
+  }
+}
+
+test("the capability matrix CLI table matches the help catalog", () => {
+  const leaves = COMMANDS.filter(
+    (command) => command.path.length > 0 && !hasSubcommands(command.path),
+  ).map((command) => command.path.join(" "));
+
+  const matrix = readRepoFile("docs/capability-matrix.md");
+  assertExactSet(sectionRows(matrix, "CLI commands"), leaves, "CLI commands");
+});
+
+test("the capability matrix MCP table matches the registered tools", () => {
+  const server = readRepoFile("src/adapters/mcp/server.ts");
+  const tools = [...server.matchAll(/server\.registerTool\(\s*"([a-z_]+)"/g)].map(
+    (match) => match[1]!,
+  );
+  assert.equal(tools.length, 12, "the MCP server no longer registers twelve tools");
+
+  const matrix = readRepoFile("docs/capability-matrix.md");
+  assertExactSet(sectionRows(matrix, "MCP tools"), tools, "MCP tools");
+});
+
+test("the capability matrix HTTP table matches the API route table", () => {
+  const routes = sectionRows(readRepoFile("docs/api.md"), "Routes").map((row) => {
+    const method = plainCell(row[0] ?? "");
+    const path = plainCell(row[1] ?? "");
+    return `${method} ${path}`;
+  });
+
+  const matrix = readRepoFile("docs/capability-matrix.md");
+  assertExactSet(sectionRows(matrix, "HTTP routes"), routes, "HTTP routes");
+});

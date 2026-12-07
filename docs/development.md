@@ -63,7 +63,11 @@ runs every leg against it:
 - `cli` - `project add`, `project list`, `project show`, `project edit` with a
   status, priority, and date change, `project archive`, `project restore`,
   `project delete` with its `--yes` refusal and a freed key, then `agent add`,
-  `issue add`, `ready` with its busy
+  `issue add`, `issue edit` changing title, description, and priority without
+  appending a timeline event, `issue label` replacing then clearing the sorted
+  label set with one `labels` event each, `issue list --status` filtering and
+  its invalid-status `validation:` rejection, `issue label --actor agent`
+  rejected on `forbidden_transition:`, `ready` with its busy
   line, `claim`, a second claim returning `agent_busy`, `review`, a human
   `issue move` to done, and the `no_ready_issue` exit code; then `issue add
   --spec` with a child, the child-key error when moving the spec to Done early,

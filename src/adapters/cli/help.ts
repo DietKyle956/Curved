@@ -166,7 +166,7 @@ export const COMMANDS: readonly CommandHelp[] = [
   },
   {
     path: ["issue"],
-    summary: "Create, list, show, and move issues",
+    summary: "Create, edit, list, label, show, and move issues",
     synopsis: "issue <subcommand>",
     description:
       "Manage issues and their event timeline. Every status change is an append-only event.",
@@ -175,9 +175,9 @@ export const COMMANDS: readonly CommandHelp[] = [
     path: ["issue", "add"],
     summary: "Create an issue",
     synopsis:
-      "issue add <PROJECT> <title...> [--description <text>] [--priority <1-4>] [--status <status>] [--parent <KEY>] [--spec]",
+      "issue add <PROJECT> <title...> [--description <text>] [--priority <1-4>] [--status <status>] [--parent <KEY>] [--spec] [--as-agent]",
     description:
-      "Creates an issue; keys are assigned atomically per project. `--spec` creates a human-owned spec in Todo; specs never enter Backlog or Review and agents never claim them.",
+      "Creates an issue; keys are assigned atomically per project. `--spec` creates a human-owned spec in Todo; specs never enter Backlog or Review and agents never claim them. `--as-agent` creates the issue as the agent behind `CURVED_AGENT_TOKEN`.",
     arguments: [
       { name: "PROJECT", required: true, summary: "Project key" },
       {
@@ -195,15 +195,70 @@ export const COMMANDS: readonly CommandHelp[] = [
         flag: "--spec",
         summary: "Create a spec issue, always in Todo and human-owned",
       },
+      {
+        flag: "--as-agent",
+        summary: "Create the issue as the agent behind CURVED_AGENT_TOKEN",
+      },
+    ],
+  },
+  {
+    path: ["issue", "edit"],
+    summary: "Edit an issue's title, description, or priority",
+    synopsis:
+      "issue edit <KEY> [--title <text>] [--description <text>] [--priority <1-4>] [--actor <agent|human|git|system>] [--agent <name>]",
+    description:
+      "Updates the given fields; at least one field is required. Field edits append no event. Humans only.",
+    arguments: [{ name: "KEY", required: true, summary: "Issue key" }],
+    options: [
+      { flag: "--title", value: "<text>", summary: "Set the title" },
+      { flag: "--description", value: "<text>", summary: "Set the description" },
+      { flag: "--priority", value: "<1-4>", summary: "Set the priority, 1 highest" },
+      {
+        flag: "--actor",
+        value: "<agent|human|git|system>",
+        summary: "Actor recorded on the edit",
+      },
+      { flag: "--agent", value: "<name>", summary: "Agent name for an agent actor" },
     ],
   },
   {
     path: ["issue", "list"],
     summary: "List issues ordered by project and number",
-    synopsis: "issue list [PROJECT]",
+    synopsis: "issue list [PROJECT] [--status <status>] [--as-agent]",
     description:
-      "Lists issues, optionally scoped to one project; the fifth column is the blocked reason or `-`, and the sixth is `spec` or `-`.",
+      "Lists issues, optionally scoped to one project or status; the fifth column is the blocked reason or `-`, and the sixth is `spec` or `-`. `--as-agent` resolves allowed transitions relative to the agent behind `CURVED_AGENT_TOKEN`.",
     arguments: [{ name: "PROJECT", required: false, summary: "Project key to scope the list" }],
+    options: [
+      { flag: "--status", value: "<status>", summary: "Filter by issue status" },
+      {
+        flag: "--as-agent",
+        summary: "Resolve allowed transitions relative to the agent behind CURVED_AGENT_TOKEN",
+      },
+    ],
+  },
+  {
+    path: ["issue", "label"],
+    summary: "Replace an issue's label set",
+    synopsis:
+      "issue label <KEY> [label...] [--actor <agent|human|git|system>] [--agent <name>]",
+    description:
+      "Replaces the issue's label set; each positional after KEY is one label, and passing no labels clears the set. The whole replacement is one `labels` event. Humans only.",
+    arguments: [
+      { name: "KEY", required: true, summary: "Issue key" },
+      {
+        name: "label...",
+        required: false,
+        summary: "Labels to set; no labels clears the set",
+      },
+    ],
+    options: [
+      {
+        flag: "--actor",
+        value: "<agent|human|git|system>",
+        summary: "Actor recorded on the event",
+      },
+      { flag: "--agent", value: "<name>", summary: "Agent name for an agent actor" },
+    ],
   },
   {
     path: ["issue", "comment"],
@@ -357,10 +412,16 @@ export const COMMANDS: readonly CommandHelp[] = [
   {
     path: ["issue", "show"],
     summary: "Show one issue with its event timeline",
-    synopsis: "issue show <KEY>",
+    synopsis: "issue show <KEY> [--as-agent]",
     description:
-      "Prints the issue, its spec flag, children, labels, blocks, blocked_by, and its timeline in ascending event order.",
+      "Prints the issue, its spec flag, children, labels, blocks, blocked_by, and its timeline in ascending event order. `--as-agent` resolves allowed transitions relative to the agent behind `CURVED_AGENT_TOKEN`.",
     arguments: [{ name: "KEY", required: true, summary: "Issue key" }],
+    options: [
+      {
+        flag: "--as-agent",
+        summary: "Resolve allowed transitions relative to the agent behind CURVED_AGENT_TOKEN",
+      },
+    ],
   },
   {
     path: ["issue", "move"],
