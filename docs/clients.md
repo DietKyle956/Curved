@@ -97,8 +97,10 @@ Start `deploy/agent-tunnel.sh` first, so `127.0.0.1:55433` answers:
 ```
 
 `npm run mcp` and `node src/composition/mcp.ts` are the same entry point, so
-either command works. `deploy/agent-preflight.sh` proves the checkout matches
-`/srv/curved/release-state` before the tools run, and
+either command works. `deploy/agent-preflight.sh` proves a checkout at the
+deployed `main` commit matches `/srv/curved/release-state` before the tools run;
+a `working` or feature-branch checkout can be ahead of the deployed release, so
+run preflight from the promoted commit or pass `--checkout`, and
 `deploy/provisioning.md` section 19 has the full sequence.
 
 Tools:
