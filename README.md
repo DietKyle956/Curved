@@ -181,6 +181,7 @@ The same loop is available over MCP over stdio and over the HTTP API:
 | [docs/clients.md](docs/clients.md) | The web client, the MCP server, and the agent skills |
 | [docs/operations.md](docs/operations.md) | Image, Compose stack, host provisioning, backups, releases, CI |
 | [docs/development.md](docs/development.md) | Local commands and the acceptance gate |
+| [docs/parity.md](docs/parity.md) | The frozen-oracle parity harness for the Rust port |
 | [ARCH.md](ARCH.md) | Architecture contract and the dependency rule |
 | [AGENTS.md](AGENTS.md) | Agent working agreement |
 | [initial_idea.md](initial_idea.md) | Product intent |

@@ -48,8 +48,32 @@
   `deploy/restore.sh` against stub binaries, with no Docker, database, or
   network. See [Backups and restore](operations.md#backups-and-restore).
 - `npm test` - tests run against the isolated `curved_test` database.
+- `npm run parity` - replay the frozen Node golden transcripts through the
+  CLI, MCP, and HTTP seams. This is the CI gate; it never rewrites a file.
+  See [Parity harness](parity.md).
+- `npm run parity:generate` - regenerate those goldens from the current Node
+  oracle (`PARITY_UPDATE=1`). Only run it for an intended contract change, and
+  commit the reviewed golden diff with that change.
 - `npm run check` - typecheck, the import-direction architecture check, the
   documentation link/anchor/path check, then the tests.
+
+## Parity harness
+
+The harness in `test/parity/` freezes the current Node implementation as the
+reference oracle for the Rust port. `npm run parity` replays the checked-in
+goldens; CI runs it as the `Parity` job on every push and pull request to
+`working` or `main`, and `deploy` needs it, so a red replay blocks a promotion.
+
+Regenerate only for an intended contract change:
+
+1. Make the Node-side behavior change in the same pull request.
+2. Run `npm run parity:generate` locally against the Node oracle.
+3. Review the golden diff (`git diff test/parity/golden`) and commit it with the
+   change. A golden that moves without a contract change is a defect.
+4. Run `npm run parity` to confirm the replay is green.
+
+Never hand-edit a golden. The full layout, normalization rules, divergence
+allowlist, and binary selectors are in [Parity harness](parity.md).
 
 ## Branch flow
 

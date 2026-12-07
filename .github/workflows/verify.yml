@@ -86,14 +86,62 @@ jobs:
       - name: Web build
         run: npm run build:web
 
-  # Runs only on main and only after `verify` passes, so a red typecheck, test,
-  # or build stops before anything reaches the host. There is no checkout: the
-  # runner holds no repository code and only drives the server over SSH.
+  # The frozen-oracle gate: `parity` replays the checked-in Node golden
+  # transcripts and fixtures black-box through the CLI, MCP, and HTTP seams.
+  # It shares the Postgres service shape and env with `verify`, and it is a
+  # required check on `working` alongside `verify`.
+  parity:
+    name: Parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: curved
+          POSTGRES_PASSWORD: curved
+          POSTGRES_DB: curved
+        ports:
+          - "55432:5432"
+        options: >-
+          --health-cmd "pg_isready -U curved -d curved"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+
+    env:
+      DATABASE_URL: postgres://curved:curved@127.0.0.1:55432/curved
+      TEST_DATABASE_URL: postgres://curved:curved@127.0.0.1:55432/curved_test
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Web build
+        run: npm run build:web
+
+      - name: Parity
+        run: npm run parity
+
+  # Runs only on main and only after `verify` and `parity` pass, so a red
+  # typecheck, test, build, or parity replay stops before anything reaches the
+  # host. There is no checkout: the runner holds no repository code and only
+  # drives the server over SSH.
   # A pull_request run (to `working` or to `main`) skips this job: it is not a
   # push to main. Only the human promotion merge into main deploys.
   deploy:
     name: Deploy
-    needs: verify
+    needs: [verify, parity]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 60

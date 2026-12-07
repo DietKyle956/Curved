@@ -567,6 +567,17 @@ the repository has no dependency on it.
 Tests prove exterior behavior. They call the seam an end user or agent hits, not
 a private function, not SQL text, not the module graph.
 
+The Rust migration adds a parity gate beside those suites. The harness in
+`test/parity/` is black-box at the binary and HTTP seams: it spawns the CLI, an
+MCP stdio process, and the HTTP server, and compares what they emit against
+checked-in goldens recorded from the Node implementation, plus a live
+dual-database differential while Node exists. It runs as `npm run parity` (the
+`Parity` CI job), not inside `npm test`, because the existing unit and
+integration suites remain the regression contract for the in-process seams and
+for behavior that is not a wire format. The harness never mocks SQL, never
+re-implements a domain rule, and its goldens are the frozen oracle once Node is
+retired.
+
 The existing suites are the regression contract: 362 tests in 28 files under
 `test/`, run by `npm test`
 (`node --test --test-concurrency=1 test/*.test.ts`).

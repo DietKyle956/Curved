@@ -1,0 +1,43 @@
+# Intended differences between the Node reference implementation and the Rust
+# port. A difference not listed here must match exactly. Adding or widening an
+# entry is a reviewed change, never a local escape hatch.
+
+# SPEC decision 19: the Node CLI validates every server-only variable eagerly,
+# so a bad PORT aborts even `--help`; the Rust CLI validates only the variables
+# the command uses. The stdout entry uses the <help-output> observation class because the
+# help text itself is covered by the CLI help golden; <empty> and the
+# migration classes keep the direction shaped rather than arbitrary.
+[[divergence]]
+surface = "cli"
+case = "help-with-invalid-port"
+field = "code"
+expected = "1"
+actual = "0"
+authority = "SPEC decision 19"
+
+[[divergence]]
+surface = "cli"
+case = "help-with-invalid-port"
+field = "stdout"
+expected = ""
+actual = "<help-output>"
+authority = "SPEC decision 19"
+
+[[divergence]]
+surface = "cli"
+case = "help-with-invalid-port"
+field = "stderr"
+expected = "PORT must be an integer between 1 and 65535, got \"invalid\""
+actual = "<empty>"
+authority = "SPEC decision 19"
+
+# SPEC decision 7: the standalone Node runner prints one `applied <version>`
+# line per file; the merged `curved migrate` prints the comma-joined versions
+# once, or `already up to date` when nothing applied.
+[[divergence]]
+surface = "migration"
+case = "migrate-output"
+field = "stdout"
+expected = "<applied-lines>"
+actual = "<version-list>"
+authority = "SPEC decision 7"
