@@ -5,6 +5,7 @@ node_modules
 web/dist
 dist
 coverage
+target
 test
 scripts
 docker-compose*.yml

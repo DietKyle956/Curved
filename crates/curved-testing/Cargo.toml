@@ -1,0 +1,15 @@
+[package]
+name = "curved-testing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+curved-domain = { workspace = true }
+curved-application = { workspace = true }
+curved-crypto = { workspace = true }
+curved-postgres = { workspace = true }
+
+[lints]
+workspace = true
