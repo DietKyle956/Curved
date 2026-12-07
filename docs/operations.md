@@ -256,11 +256,13 @@ export CURVED_AGENT_TOKEN=crv_...
 ```
 
 `deploy/agent-preflight.sh` fails unless the checkout matches the revision
-recorded in `/srv/curved/release-state`, and `deploy/agent-tunnel.sh` forwards
-local `127.0.0.1:55433` to the host's loopback `55432`, leaving `55432` to local
-development. The `deploy` account is in the `docker` group and is
-root-equivalent, so treat its key as a root key. `deploy/provisioning.md`
-section 19 has the full sequence.
+recorded in `/srv/curved/release-state`, which is the promoted `main` commit the
+host last deployed. An agent working on `working` must run the preflight from a
+clean `main` checkout or worktree, or pass `--checkout`; a feature-branch HEAD is
+expected to differ. `deploy/agent-tunnel.sh` forwards local `127.0.0.1:55433` to
+the host's loopback `55432`, leaving `55432` to local development. The `deploy`
+account is in the `docker` group and is root-equivalent, so treat its key as a
+root key. `deploy/provisioning.md` section 19 has the full sequence.
 
 ### Backups and restore
 
@@ -299,12 +301,20 @@ restore and a host rebuild, is `deploy/provisioning.md` section 17.
 
 ## Releasing
 
-A push to `main` deploys. `.github/workflows/verify.yml` runs `verify`, and a
-second job, `deploy`, declares `needs: verify` and
+A push to `main` is a human promotion merge of `working`, so it deploys.
+`.github/workflows/verify.yml` runs `Verify` on that push first, and a second
+job, `deploy`, declares `needs: verify` and
 `if: github.ref == 'refs/heads/main'`, so it cannot start before verification
 passes or from any branch. The runner has no checkout and no write permission:
 it validates three repository secrets, writes two of them under `$RUNNER_TEMP`
 with mode 600, and runs one SSH command as `deploy@<host>`.
+
+The promotion pull request itself has no check runs:
+`scripts/open-promotion-pr.sh` creates it with `GITHUB_TOKEN`, and GitHub does
+not trigger workflows for a pull request created with `GITHUB_TOKEN`. The
+feature pull requests that merge into `working` are gated by the required
+`Verify` check at merge time, and the `main` push is verified again before
+`deploy` runs.
 
 - `DEPLOY_SSH_KEY` - the private key for the `deploy` account.
 - `DEPLOY_KNOWN_HOSTS` - the pinned `known_hosts` line for the server, so host
@@ -443,11 +453,13 @@ browser sessions stay valid; only new token logins use the new value.
 
 ## Continuous integration
 
-`.github/workflows/verify.yml` runs on every push to `main` and on manual
-dispatch. One global concurrency group, `verify`, with
-`cancel-in-progress: false`, queues runs so two never execute at once: a new run
-waits for the running one instead of interrupting it, so an in-flight
-verification is never interrupted by a newer push.
+`.github/workflows/verify.yml` runs on every push and pull request targeting
+`working` or `main`, and on manual dispatch. The required check on `working` is
+named `Verify`; branch protection requires it there, while `main` requires no
+check because only the human promotion merge reaches it. One global concurrency
+group, `verify`, with `cancel-in-progress: false`, queues runs so two never
+execute at once: a new run waits for the running one instead of interrupting it,
+so an in-flight verification is never interrupted by a newer push.
 
 The `verify` job runs on `ubuntu-latest` with a 20 minute timeout and read-only
 contents permission. It starts a `postgres:18-alpine` service container
@@ -463,3 +475,36 @@ A second job, `deploy`, declares `needs: verify` and
 `if: github.ref == 'refs/heads/main'`, so it cannot run before verification
 passes or from any branch. It deploys to the host over SSH as described under
 "Releasing": the workflow gives it no checkout and no write token.
+
+## Integration and promotion
+
+Two workflows move a feature branch to the released branch:
+
+- `.github/workflows/auto-merge.yml` runs for non-draft pull requests from this
+  repository into `working`. It waits for the required `Verify` check with
+  `gh pr checks --required`, merges with `--merge --match-head-commit`, runs
+  `scripts/open-promotion-pr.sh main working`, and deletes the merged branch. A
+  new push supersedes the in-flight run, and repository auto-merge is disabled,
+  so this workflow is the only feature-merge path.
+- `.github/workflows/promote.yml` runs on every push to `working` and on manual
+  dispatch. It runs `scripts/open-promotion-pr.sh main working`, which opens the
+  `working` -> `main` pull request, leaves an existing open one in place to pick
+  up new commits, and exits without a pull request when `working` is not ahead.
+
+`scripts/open-promotion-pr.sh [base] [head]` defaults to `main` and `working`.
+It never merges and never enables auto-merge: only a human merges the promotion
+pull request. If a feature merge leaves no promotion pull request, run
+`gh workflow run promote.yml --ref working`.
+
+`scripts/configure-github.sh [--dry-run]` is the one-time repository admin
+setup. It applies merge commits as the only merge method, squash and rebase
+merges off, delete-branch-on-merge on, and native auto-merge off; sets the
+Actions default token permission to read and allows Actions to create and
+approve pull requests; and applies branch protection: `working` requires the
+`Verify` status check, both branches block force pushes and deletion, and
+`main` requires no status check. It resolves the repository from `GH_REPO` or
+the current checkout, needs an authenticated `gh` with admin rights, never
+creates `working`, and fails when it is missing with the bootstrap command
+`git push origin main:working`.
+`--dry-run` prints the planned API calls and JSON bodies without contacting
+GitHub.

@@ -43,11 +43,13 @@ nobody can say who did what when. Curved moves those rules out of the prompt.
   and claims, and are refreshed over the same realtime tick. Humans and agents
   may add one; only a human may move it.
 - **GitHub automation.** A pull request that opens, reopens, or becomes ready
-  moves its issue to In Review; a merge moves it to Done. `git-branch <KEY>`
+  moves its issue to In Review; a merge moves it to Done. Feature PRs target
+  the `working` integration branch and auto-merge once `Verify` passes; a human
+  promotes `working` to `main` through the promotion PR. `git-branch <KEY>`
   prints the canonical branch name.
 - **Self-hosted end to end.** One image, a Compose stack with Caddy for TLS and
   unbuffered SSE, scripted backups and restore, and a one-command release that CI
-  runs on every merge to `main`.
+  runs when a human promotes `working` to `main`.
 
 ## The workflow
 
@@ -85,6 +87,27 @@ stateDiagram-v2
 ```
 
 Full rules: [docs/workflow.md](docs/workflow.md).
+
+## Branches
+
+Three branch kinds, one direction of travel:
+
+- `main`: released history. Only a human merges the promotion PR here, and a
+  promotion merge to `main` runs `Verify` and then deploys.
+- `working`: the integration branch. Feature pull requests target it and
+  auto-merge once the required `Verify` check passes.
+- `<KEY>-<slug>`: one branch per Curved issue, cut from `working` with
+  `curved git-branch <KEY>`. `Auto-merge to working` deletes it after merge.
+
+```text
+main                  released history, human-approved merges only
+  ^
+  |  promotion PR (a human merges after review)
+working               integration branch, Verify-gated
+  ^
+  |  feature PR (auto-merged when Verify is green)
+<KEY>-<slug>          one branch per Curved issue
+```
 
 ## How it works
 
@@ -125,8 +148,8 @@ chmod 600 deploy/.env   # fill in the secrets
 docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
-A push to `main` runs `verify` and deploys through `deploy/release.sh`. Host
-provisioning, backups, releases, and rollback are in
+A promotion merge to `main` runs `Verify` and then deploys through
+`deploy/release.sh`. Host provisioning, backups, releases, and rollback are in
 [docs/operations.md](docs/operations.md) and
 [deploy/provisioning.md](deploy/provisioning.md).
 

@@ -1,10 +1,14 @@
 name: Verify
 
 on:
+  # `working` is the CI-gated integration branch: feature pull requests target
+  # it and must pass Verify before they merge. `main` is the released branch;
+  # a push to `main` is a human promotion merge, and that run executes Verify
+  # and then Deploy.
   push:
-    branches: [main]
+    branches: [working, main]
   pull_request:
-    branches: [main]
+    branches: [working, main]
   workflow_dispatch:
     inputs:
       skip_public_probe:
@@ -85,7 +89,8 @@ jobs:
   # Runs only on main and only after `verify` passes, so a red typecheck, test,
   # or build stops before anything reaches the host. There is no checkout: the
   # runner holds no repository code and only drives the server over SSH.
-  # A pull_request run skips this job: it is not a push to main.
+  # A pull_request run (to `working` or to `main`) skips this job: it is not a
+  # push to main. Only the human promotion merge into main deploys.
   deploy:
     name: Deploy
     needs: verify

@@ -49,6 +49,46 @@ in prompts:
 3. `curved ready` to choose the next work item.
 4. If the baseline is red, fix that before adding features.
 
+## Branch and merge workflow
+
+`main` is the released history. `working` is the integration branch. All work
+lands through pull requests, and a human is the only actor that promotes
+`working` into `main`.
+
+The loop for every task:
+
+1. Branch from `working`, never from `main`, and never commit directly to
+   `working`: `git switch working && git pull --ff-only && git switch -c <KEY>-<slug>`.
+   `curved git-branch <KEY>` prints the same `<KEY>-<slug>` shape.
+2. Do the work, committing in focused steps. Keep `./scripts/init.sh` green.
+3. Push the feature branch: `git push -u origin <KEY>-<slug>`.
+4. Open the pull request against `working`:
+   `gh pr create --base working --head <KEY>-<slug>`. The PR body is generated
+   with the `pr` skill; this is not optional.
+5. CI's required check is `Verify`, which runs on every push and pull request
+   targeting `working` or `main`.
+6. The `Auto-merge to working` workflow waits for `Verify`, merges the feature
+   PR with a merge commit, opens the `working` -> `main` promotion PR in the
+   same run, and deletes the feature branch. Do not merge feature PRs by hand,
+   and do not use GitHub native auto-merge: repository-level auto-merge is
+   disabled, so `gh pr merge --auto` is not the path.
+7. The promotion PR (`working` -> `main`) is the human gate: never merge it,
+   never approve it, never enable auto-merge on it. If it is missing after a
+   merge, run `gh workflow run promote.yml --ref working`.
+8. Record evidence on the Curved issue. The GitHub webhook normally moves the
+   issue to In Review when the PR opens and to Done when the feature PR merges
+   into `working`; if it already did, do not force an illegal transition.
+
+```text
+main                  released history, human-approved merges only
+  ^
+  |  promotion PR (a human merges after review)
+working               integration branch, Verify-gated
+  ^
+  |  feature PR (auto-merged when Verify is green)
+<KEY>-<slug>          one branch per Curved issue
+```
+
 ## Current state
 
 - Runtime: the CLI (`npm run cli` / `node src/composition/cli.ts`) drives projects, features, issues, comments, transitions, blocking, and claims; MCP over stdio (`npm run mcp`) exposes the twelve agent tools; the HTTP API with SSE (`npm start`, `PORT` default 4747) serves project, feature, and issue routes plus the built SPA from `web/dist`.
@@ -75,12 +115,14 @@ in prompts:
 | `deploy/restore.sh` | Restore path: checksum-verified Postgres restore into the production database (stops the app, leaves it stopped) or a `--database` drill, plus Caddy volume restore; requires `--yes`. |
 | `deploy/keepalive.sh` | Always Free keepalive: one core at `nice 19` for ten minutes hourly (`taskset` on core 0 when present, 600 second default, timeout exits counted as success), installed as `/usr/local/bin/curved-keepalive` and driven by `curved-keepalive.timer`. |
 | `deploy/agent-tunnel.sh` | Agent tunnel: forwards local `55433` to host `127.0.0.1:55432` by default, refuses `55432` to protect local development, and uses strict SSH options. |
-| `deploy/agent-preflight.sh` | Agent preflight: compares local `HEAD` to the host `/srv/curved/release-state` sha, and with `--require-tunnel` probes the forward. |
+| `deploy/agent-preflight.sh` | Agent preflight: compares local `HEAD` to the deployed release sha in the host `/srv/curved/release-state`, which is the promoted `main` commit, and with `--require-tunnel` probes the forward. |
 | `deploy/provisioning.md` | OCI console runbook: topology, security list, reserved IPv4, DNS-only record, bootstrap and verifier commands, Docker data root and mount gate, reboot persistence, the public ACME/HSTS edge and webhook evidence, capacity fallback, access boundary, storage, releases and rollback, backups and restore, the keepalive and the rebuild-after-reclamation runbook (section 18), agent access and deployed-commit parity (section 19), public product acceptance including the empty-token and first-run checks (section 20), troubleshooting. |
 | `deploy/bootstrap-host.sh` | Idempotent Ubuntu 24.04 host bootstrap: Docker install, Docker data root on the data volume with the mount dependency, log rotation and prune timer, 0700 backup directory with the daily backup timer and one initial nightly set, hourly keepalive units and `/usr/local/bin/curved-keepalive`, key-only `deploy` user and sshd drop-in, ext4 data volume and UUID fstab entry, checkout, mode-600 env, compose up. |
 | `deploy/verify-host.sh` | Read-only host verifier: OS, deploy account, sshd policy, ext4 mount, 150 GB storage, Docker data root, daemon config, mount dependency and prune timer, keepalive timer and script, backup directory, timer, freshness and integrity, env, checkout, listener allowlist, stack health, `tls-certificate`, `http-redirect`, `hsts`, `compression`, `caddy-issuance`, the 200/401 HTTPS API, and the webhook signature check (unsigned `401`, signed unknown-key `200`). |
 | `deploy/webhook.sh` | Creates or updates the GitHub `pull_request` webhook for the deployed host (default `https://$CURVED_DOMAIN/webhooks/github`), always PATCHing an existing same-URL hook so the secret is reapplied; `--repo`, `--url`, `--env-file`, `--dry-run`. |
-| `.github/workflows/verify.yml` | CI gate: push to main plus manual dispatch, Postgres 18 service, typecheck, architecture check, tests, web build; the main-only `deploy` job (`needs: verify`) SSHes with the `DEPLOY_*` secrets and runs `deploy/release.sh`. |
+| `.github/workflows/verify.yml` | CI gate: push and pull requests to `working` and `main` plus manual dispatch, Postgres 18 service, typecheck, architecture check, docs check, tests, web build; only on `main`, the `deploy` job (`needs: verify`) SSHes with the `DEPLOY_*` secrets and runs `deploy/release.sh`, so a feature PR to `working` never deploys. |
+| `.github/workflows/auto-merge.yml` | Auto-merge to `working`: on a non-draft `working` pull request from this repository, waits for the required `Verify` check, re-checks the head sha so a newer push wins, merges with a merge commit, runs `scripts/open-promotion-pr.sh main working` in the same run, and deletes the feature branch; concurrency group `auto-merge-<PR>`. |
+| `.github/workflows/promote.yml` | Promotion trigger: a push to `working` or a manual dispatch runs `scripts/open-promotion-pr.sh main working` to open or refresh the `working` -> `main` PR, which a human merges. Bot pushes do not start workflows, so auto-merge calls the script directly. |
 | `.github/workflows/rotate-ui-token.yml` | Manual `workflow_dispatch` token recovery: validates the `DEPLOY_*` and `CURVED_UI_TOKEN` secrets, pipes the token over stdin to `deploy@$DEPLOY_HOST`, atomically rewrites the mode-600 env line with backup and release re-run on failure, runs `deploy/release.sh`, and proves a 200 from `POST /api/session`. Concurrency group `rotate-ui-token`. |
 | `src/domain/` | Pure rules and types: status, project-status, and transition contract, `spec.ts` (spec graph, sealed-spec and unfinished-child predicates), `features.ts` (feature statuses and their closed graph), actor matrix, claim and move policy, validation (including feature title, description, status, and number), key parsing, domain errors, shared record types. |
 | `src/application/` | Ports (`ports.ts`) and the full SQL-free use-case set: `projects.ts` (create, list, get, update, and delete projects with progress), `issues.ts` with `issue-read-model.ts`, `features.ts` (create, list, and human-only move of a project's numbered features), `agents.ts`, `queue.ts`, `blocking.ts`, `comments.ts`, `labels.ts`, `relations.ts`, `github.ts`, `sessions.ts` (opaque session creation and deletion, and `SESSION_MAX_AGE_SECONDS`), and `passkeys.ts` (availability, listing, registration, and login options). |
@@ -94,6 +136,8 @@ in prompts:
 | `web/` | Vite + React SPA around `web/src/`. `npm run build` writes `web/dist`; `npm start` serves it; `npm run dev` proxies `/api` to 4747. |
 | `skills/` | Three public installer-facing agent skills (`curved-agent`, `curved-cli`, `curved-api`) for using Curved over MCP, the CLI, and HTTP; installed with `npx skills add DietKyle956/Curved`. |
 | `scripts/init.sh` | Baseline runner: prints the last ten commits, then install, database, check, build. `--no-install` skips install and the gh lookup. |
+| `scripts/open-promotion-pr.sh` | Open or refresh the `working` -> `main` promotion PR (`[base] [head]`, default `main`/`working`): no-op when one is already open or `working` is not ahead, otherwise `gh pr create` with a commit list; idempotent when a concurrent run wins. Used by `promote.yml` and `auto-merge.yml`. |
+| `scripts/configure-github.sh` | Idempotent repository setup (`--dry-run`, `--help`; `GH_REPO` overrides the checkout's repo): requires an existing `working` (never creates it), sets the Actions token to read-only and allows Actions to create and approve pull requests, merge commits only with squash/rebase off, delete-branch-on-merge, native auto-merge off, and branch protection (`working` requires `Verify`, non-strict; `main` has no required checks; both block force pushes and deletion). |
 | `scripts/check-architecture.mjs` | Import-direction check over `src/**/*.ts` and `web/src/**/*.ts(x)`; exits 1 on any violation. |
 | `scripts/agent-smoke.sh` | Agent gate (`npm run smoke:agent`): stub `ssh` and a throwaway git fixture over the two deploy helpers, covering the 55432 refusal, strict SSH options, local/deployed parity, and the tunnel probe with no Docker, database, or network. |
 | `scripts/clean-state.sh` | End-of-session gate. Idempotent, writes nothing. |
@@ -115,15 +159,19 @@ in prompts:
 - Prefer boring, explicit code over abstraction. Type the boundaries.
 - Do not silently relax a verification rule mid-implementation.
 - Record durable state on the issue or in the owning doc (`ARCH.md`, `docs/`), not in chat.
-- Work on an issue branch, never `main`: `curved git-branch <KEY>` prints it,
-  the branch contains the key, and the PR title starts with `<KEY>`. Push the
-  branch and open a PR with `gh pr create --base main`; CI (`verify`) runs on
-  the PR. Do not push to `main` directly: `.githooks/pre-push` refuses it
-  (`scripts/init.sh` sets `core.hooksPath`), and `verify` fails a non-merge
+- Work on an issue branch cut from `working`, never `main` or `working`
+  directly: `curved git-branch <KEY>` prints it, the branch contains the key,
+  and the PR title starts with `<KEY>`. Push the branch and open a PR with
+  `gh pr create --base working`; CI (`Verify`) runs on the PR. Do not merge the
+  feature PR by hand and do not enable GitHub native auto-merge (disabled): the
+  `Auto-merge to working` workflow merges it with a merge commit once `Verify`
+  is green. Do not push to `main` directly: `.githooks/pre-push` refuses it
+  (`scripts/init.sh` sets `core.hooksPath`), and `Verify` fails a non-merge
   commit on `main` through `scripts/check-main-merge.sh`. A deliberate
   administrative push may use `git push --no-verify`; CI still checks the
-  result. A work item is complete only once its PR is merged to `main` (which
-  deploys); that merge moves the issue to Done through the webhook.
+  result. A work item is complete once its feature PR is merged into `working`
+  through CI and auto-merge and the `working` -> `main` promotion PR is open
+  for human review; the promotion merge to `main` deploys.
 
 ## Definition of done
 
@@ -133,11 +181,15 @@ in prompts:
   that would fail without the change.
 - `./scripts/init.sh` green, `./scripts/clean-state.sh` green.
 - `npm run acceptance` green before the item is reported done.
+- The feature PR is merged into `working` through CI (`Verify`) and auto-merge,
+  and the `working` -> `main` promotion PR is open for human review.
 - Any durable decision, risk, or follow-up is recorded on the issue or in the owning doc.
 
 ## End of session
 
 1. Note unresolved risk or blockers explicitly on the issue.
 2. Run `./scripts/clean-state.sh`.
-3. Commit the work, push the issue branch, and open or update its PR; merge it
-   once `verify` is green, then confirm the merge commit is on `origin/main`.
+3. Commit the work and push the issue branch; let `Auto-merge to working` land
+   it once `Verify` is green. Confirm the `working` -> `main` promotion PR
+   exists (`gh workflow run promote.yml --ref working` if it is missing), and
+   never merge that promotion PR: a human does.

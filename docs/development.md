@@ -20,6 +20,11 @@
   `CURVED_UI_TOKEN`. Run `npm run build` first for the SPA.
 - `./scripts/init.sh` - print the last ten commits, install, database, check, build.
 - `./scripts/clean-state.sh` - end-of-session gate.
+- `./scripts/configure-github.sh` - one-time repository admin setup: merge
+  commits only, the Actions pull-request permission, and branch protection for
+  `working` and `main`; `--dry-run` prints the planned API calls without
+  applying them. See
+  [Integration and promotion](operations.md#integration-and-promotion).
 - `npm run smoke:container` - container contract gate: local Postgres, image
   build, and runtime assertions.
   See [Container image](operations.md#container-image).
@@ -45,6 +50,32 @@
 - `npm test` - tests run against the isolated `curved_test` database.
 - `npm run check` - typecheck, the import-direction architecture check, the
   documentation link/anchor/path check, then the tests.
+
+## Branch flow
+
+`main` is the released history and `working` is the integration branch. Every
+change lands through a pull request; never commit directly to either branch.
+
+1. Branch from `working`: `git switch working && git pull --ff-only && git
+   switch -c <KEY>-<slug>`. `curved git-branch <KEY>` prints the same
+   `<KEY>-<slug>` branch name, and the pull request title starts with the key.
+2. Push the branch and open the pull request against `working`, not `main`:
+   `gh pr create --base working --head <KEY>-<slug>`.
+3. `.github/workflows/auto-merge.yml` waits for the required `Verify` check on
+   `working`, merges the feature pull request with a merge commit, deletes the
+   merged branch, and opens the promotion pull request (or leaves the open one
+   in place to pick up the commits). Do not merge the feature pull request by
+   hand or enable GitHub auto-merge; a new push supersedes the in-flight run.
+4. The promotion pull request (`working` -> `main`) is the human gate. Only a
+   human merges it, and `main` accepts merge commits only: never squash or
+   rebase it, approve it, or enable auto-merge on it.
+5. If the promotion pull request is missing after a feature merge, run
+   `gh workflow run promote.yml --ref working`.
+
+`main` is what deploys: the human promotion merge triggers `Verify` and then
+`deploy` (see [Releasing](operations.md#releasing)). An administrator configures
+the repository once with `scripts/configure-github.sh` (see
+[Integration and promotion](operations.md#integration-and-promotion)).
 
 ## Acceptance gate
 

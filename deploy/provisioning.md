@@ -2357,6 +2357,13 @@ commit, preflight says so and gives the same recovery. `--identity` and
 `--known-hosts` select the key and known-hosts file, and `--state-path` and
 `--checkout` override the state file and repository root.
 
+Preflight compares local `HEAD`, so run it from a clean checkout of the promoted
+`main` commit. `main` is the released history and `working` is the integration
+branch where feature pull requests land; `working` and every feature branch can
+be ahead of the deployed release, so their `HEAD` does not match the release
+state. Use a separate worktree checked out at the deployed `main` commit, or
+point `--checkout` at one, instead of expecting a development checkout to pass.
+
 Open the tunnel in a second terminal:
 
 ```bash
@@ -2411,8 +2418,8 @@ call. A client config that starts it, with the same tunnel and token:
 
 This file holds secrets: keep it out of the repository, mode 600, or let the
 agent runtime inject the two environment variables instead. The checkout must
-be the sha in `/srv/curved/release-state`; when it is not, preflight already
-printed the exact `git checkout` recovery.
+be the promoted `main` commit, the sha in `/srv/curved/release-state`; when it
+is not, preflight already printed the exact `git checkout` recovery.
 
 ### 19.3 Claim-fence proof
 
@@ -2510,6 +2517,12 @@ Preflight prints the local and deployed revisions and the recovery. Run
 `git fetch origin && git checkout <sha>`. Stash uncommitted work first; if the
 local repository lacks the commit, fetch from the deployed remote before
 checking out.
+
+A mismatch is expected on `working` or a feature branch: preflight compares
+local `HEAD` to the deployed release, and only `main` tracks releases. Do not
+try to make a development checkout match by merging the deployed revision into
+it. Run preflight from a clean checkout or worktree of the promoted `main`
+commit, or pass `--checkout` pointing at one.
 
 #### agent_busy
 
