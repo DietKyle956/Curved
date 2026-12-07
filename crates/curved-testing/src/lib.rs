@@ -3,11 +3,17 @@
 
 use std::env;
 use std::fmt;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sqlx::Connection;
 use sqlx::PgConnection;
 
+use curved_application::AppError;
+use curved_application::ports::TokenCodec;
+use curved_application::use_cases::agents::create_agent;
+use curved_crypto::Sha256TokenCodec;
+use curved_postgres::db::PgStore;
 use curved_postgres::migrate::{self, MigrationError};
 
 pub mod support;
@@ -40,6 +46,8 @@ pub enum TestDbError {
     Sql(sqlx::Error),
     /// The embedded migration runner failed.
     Migration(MigrationError),
+    /// Seeding an agent through the application layer failed.
+    Agent(AppError),
 }
 
 impl fmt::Display for TestDbError {
@@ -52,6 +60,7 @@ impl fmt::Display for TestDbError {
             ),
             Self::Sql(error) => write!(formatter, "{error}"),
             Self::Migration(error) => write!(formatter, "{error}"),
+            Self::Agent(error) => write!(formatter, "{error}"),
         }
     }
 }
@@ -62,6 +71,7 @@ impl std::error::Error for TestDbError {
             Self::Name(_) => None,
             Self::Sql(error) => Some(error),
             Self::Migration(error) => Some(error),
+            Self::Agent(error) => Some(error),
         }
     }
 }
@@ -149,6 +159,19 @@ impl TestDb {
     /// Opens one connection to the throwaway database.
     pub async fn connect(&self) -> Result<PgConnection, TestDbError> {
         Ok(PgConnection::connect(&self.url).await?)
+    }
+
+    /// Creates an agent through the application layer and returns its raw
+    /// token, for CLI cases that must act as an agent.
+    pub async fn seed_agent(&self, name: &str) -> Result<String, TestDbError> {
+        let pool = self.pool()?;
+        let tokens: Arc<dyn TokenCodec> = Arc::new(Sha256TokenCodec::new());
+        let store = PgStore::pool(pool.clone(), tokens);
+        let created = create_agent(&store, name)
+            .await
+            .map_err(TestDbError::Agent)?;
+        pool.close().await;
+        Ok(created.token)
     }
 
     /// Truncates every mutable table and restarts identities.

@@ -246,9 +246,21 @@ fn is_js_decimal(text: &str) -> bool {
 
 /// Magnitude bound of `i64` as an `f64` (`2^63`), used to decide whether a
 /// finite float converts back to an exact integer.
-const I64_UPPER: f64 = 9_223_372_036_854_775_808.0;
+pub(crate) const I64_UPPER: f64 = 9_223_372_036_854_775_808.0;
 
 pub(crate) fn js_number_display(value: f64) -> String {
+    // `String(number)` switches to exponential notation at 1e21 and below
+    // 1e-6, with an explicit `+` on a positive exponent.
+    let magnitude = value.abs();
+    if value != 0.0 && (magnitude >= 1e21 || magnitude < 1e-6) {
+        let text = format!("{value:e}");
+        return match text.find('e') {
+            Some(index) if !text[index + 1..].starts_with('-') => {
+                format!("{}+{}", &text[..=index], &text[index + 1..])
+            }
+            _ => text,
+        };
+    }
     if value.fract() == 0.0 && (-I64_UPPER..I64_UPPER).contains(&value) {
         format!("{}", value as i64)
     } else {
