@@ -4,7 +4,7 @@
 //!
 //! The module owns one subcommand, so it exposes exactly one entry point:
 //!
-//! ```ignore
+//! ```text
 //! pub fn run(rest, json, deps, runtime) -> CliResult<()>
 //! ```
 //!
