@@ -369,6 +369,17 @@ Migration semantics must match exactly: `schema_migrations`, advisory lock
 `727274`, lexicographic `*.sql`, one transaction per file
 (`src/adapters/postgres/migrate.ts:5-107`).
 
+### Implemented slices
+
+`project` (add/list/show/edit/archive/restore/delete), `feature`
+(add/list/move), every `issue` verb (add, edit, list, label, comment,
+block, unblock, relate, unrelate, spec, unspec, show, move), and the agent
+loop (`agent add`, `ready`, `claim`, `review`, `release`, `git-branch`) are
+implemented in `curved-cli`. `crates/curved/tests/cli_project_feature.rs`,
+`cli_issue_read.rs`, `cli_issue_write_*.rs`, and `cli_agent_*.rs` pin the
+binary contract, and the existing parity corpus replayed through
+`CURVED_CLI_BIN` pins the golden steps, including the fifty-round claim race.
+
 ## 9. Verification architecture
 
 | Layer | Tool | Proves |
@@ -473,7 +484,12 @@ No test exercises `migrate` or a live DB failure; add goldens/integration tests.
   cannot. Choose embed, `CURVED_MIGRATIONS_DIR`, or an install path, and keep
   the ledger/lock identical.
 - **Timestamp precision** and **JSON key order** with `serde(flatten)`.
-- **`Number()`/`trim()`/UTF-16 length** edge cases.
+- **`Number()`/`trim()`/UTF-16 length** edge cases. `issue edit` carries
+  priority as `i64`, so representable integers reach the service and keep
+  Node's check order (actor and title before the range error), while fractions,
+  specials, and values beyond `i64` are rejected in the CLI because the wire
+  type cannot carry them; `js_number_display` matches `String(number)`,
+  including exponential notation above 1e21 and below 1e-6.
 - **`.env` compatibility** and no-override precedence.
 - **EPIPE/broken pipes** and driver error text vs Node's one-line message.
 - **Token RNG** must be an OS CSPRNG.

@@ -254,6 +254,30 @@ fn help_routes_to_the_cli_before_reserved_dispatch() {
     );
 }
 
+#[tokio::test]
+async fn leading_json_still_reaches_the_reserved_migrate_word() {
+    // The CLI strips every exact `--json` before dispatch, so the binary must
+    // find the reserved word behind it. A fresh database applies all thirteen
+    // versions and `--json` prints them as a JSON array.
+    let db = curved_testing::TestDb::create_unmigrated("cli_migrate_json")
+        .await
+        .expect("create test database");
+    let output = curved()
+        .args(["--json", "migrate"])
+        .env("DATABASE_URL", db.url())
+        .output()
+        .expect("run curved --json migrate");
+
+    assert_eq!(exit_code(&output), 0, "curved --json migrate exit code");
+    assert_eq!(text(&output.stderr), "", "curved --json migrate stderr");
+    let applied: serde_json::Value =
+        serde_json::from_str(text(&output.stdout)).expect("JSON array");
+    let applied = applied.as_array().expect("array of applied versions");
+    assert_eq!(applied.len(), 13, "all thirteen migrations applied once");
+    assert_eq!(applied[0], "0001_projects");
+    assert_eq!(applied[12], "0013_claim_per_project");
+}
+
 /// A loopback listener that accepts exactly one connection, records the
 /// request, answers with a fixed status, and then closes.
 struct OneShotServer {
