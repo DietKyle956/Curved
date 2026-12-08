@@ -137,6 +137,43 @@ pub fn nullable_integer_field(
     }
 }
 
+/// `optionalNumberField`: absent is `None`, and any present non-integer
+/// (including `null`, a fractional float, or a non-number) is the integer type
+/// error.
+pub fn optional_integer_field(map: &Map<String, Value>, name: &str) -> AppResult<Option<i64>> {
+    let Some(value) = map.get(name) else {
+        return Ok(None);
+    };
+    match integer_value(value) {
+        Some(integer) => Ok(Some(integer)),
+        None => Err(validation_error(format!("\"{name}\" must be an integer"))),
+    }
+}
+
+/// `stringArrayField`: absent, a non-array, and any non-string element are the
+/// same validation failure, because Node tests `Array.isArray` then `some`.
+pub fn string_array_field(map: &Map<String, Value>, name: &str) -> AppResult<Vec<String>> {
+    match map.get(name) {
+        Some(Value::Array(items)) => {
+            let mut strings = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    Value::String(text) => strings.push(text.clone()),
+                    _ => {
+                        return Err(validation_error(format!(
+                            "\"{name}\" must be an array of strings"
+                        )));
+                    }
+                }
+            }
+            Ok(strings)
+        }
+        _ => Err(validation_error(format!(
+            "\"{name}\" must be an array of strings"
+        ))),
+    }
+}
+
 /// `optionalBooleanField`: absent is `None`; any present non-boolean is the
 /// boolean type error.
 pub fn optional_boolean_field(map: &Map<String, Value>, name: &str) -> AppResult<Option<bool>> {

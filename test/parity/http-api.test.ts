@@ -24,6 +24,9 @@ import {
 const UI_TOKEN = "parity-ui-token";
 const WEBHOOK_SECRET = "parity-webhook-secret";
 
+/** Golden step ids for the four B4 issue writes, by action family. */
+const ISSUE_WRITE_STEP = /^issues\.(?:create|patch|labels|unblock)\./;
+
 type AuthLane = "agent" | "human-bearer" | "human-cookie" | "none";
 
 interface Step extends CapturedResponse {
@@ -59,11 +62,45 @@ interface RawCall {
 }
 
 /**
+ * The B4 issue writes: POST on exactly `/api/issues`, PATCH on
+ * `/api/issues/<one segment>`, and POST on `/api/issues/<one segment>/labels`
+ * or `/api/issues/<one segment>/unblock`. This is the exact segment mirror of
+ * the `@issue_create`, `@issue_patch`, and `@issue_actions` matchers in
+ * `deploy/routes.caddy`, so an extra segment, any other action, or any other
+ * method under `/api/issues` stays on the Node fallback.
+ */
+function isIssueWriteRequest(method: string, target: string): boolean {
+  const path = target.split("?", 1)[0] ?? target;
+  // ["", "api", "issues", <key?>, <action?>] for a rooted path.
+  const segments = path.split("/");
+  if (segments[0] !== "" || segments[1] !== "api" || segments[2] !== "issues") {
+    return false;
+  }
+  const key = segments[3];
+  if (segments.length === 3) {
+    return method === "POST";
+  }
+  if (segments.length === 4) {
+    return method === "PATCH" && key !== undefined && key !== "";
+  }
+  if (segments.length === 5) {
+    return (
+      method === "POST" &&
+      key !== undefined &&
+      key !== "" &&
+      (segments[4] === "labels" || segments[4] === "unblock")
+    );
+  }
+  return false;
+}
+
+/**
  * A request owned by the native Rust service behind Caddy: a GET whose path is
- * in the read cluster (B1), POST/DELETE on exactly `/api/session` (B2), or a
- * POST/PATCH/DELETE on exactly `/api/projects` or under `/api/projects/` (B3).
- * Everything else in the frozen dialogue still goes to Node. Keep this list in
- * sync with the `@reads`, `@session`, and `@writes` matchers in
+ * in the read cluster (B1), POST/DELETE on exactly `/api/session` (B2), a
+ * POST/PATCH/DELETE on exactly `/api/projects` or under `/api/projects/` (B3),
+ * or one of the four issue writes (B4). Everything else in the frozen dialogue
+ * still goes to Node. Keep this list in sync with the `@reads`, `@session`,
+ * `@writes`, `@issue_create`, `@issue_patch`, and `@issue_actions` matchers in
  * `deploy/routes.caddy`.
  */
 function isRustRequest(method: string, target: string): boolean {
@@ -82,6 +119,9 @@ function isRustRequest(method: string, target: string): boolean {
       path.startsWith("/api/issues/")
     );
   }
+  if (isIssueWriteRequest(method, target)) {
+    return true;
+  }
   return (
     (method === "POST" || method === "PATCH" || method === "DELETE") &&
     (path === "/api/projects" || path.startsWith("/api/projects/"))
@@ -89,7 +129,7 @@ function isRustRequest(method: string, target: string): boolean {
 }
 
 interface ScenarioOptions {
-  /** Routes all native slices (reads, session, project writes) to Rust. */
+  /** Routes all native slices (reads, session, project and issue writes) to Rust. */
   rustOwned: boolean;
 }
 
@@ -104,9 +144,10 @@ function projectKeys(captured: CapturedResponse): string[] {
  * database. Every request's status, allowlisted headers, and normalized body
  * are recorded in order so the golden freezes the whole dialogue. In
  * mixed-owner mode the same dialogue runs with its GET read cluster, the
- * POST/DELETE `/api/session` ids, and the project and feature write ids served
- * by the Rust binary while both processes share one throwaway database, so the
- * writes that precede a read are visible to the native service.
+ * POST/DELETE `/api/session` ids, the project and feature write ids, and the
+ * four B4 issue write ids served by the Rust binary while both processes share
+ * one throwaway database, so the writes that precede a read are visible to the
+ * native service.
  */
 async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
   await withParityDatabase(async (database) => {
@@ -161,6 +202,7 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
       const steps: Step[] = [];
       let cookiePair = "";
       let rustRequests = 0;
+      let issueWriteRequests = 0;
 
       function authHeaders(lane: AuthLane): Record<string, string> {
         switch (lane) {
@@ -196,6 +238,9 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
             : server;
         if (target === rustServer) {
           rustRequests += 1;
+          if (ISSUE_WRITE_STEP.test(id)) {
+            issueWriteRequests += 1;
+          }
         }
         const response = await fetch(`${target.baseUrl}${path}`, {
           method,
@@ -1140,6 +1185,18 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
         assert.ok(
           rustRequests > 0,
           "the replay must send at least one request to the Rust server",
+        );
+        const issueWriteSteps = steps.filter((step) =>
+          ISSUE_WRITE_STEP.test(step.id),
+        );
+        assert.ok(
+          issueWriteSteps.length > 0,
+          "the dialogue must record at least one issue write",
+        );
+        assert.equal(
+          issueWriteRequests,
+          issueWriteSteps.length,
+          "every B4 issue write in the dialogue must be served by Rust",
         );
       }
       await checkJsonGolden("http-api.json", { requests: steps });

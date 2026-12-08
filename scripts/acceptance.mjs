@@ -3,10 +3,11 @@
 // Plain Node ESM: one throwaway database, one mixed Node + Rust + Caddy stack,
 // one check table. Every HTTP leg enters through Caddy, so the gate exercises
 // the deployed routing; deploy/routes.caddy hands the GET read paths, the
-// POST/DELETE session routes, and the POST/PATCH/DELETE project and feature
-// writes to the Rust service by default, and `--reads-node` (or
-// READS_UPSTREAM), `--session-node` (or SESSION_UPSTREAM), and `--writes-node`
-// (or WRITES_UPSTREAM) prove the same gate with Node owning any slice, so each
+// POST/DELETE session routes, the POST/PATCH/DELETE project and feature
+// writes, and the issue create/patch/label/unblock writes to the Rust service
+// by default, and `--reads-node` (or READS_UPSTREAM), `--session-node` (or
+// SESSION_UPSTREAM), `--writes-node` (or WRITES_UPSTREAM), and `--issues-node`
+// (or ISSUES_UPSTREAM) prove the same gate with Node owning any slice, so each
 // rollback direction stays verifiable independently.
 //
 // The gate never touches the default `curved` database's rows: it captures a
@@ -88,7 +89,7 @@ const OWNER_PROBE_PATH = "/__acceptance_owner_probe__";
  */
 const PALETTE_FILLER_ISSUES = 24;
 
-const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node] [--writes-node]
+const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node] [--writes-node] [--issues-node]
 
   --skip-browser   Skip the browser leg (scripts/acceptance-browser.mjs).
   --keep           Keep the throwaway database and print its name.
@@ -102,13 +103,18 @@ const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--r
                    /api/projects/* are owned by the Node app rather than the
                    Rust app-rs, the same gate for a project/feature writes
                    rollback. WRITES_UPSTREAM=app:4747 has the same effect.
+  --issues-node    Assert issue create, patch, label replacement, and unblock
+                   are owned by the Node app rather than the Rust app-rs, the
+                   same gate for an issue writes rollback.
+                   ISSUES_UPSTREAM=app:4747 has the same effect.
 
-scripts/acceptance.sh runs this file four times by default: the caller's flags
+scripts/acceptance.sh runs this file five times by default: the caller's flags
 (default route table), then --session-node --skip-browser, then
---writes-node --skip-browser, then --reads-node --skip-browser, so each matcher
-direction is gated on its own. Passing --reads-node, --session-node,
---writes-node, READS_UPSTREAM, SESSION_UPSTREAM, or WRITES_UPSTREAM selects a
-single direction.
+--writes-node --skip-browser, then --issues-node --skip-browser, then
+--reads-node --skip-browser, so each matcher direction is gated on its own.
+Passing --reads-node, --session-node, --writes-node, --issues-node,
+READS_UPSTREAM, SESSION_UPSTREAM, WRITES_UPSTREAM, or ISSUES_UPSTREAM selects
+a single direction.
 
 Legs: database, cli, mcp, server, http+sse, webhook, palette-seed, browser.
 `;
@@ -240,6 +246,7 @@ function parseArgs(argv) {
     readsNode: false,
     sessionNode: false,
     writesNode: false,
+    issuesNode: false,
   };
   for (const arg of argv) {
     if (arg === "--skip-browser") {
@@ -260,6 +267,10 @@ function parseArgs(argv) {
     }
     if (arg === "--writes-node") {
       options.writesNode = true;
+      continue;
+    }
+    if (arg === "--issues-node") {
+      options.issuesNode = true;
       continue;
     }
     if (arg === "--help" || arg === "-h") {
@@ -330,6 +341,18 @@ function resolveSessionOwner(options) {
  */
 function resolveWritesOwner(options) {
   return resolveOwner(options, "writesNode", "WRITES_UPSTREAM");
+}
+
+/**
+ * The app that owns the issue write routes for this run. deploy/routes.caddy
+ * sends POST on exactly `/api/issues`, PATCH on `/api/issues/:key`, and POST on
+ * the `labels` and `unblock` actions under an issue to `{$ISSUES_UPSTREAM}`,
+ * which defaults to the Rust service; `--issues-node` or
+ * `ISSUES_UPSTREAM=app[:port]` proves the issue writes slice's rollback
+ * independently of the read, session, and project/feature routes.
+ */
+function resolveIssuesOwner(options) {
+  return resolveOwner(options, "issuesNode", "ISSUES_UPSTREAM");
 }
 
 /** Reads a single key out of the repo `.env`, mimicking `loadConfig`. */
@@ -2214,11 +2237,18 @@ function removeCaddyContainer(name) {
  * and the pinned Caddy image in front, all sharing one throwaway database, one
  * UI token, and one WebAuthn origin (the Caddy port). Every HTTP leg enters
  * through Caddy, so the gate exercises the deployed routing; `readsOwner`,
- * `sessionOwner`, and `writesOwner` select which app deploy/routes.caddy hands
- * the read paths, the POST/DELETE session routes, and the project/feature
- * writes to, independently of each other.
+ * `sessionOwner`, `writesOwner`, and `issuesOwner` select which app
+ * deploy/routes.caddy hands the read paths, the POST/DELETE session routes, the
+ * project/feature writes, and the issue create/patch/label/unblock writes to,
+ * independently of each other.
  */
-async function startStack(databaseUrl, readsOwner, sessionOwner, writesOwner) {
+async function startStack(
+  databaseUrl,
+  readsOwner,
+  sessionOwner,
+  writesOwner,
+  issuesOwner,
+) {
   const leg = "server";
   if (!existsSync(ROUTES_SNIPPET)) {
     throw new AcceptanceFailure(leg, `${ROUTES_SNIPPET} is missing`);
@@ -2230,6 +2260,8 @@ async function startStack(databaseUrl, readsOwner, sessionOwner, writesOwner) {
     sessionOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const writesUpstream =
     writesOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
+  const issuesUpstream =
+    issuesOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const uiToken = `ui_${randomBytes(18).toString("base64url")}`;
   const webhookSecret = `whsec_${randomBytes(18).toString("base64url")}`;
   const sharedEnv = {
@@ -2311,6 +2343,8 @@ async function startStack(databaseUrl, readsOwner, sessionOwner, writesOwner) {
       `SESSION_UPSTREAM=${sessionUpstream}`,
       "--env",
       `WRITES_UPSTREAM=${writesUpstream}`,
+      "--env",
+      `ISSUES_UPSTREAM=${issuesUpstream}`,
       CADDY_IMAGE,
     ],
     env: sharedEnv,
@@ -2345,6 +2379,7 @@ async function startStack(databaseUrl, readsOwner, sessionOwner, writesOwner) {
     readsOwner,
     sessionOwner,
     writesOwner,
+    issuesOwner,
     // Chromium treats `localhost` as a secure context, which WebAuthn requires.
     browserBaseUrl: `http://localhost:${caddyPort}`,
     logs: {
@@ -2473,8 +2508,16 @@ async function closeSseStream(state) {
 
 async function httpLeg(server, databaseUrl, alphaToken) {
   const leg = "http+sse";
-  const { baseUrl, uiToken, rsPort, logs, readsOwner, sessionOwner, writesOwner } =
-    server;
+  const {
+    baseUrl,
+    uiToken,
+    rsPort,
+    logs,
+    readsOwner,
+    sessionOwner,
+    writesOwner,
+    issuesOwner,
+  } = server;
   const bearer = { authorization: `Bearer ${uiToken}` };
 
   const me = await fetch(`${baseUrl}/api/me`, {
@@ -2549,6 +2592,26 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       writesOwnerName,
       writesOtherLog,
       writesOtherName,
+    );
+
+  // Issue writes follow the same rule: POST on /api/issues, PATCH on
+  // /api/issues/*, and POST on /api/issues/*/labels and /api/issues/*/unblock
+  // are owned by `issuesOwner` (app-rs unless `--issues-node` or
+  // ISSUES_UPSTREAM points it at app). The action routes Node keeps
+  // (transition, comments, relations, block, release) never enter this slice.
+  const issuesNode = issuesOwner === "app";
+  const issuesOwnerLog = issuesNode ? logs.node : logs.rs;
+  const issuesOwnerName = issuesNode ? "app" : "app-rs";
+  const issuesOtherLog = issuesNode ? logs.rs : logs.node;
+  const issuesOtherName = issuesNode ? "app-rs" : "app";
+  const assertIssuesOwner = (expected) =>
+    assertOwner(
+      leg,
+      expected,
+      issuesOwnerLog,
+      issuesOwnerName,
+      issuesOtherLog,
+      issuesOtherName,
     );
 
   await assertReadsOwner("GET /api/me 200");
@@ -2944,6 +3007,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     typeof httpParentKey === "string" && httpParentKey.startsWith(`${hierarchyProject}-`),
     `parent issue body was ${JSON.stringify(truncate(httpParent.raw))}`,
   );
+  await assertIssuesOwner("POST /api/issues 201");
   const httpChild = await postIssue({
     project: hierarchyProject,
     title: "HTTP hierarchy child",
@@ -2960,6 +3024,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     typeof httpChildKey === "string" && httpChildKey.startsWith(`${hierarchyProject}-`),
     `child issue body was ${JSON.stringify(truncate(httpChild.raw))}`,
   );
+  await assertIssuesOwner("POST /api/issues 201");
 
   const httpParentDetail = await fetch(`${baseUrl}/api/issues/${httpParentKey}`, {
     headers: bearer,
@@ -3021,6 +3086,203 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     /is in project/.test(String(crossProjectChild.body?.error?.message ?? "")),
     `cross-project child error was ${JSON.stringify(truncate(crossProjectChild.raw))}`,
   );
+
+  // B4: issue create, patch, label replacement, and unblock re-enter through
+  // Caddy. Each family gets its own request line for assertIssuesOwner, and
+  // the behavior matches the Node contract the Rust route must preserve: field
+  // edits append no event, labels replace as one sorted set with exactly one
+  // event per call, agents may not patch or label, and unblock clears the
+  // reason exactly once.
+  const issueWrite = async (method, path, body, headers = bearer) => {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+    });
+    const raw = await response.text();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+    return { status: response.status, body: parsed, raw };
+  };
+
+  const beforeIssuePatch = await issueDetail(baseUrl, bearer, httpChildKey);
+  assert(
+    leg,
+    beforeIssuePatch.status === 200 && Array.isArray(beforeIssuePatch.body?.events),
+    `GET /api/issues/${httpChildKey} before PATCH returned ${beforeIssuePatch.status}: ${truncate(JSON.stringify(beforeIssuePatch.body))}`,
+  );
+  const issuePatch = await issueWrite("PATCH", `/api/issues/${httpChildKey}`, {
+    title: "HTTP patched child",
+    description: "HTTP patched summary",
+  });
+  assert(
+    leg,
+    issuePatch.status === 200 &&
+      issuePatch.body?.issue?.key === httpChildKey &&
+      issuePatch.body?.issue?.title === "HTTP patched child" &&
+      issuePatch.body?.issue?.description === "HTTP patched summary" &&
+      issuePatch.body?.issue?.parentKey === httpParentKey,
+    `PATCH /api/issues/${httpChildKey} returned ${issuePatch.status}: ${truncate(issuePatch.raw)}`,
+  );
+  await assertIssuesOwner(`PATCH /api/issues/${httpChildKey} 200`);
+  const afterIssuePatch = await issueDetail(baseUrl, bearer, httpChildKey);
+  assert(
+    leg,
+    afterIssuePatch.body?.events?.length === beforeIssuePatch.body.events.length,
+    `PATCH /api/issues/${httpChildKey} changed the timeline from ${beforeIssuePatch.body.events.length} to ${JSON.stringify(afterIssuePatch.body?.events?.length)}, expected no new event`,
+  );
+
+  const agentIssuePatch = await issueWrite(
+    "PATCH",
+    `/api/issues/${httpChildKey}`,
+    { title: "Agent edit" },
+    { authorization: `Bearer ${alphaToken}` },
+  );
+  assert(
+    leg,
+    agentIssuePatch.status === 403 &&
+      agentIssuePatch.body?.error?.code === "forbidden_transition",
+    `PATCH /api/issues/${httpChildKey} (agent) returned ${agentIssuePatch.status}: ${truncate(agentIssuePatch.raw)}`,
+  );
+  await assertIssuesOwner(`PATCH /api/issues/${httpChildKey} 403`);
+
+  const issueLabels = await issueWrite("POST", `/api/issues/${httpChildKey}/labels`, {
+    labels: [" zeta ", "Bug", "bug"],
+  });
+  assert(
+    leg,
+    issueLabels.status === 200 &&
+      JSON.stringify(issueLabels.body?.issue?.labels) ===
+        JSON.stringify(["Bug", "bug", "zeta"]),
+    `POST /api/issues/${httpChildKey}/labels returned ${issueLabels.status}: ${truncate(issueLabels.raw)}`,
+  );
+  await assertIssuesOwner(`POST /api/issues/${httpChildKey}/labels 200`);
+  const firstLabelTimeline = await issueDetail(baseUrl, bearer, httpChildKey);
+  const firstLabelEvents = (firstLabelTimeline.body?.events ?? []).filter(
+    (event) => event?.kind === "labels",
+  );
+  assert(
+    leg,
+    firstLabelEvents.length === 1,
+    `GET /api/issues/${httpChildKey} listed ${firstLabelEvents.length} labels events after one set, expected 1`,
+  );
+
+  const agentIssueLabels = await issueWrite(
+    "POST",
+    `/api/issues/${httpChildKey}/labels`,
+    { labels: [] },
+    { authorization: `Bearer ${alphaToken}` },
+  );
+  assert(
+    leg,
+    agentIssueLabels.status === 403 &&
+      agentIssueLabels.body?.error?.code === "forbidden_transition",
+    `POST /api/issues/${httpChildKey}/labels (agent) returned ${agentIssueLabels.status}: ${truncate(agentIssueLabels.raw)}`,
+  );
+  await assertIssuesOwner(`POST /api/issues/${httpChildKey}/labels 403`);
+
+  const clearedLabels = await issueWrite("POST", `/api/issues/${httpChildKey}/labels`, {
+    labels: [],
+  });
+  assert(
+    leg,
+    clearedLabels.status === 200 &&
+      Array.isArray(clearedLabels.body?.issue?.labels) &&
+      clearedLabels.body.issue.labels.length === 0,
+    `POST /api/issues/${httpChildKey}/labels (clear) returned ${clearedLabels.status}: ${truncate(clearedLabels.raw)}`,
+  );
+  await assertIssuesOwner(`POST /api/issues/${httpChildKey}/labels 200`);
+  const clearedLabelTimeline = await issueDetail(baseUrl, bearer, httpChildKey);
+  const clearedLabelEvents = (clearedLabelTimeline.body?.events ?? []).filter(
+    (event) => event?.kind === "labels",
+  );
+  assert(
+    leg,
+    clearedLabelEvents.length === 2,
+    `GET /api/issues/${httpChildKey} listed ${clearedLabelEvents.length} labels events after a set and a clear, expected 2`,
+  );
+
+  // Unblock needs a blocked issue: create one, let the agent claim it, and use
+  // the Node-owned POST /api/issues/<key>/block to put it in that state.
+  const unblockProbe = await postIssue({
+    project: hierarchyProject,
+    title: "HTTP unblock probe",
+    status: "todo",
+  });
+  assert(
+    leg,
+    unblockProbe.status === 201,
+    `POST /api/issues unblock probe returned ${unblockProbe.status}: ${truncate(unblockProbe.raw)}`,
+  );
+  await assertIssuesOwner("POST /api/issues 201");
+  const unblockKey = unblockProbe.body?.issue?.key;
+  assert(
+    leg,
+    typeof unblockKey === "string" && unblockKey.startsWith(`${hierarchyProject}-`),
+    `unblock probe body was ${JSON.stringify(truncate(unblockProbe.raw))}`,
+  );
+
+  const unblockClaim = await runCli(databaseUrl, ["claim", hierarchyProject], alphaToken);
+  assert(
+    leg,
+    unblockClaim.code === 0 && unblockClaim.stdout.trim() === `claimed ${unblockKey}`,
+    `claim ${hierarchyProject} exited ${unblockClaim.code}: ${describe(unblockClaim)}`,
+  );
+
+  const blockProbe = await issueWrite(
+    "POST",
+    `/api/issues/${unblockKey}/block`,
+    { reason: "acceptance block" },
+    { authorization: `Bearer ${alphaToken}` },
+  );
+  assert(
+    leg,
+    blockProbe.status === 200 &&
+      blockProbe.body?.issue?.key === unblockKey &&
+      blockProbe.body?.issue?.blockedReason === "acceptance block",
+    `POST /api/issues/${unblockKey}/block returned ${blockProbe.status}: ${truncate(blockProbe.raw)}`,
+  );
+  // Block is not part of the issue write slice; the fallback always serves it.
+  await assertOwner(
+    leg,
+    `POST /api/issues/${unblockKey}/block 200`,
+    logs.node,
+    "app",
+    logs.rs,
+    "app-rs",
+  );
+
+  const unblockedProbe = await issueWrite(
+    "POST",
+    `/api/issues/${unblockKey}/unblock`,
+    {},
+  );
+  assert(
+    leg,
+    unblockedProbe.status === 200 &&
+      unblockedProbe.body?.issue?.key === unblockKey &&
+      unblockedProbe.body?.issue?.blockedReason === null,
+    `POST /api/issues/${unblockKey}/unblock returned ${unblockedProbe.status}: ${truncate(unblockedProbe.raw)}`,
+  );
+  await assertIssuesOwner(`POST /api/issues/${unblockKey}/unblock 200`);
+
+  const reUnblockedProbe = await issueWrite(
+    "POST",
+    `/api/issues/${unblockKey}/unblock`,
+    {},
+  );
+  assert(
+    leg,
+    reUnblockedProbe.status === 400 &&
+      reUnblockedProbe.body?.error?.code === "validation",
+    `POST /api/issues/${unblockKey}/unblock again returned ${reUnblockedProbe.status}: ${truncate(reUnblockedProbe.raw)}`,
+  );
+  await assertIssuesOwner(`POST /api/issues/${unblockKey}/unblock 400`);
 
   const commentStartedAt = performance.now();
   const comment = await runCli(databaseUrl, [
@@ -3965,6 +4227,7 @@ async function main() {
   const readsOwner = resolveReadsOwner(options);
   const sessionOwner = resolveSessionOwner(options);
   const writesOwner = resolveWritesOwner(options);
+  const issuesOwner = resolveIssuesOwner(options);
   const defaultUrl = defaultDatabaseUrl();
   const databaseName = `${ACCEPTANCE_PREFIX}${process.pid}_${Math.floor(Date.now() / 1000)}`;
   if (!databaseName.startsWith(ACCEPTANCE_PREFIX)) {
@@ -4035,10 +4298,11 @@ async function main() {
       readsOwner,
       sessionOwner,
       writesOwner,
+      issuesOwner,
     );
     pass(
       "server",
-      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}, writes on ${server.writesOwner}`,
+      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}, writes on ${server.writesOwner}, issues on ${server.issuesOwner}`,
     );
 
     gate.currentLeg = "http+sse";
@@ -4046,7 +4310,7 @@ async function main() {
     await httpLeg(server, acceptanceUrl, alphaToken);
     pass(
       "http+sse",
-      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, read-route ownership for every @reads family, session ownership, write-route ownership for every project/feature write, and logout revocation`,
+      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, issue create/PATCH/labels/unblock, read-route ownership for every @reads family, session ownership, write-route ownership for every project/feature write, issue write-route ownership, and logout revocation`,
     );
 
     gate.currentLeg = "webhook";
