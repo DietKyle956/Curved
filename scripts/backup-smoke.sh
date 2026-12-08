@@ -6,8 +6,8 @@
 # --keep and --no-prune, a failed and an empty dump leaving earlier sets and
 # latest untouched, the pre-deploy caddy skip, the nightly caddy requirement,
 # the --yes refusal, checksum tampering, a drill restore into a separate
-# database, a production-database restore that leaves the app stopped, and a
-# Caddy volume restore.
+# database, a production-database restore that stops and leaves stopped both
+# app services (app and app-rs), and a Caddy volume restore.
 #
 # Stub knobs, set in the environment of a scenario:
 #   SMOKE_CADDY_DOWN=1         docker compose ps -q caddy prints nothing
@@ -452,7 +452,7 @@ new_logdir drill
 run drill "$RESTORE" postgres "$SET_NIGHTLY" --database curved_drill --yes "${COMMON[@]}"
 [ "$RC" -eq 0 ] || fail "the drill restore exited $RC: $(tr '\n' '|' < "$OUT")"
 D="$LOGDIR/docker.log"
-assert_no_line "drill leaves the app alone" "stop app" "$D"
+assert_no_line "drill leaves the app services alone" "stop app" "$D"
 require_line "database probe" "psql -U smoke -d postgres" "$D"
 require_line "database creation" 'CREATE DATABASE "curved_drill"' "$D"
 create_line=$LINE
@@ -464,29 +464,31 @@ assert_before "the drill database exists before pg_restore" "$create_line" "$dri
 cmp -s "$LOGDIR/pg_restore.stdin" "$SET_NIGHTLY/postgres.dump" \
   || fail "the drill restore piped bytes other than postgres.dump"
 out_matches "drill ok line" '^restore: ok postgres curved_drill in [0-9]+s$'
+out_contains "drill keeps serving" "the app services keep running"
 out_contains "drill drop hint" "dropdb"
-pass "a drill restore creates the database, runs pg_restore with the documented flags, and never stops the app"
+pass "a drill restore creates the database, runs pg_restore with the documented flags, and stops neither app service"
 
-# --- Production-database restore stops the app and leaves it stopped ------
+# --- Production-database restore stops both app services ------------------
 new_logdir default-restore
 run default-restore "$RESTORE" postgres "$SET_PREDEPLOY" --yes "${COMMON[@]}"
 [ "$RC" -eq 0 ] || fail "the default-database restore exited $RC: $(tr '\n' '|' < "$OUT")"
 D="$LOGDIR/docker.log"
-require_line "app stop" "stop app" "$D"
+require_line "both app services stop" "stop app app-rs" "$D"
 stop_line=$LINE
 require_line "production pg_restore" \
   "pg_restore -U smoke -d smoke --clean --if-exists --no-owner --no-privileges" "$D"
 default_restore=$LINE
-assert_before "the app stops before pg_restore" "$stop_line" "$default_restore"
+assert_before "the app services stop before pg_restore" "$stop_line" "$default_restore"
 assert_no_line "the app is not restarted" " up -d" "$D"
 assert_no_line "an existing database is not recreated" "CREATE DATABASE" "$D"
 [ -s "$LOGDIR/pg_restore.stdin" ] || fail "the production restore piped no dump into pg_restore"
 cmp -s "$LOGDIR/pg_restore.stdin" "$SET_PREDEPLOY/postgres.dump" \
   || fail "the production restore piped bytes other than postgres.dump"
-out_contains "app stays stopped" "the app stayed stopped"
+out_contains "stop message names both services" "app and app-rs are stopped and will stay stopped"
+out_contains "app services stay stopped" "the app services stayed stopped"
 out_contains "rollback hint" "./deploy/release.sh rollback v2.0.0"
 out_matches "production ok line" '^restore: ok postgres smoke in [0-9]+s$'
-pass "a production-database restore stops the app before pg_restore and leaves it stopped"
+pass "a production-database restore stops both app services before pg_restore and leaves them stopped"
 
 # --- Caddy restore: stop, extract both archives, start --------------------
 new_logdir caddy-restore

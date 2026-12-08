@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // End-to-end acceptance gate for every non-browser entry point (LAS-155).
-// Plain Node ESM: one throwaway database, one HTTP server, one check table.
+// Plain Node ESM: one throwaway database, one mixed Node + Rust + Caddy stack,
+// one check table. Every HTTP leg enters through Caddy, so the gate exercises
+// the deployed routing while the Node app stays the only route owner at B0.
 //
 // The gate never touches the default `curved` database's rows: it captures a
 // per-table digest of them up front, runs every leg against
@@ -8,15 +10,22 @@
 // any default row changed. `--keep` skips the drop and prints the name.
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { dirname, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** The CLI legs drive the Rust binary, never the retired Node entry point. */
 const CLI_BIN = process.env.CURVED_CLI_BIN?.trim() || resolve(ROOT, "target/release/curved");
+/** The second app process; `curved serve` answers every request with a 404 at B0. */
+const RS_BIN = process.env.CURVED_RS_BIN?.trim() || resolve(ROOT, "target/release/curved");
+/** The same edge image the deployment runs, pinned in deploy/docker-compose.yml. */
+const CADDY_IMAGE = "caddy:2.10-alpine";
+/** The checked-in route table; the acceptance Caddy imports this exact file. */
+const ROUTES_SNIPPET = resolve(ROOT, "deploy/routes.caddy");
 const DEFAULT_DATABASE_URL = "postgres://curved:curved@127.0.0.1:55432/curved";
 const ADMIN_DATABASE = "postgres";
 const ACCEPTANCE_PREFIX = "curved_acceptance_";
@@ -61,6 +70,12 @@ const SSE_READY_TIMEOUT_MS = 5_000;
 const SSE_CHANGE_TIMEOUT_MS = 1_000;
 const STOP_GRACE_MS = 5_000;
 const CHILD_TIMEOUT_MS = 60_000;
+/** Bound on each app's retained stdout; the request log is one line per request. */
+const LOG_RETAIN_LIMIT = 200_000;
+/** How long a request-log line may take to appear after its response finished. */
+const LOG_WAIT_TIMEOUT_MS = 5_000;
+/** A path only the Rust service answers, so its log line cannot be Node's. */
+const OWNER_PROBE_PATH = "/__acceptance_owner_probe__";
 /**
  * Backlog rows seeded before the browser leg. With the palette's action rows
  * they overflow the panel's `calc(100dvh - 12vh - 1rem)` height at the browser
@@ -88,6 +103,8 @@ class AcceptanceFailure extends Error {
 let checks = 0;
 /** Children still alive, with whether they lead their own process group. */
 const supervised = new Map();
+/** Extra teardown owned by a started child: temp files, the Caddy container. */
+const cleanupSteps = [];
 
 function log(line) {
   process.stdout.write(`${line}\n`);
@@ -1839,84 +1856,390 @@ async function findFreePort() {
   return port;
 }
 
-async function startServer(databaseUrl) {
-  const leg = "server";
-  const port = await findFreePort();
-  const uiToken = `ui_${randomBytes(18).toString("base64url")}`;
-  const webhookSecret = `whsec_${randomBytes(18).toString("base64url")}`;
+/** Reserves `count` distinct loopback ports; each probe closes before return. */
+async function findFreePorts(count) {
+  const ports = new Set();
+  while (ports.size < count) {
+    ports.add(await findFreePort());
+  }
+  return [...ports];
+}
+
+/** Parses a `CURVED_*_ARGS` override the way the parity driver does. */
+function parseCommandArgs(variable, raw, fallback) {
+  if (raw === undefined) {
+    return [...fallback];
+  }
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return [...fallback];
+  }
+  if (!trimmed.startsWith("[")) {
+    return trimmed.split(/\s+/);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (error) {
+    throw new Error(
+      `${variable} must be a JSON array of strings or a whitespace-separated list`,
+      { cause: error },
+    );
+  }
+  if (
+    !Array.isArray(parsed) ||
+    parsed.some((entry) => typeof entry !== "string")
+  ) {
+    throw new Error(`${variable} must be a JSON array of strings`);
+  }
+  return [...parsed];
+}
+
+/**
+ * The Node app's command. `npm start` is the default; `CURVED_SERVER_BIN` and
+ * `CURVED_SERVER_ARGS` are the same seam the parity driver exposes, so the
+ * stack can run a different server without editing this harness.
+ */
+function nodeServerCommand() {
+  const rawBin = process.env.CURVED_SERVER_BIN;
+  return {
+    bin: rawBin === undefined || rawBin === "" ? "npm" : rawBin,
+    args: parseCommandArgs("CURVED_SERVER_ARGS", process.env.CURVED_SERVER_ARGS, [
+      "start",
+    ]),
+  };
+}
+
+/** One child's captured output, for a failure message. */
+function describeChildLog(logs) {
+  const parts = [];
+  const stderr = logs.stderr.trim();
+  if (stderr !== "") {
+    parts.push(`stderr ${JSON.stringify(truncate(stderr))}`);
+  }
+  const stdout = logs.stdout.trim();
+  if (stdout !== "") {
+    parts.push(`stdout ${JSON.stringify(truncate(stdout))}`);
+  }
+  return parts.length === 0 ? "" : ` (${parts.join("; ")})`;
+}
+
+/**
+ * Spawns one supervised child and retains its stdout for the owner assertions.
+ * With a `readyLine`, `ready` resolves once a whole stdout line equals it;
+ * `exited` always settles on close so a caller can race the startup wait.
+ */
+function startLoggedProcess({
+  bin,
+  args,
+  env,
+  leg,
+  label,
+  readyLine = null,
+  echoStderr = true,
+}) {
   const child = supervise(
-    spawn("npm", ["start"], {
+    spawn(bin, args, {
       cwd: ROOT,
-      env: {
-        ...process.env,
-        DATABASE_URL: databaseUrl,
-        PORT: String(port),
-        CURVED_UI_TOKEN: uiToken,
-        GITHUB_WEBHOOK_SECRET: webhookSecret,
-        // The browser leg drives a virtual authenticator from CDP, and WebAuthn
-        // requires the relying-party id to match the page origin's host.
-        CURVED_WEBAUTHN_ORIGINS: `http://localhost:${port}`,
-        CURVED_WEBAUTHN_RP_ID: "localhost",
-      },
+      env,
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     }),
     true,
   );
-
-  let stdout = "";
-  let stderr = "";
-  const readyLine = `curved listening on http://127.0.0.1:${port}`;
+  const logs = { stdout: "", stderr: "" };
   const ready = Promise.withResolvers();
-  const timer = setTimeout(() => {
-    ready.reject(
-      new AcceptanceFailure(
-        leg,
-        `server did not print "${readyLine}" within ${SERVER_READY_TIMEOUT_MS}ms${stderr.trim() === "" ? "" : ` (stderr: ${truncate(stderr)})`}`,
-      ),
-    );
-  }, SERVER_READY_TIMEOUT_MS);
+  const exited = Promise.withResolvers();
+  let readySettled = readyLine === null;
+  let pending = "";
+  const timer =
+    readyLine === null
+      ? null
+      : setTimeout(() => {
+          if (readySettled) {
+            return;
+          }
+          readySettled = true;
+          ready.reject(
+            new AcceptanceFailure(
+              leg,
+              `${label} did not print ${JSON.stringify(readyLine)} within ${SERVER_READY_TIMEOUT_MS}ms${describeChildLog(logs)}`,
+            ),
+          );
+        }, SERVER_READY_TIMEOUT_MS);
 
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
-    stdout += chunk;
-    if (stdout.includes(readyLine)) {
-      clearTimeout(timer);
-      ready.resolve();
+    logs.stdout += chunk;
+    if (logs.stdout.length > LOG_RETAIN_LIMIT) {
+      logs.stdout = logs.stdout.slice(-LOG_RETAIN_LIMIT);
+    }
+    if (readyLine === null || readySettled) {
+      return;
+    }
+    pending += chunk;
+    let newline;
+    while ((newline = pending.indexOf("\n")) !== -1) {
+      const line = pending.slice(0, newline);
+      pending = pending.slice(newline + 1);
+      if (line === readyLine) {
+        readySettled = true;
+        clearTimeout(timer);
+        ready.resolve();
+        return;
+      }
     }
   });
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk) => {
-    process.stderr.write(chunk);
-    stderr += chunk;
-    if (stderr.length > 20_000) {
-      stderr = stderr.slice(-20_000);
+    if (echoStderr) {
+      process.stderr.write(chunk);
+    }
+    logs.stderr += chunk;
+    if (logs.stderr.length > 20_000) {
+      logs.stderr = logs.stderr.slice(-20_000);
     }
   });
   child.once("error", (error) => {
     clearTimeout(timer);
-    ready.reject(
-      new AcceptanceFailure(leg, `could not start npm: ${error.message}`),
-    );
+    if (!readySettled) {
+      readySettled = true;
+      ready.reject(
+        new AcceptanceFailure(leg, `could not start ${label}: ${error.message}`),
+      );
+    }
+    exited.resolve({ code: null, signal: null });
   });
   child.once("close", (code, signal) => {
     clearTimeout(timer);
-    ready.reject(
-      new AcceptanceFailure(
-        leg,
-        `server exited before it listened (code ${code}, signal ${signal})${stderr.trim() === "" ? "" : `: ${truncate(stderr)}`}`,
-      ),
-    );
+    if (!readySettled) {
+      readySettled = true;
+      ready.reject(
+        new AcceptanceFailure(
+          leg,
+          `${label} exited before it was ready (code ${code}, signal ${signal})${describeChildLog(logs)}`,
+        ),
+      );
+    }
+    exited.resolve({ code, signal });
   });
 
-  await ready.promise;
+  return {
+    child,
+    logs,
+    ready: readyLine === null ? null : ready.promise,
+    exited: exited.promise,
+  };
+}
+
+/**
+ * Waits until Caddy routes `GET /api/projects` as 401 without a bearer and 200
+ * with one, which proves the edge reaches a live app through routes.caddy.
+ */
+async function waitForCaddyReady(url, bearer, leg, logs) {
+  const deadline = performance.now() + SERVER_READY_TIMEOUT_MS;
+  let problem = "no response";
+  while (performance.now() < deadline) {
+    try {
+      const anonymous = await fetch(`${url}/api/projects`, {
+        signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+      });
+      await anonymous.text();
+      if (anonymous.status !== 401) {
+        problem = `GET /api/projects returned ${anonymous.status} without a bearer`;
+      } else {
+        const authorized = await fetch(`${url}/api/projects`, {
+          headers: bearer,
+          signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+        });
+        await authorized.text();
+        if (authorized.status === 200) {
+          return;
+        }
+        problem = `GET /api/projects returned ${authorized.status} with the acceptance bearer`;
+      }
+    } catch (error) {
+      problem = error instanceof Error ? error.message : String(error);
+    }
+    await delay(100);
+  }
+  throw new AcceptanceFailure(
+    leg,
+    `caddy did not serve GET /api/projects as 401 then 200 within ${SERVER_READY_TIMEOUT_MS}ms: ${problem}${describeChildLog(logs)}`,
+  );
+}
+
+/** Waits for a retained log to contain `expected`; a request line lands after its response finishes. */
+async function waitForLogText(read, expected, leg, label) {
+  const deadline = performance.now() + LOG_WAIT_TIMEOUT_MS;
+  while (performance.now() < deadline) {
+    if (read().includes(expected)) {
+      return;
+    }
+    await delay(25);
+  }
+  throw new AcceptanceFailure(
+    leg,
+    `${label} did not log ${JSON.stringify(expected)} within ${LOG_WAIT_TIMEOUT_MS}ms`,
+  );
+}
+
+/** Proves ownership from the logs: the line is in one app's log and never the other's. */
+async function assertOwner(leg, expected, owner, ownerName, other, otherName) {
+  await waitForLogText(owner, expected, leg, ownerName);
+  assert(
+    leg,
+    !other().includes(expected),
+    `${otherName} logged ${JSON.stringify(expected)}, which ${ownerName} should own`,
+  );
+}
+
+/** A SIGKILLed `docker run` client leaves its container behind; force it gone. */
+function removeCaddyContainer(name) {
+  return new Promise((done) => {
+    const child = spawn("docker", ["rm", "--force", name], { stdio: "ignore" });
+    // The child stays referenced so the event loop cannot empty before it
+    // closes; a wedged daemon is killed by the guard instead of wedging
+    // acceptance shutdown, and that guard timer stays referenced too.
+    const guard = setTimeout(() => {
+      child.kill("SIGKILL");
+      done();
+    }, STOP_GRACE_MS);
+    const finish = () => {
+      clearTimeout(guard);
+      done();
+    };
+    child.once("error", finish);
+    child.once("close", finish);
+  });
+}
+
+/**
+ * Starts the mixed acceptance stack: the Node app, the Rust `app-rs` beside it,
+ * and the pinned Caddy image in front, all sharing one throwaway database, one
+ * UI token, and one WebAuthn origin (the Caddy port). Every HTTP leg enters
+ * through Caddy, so the gate exercises the deployed routing while Node stays
+ * the only route owner at B0.
+ */
+async function startStack(databaseUrl) {
+  const leg = "server";
+  if (!existsSync(ROUTES_SNIPPET)) {
+    throw new AcceptanceFailure(leg, `${ROUTES_SNIPPET} is missing`);
+  }
+  const [nodePort, rsPort, caddyPort] = await findFreePorts(3);
+  const uiToken = `ui_${randomBytes(18).toString("base64url")}`;
+  const webhookSecret = `whsec_${randomBytes(18).toString("base64url")}`;
+  const sharedEnv = {
+    ...process.env,
+    DATABASE_URL: databaseUrl,
+    CURVED_UI_TOKEN: uiToken,
+    GITHUB_WEBHOOK_SECRET: webhookSecret,
+    // Every leg and the browser share the Caddy origin, so WebAuthn keeps
+    // `localhost` as its relying-party id and the cookies stay plain HTTP.
+    CURVED_WEBAUTHN_ORIGINS: `http://localhost:${caddyPort}`,
+    CURVED_WEBAUTHN_RP_ID: "localhost",
+    COOKIE_SECURE: "0",
+    // Gated per-request `<METHOD> <path> <status>` line on both apps' stdout.
+    CURVED_REQUEST_LOG: "1",
+  };
+
+  const nodeCommand = nodeServerCommand();
+  const node = startLoggedProcess({
+    bin: nodeCommand.bin,
+    args: nodeCommand.args,
+    env: { ...sharedEnv, PORT: String(nodePort) },
+    leg,
+    label: "the Node app",
+    readyLine: `curved listening on http://127.0.0.1:${nodePort}`,
+  });
+  const rs = startLoggedProcess({
+    bin: RS_BIN,
+    args: ["serve"],
+    env: { ...sharedEnv, PORT: String(rsPort) },
+    leg,
+    label: "app-rs",
+    readyLine: `curved listening on http://127.0.0.1:${rsPort}`,
+  });
+
+  const caddyDir = mkdtempSync(join(tmpdir(), "curved-acceptance-caddy-"));
+  const caddyfilePath = join(caddyDir, "Caddyfile");
+  writeFileSync(
+    caddyfilePath,
+    [
+      "{",
+      "\tadmin off",
+      "\tauto_https off",
+      "}",
+      "",
+      "# Plain HTTP on the Caddy origin: `localhost` is already a secure context",
+      "# for WebAuthn, and TLS stays the deployment gates' concern. Both loopback",
+      "# spellings match so the harness can use 127.0.0.1 while chromium uses",
+      "# localhost.",
+      "http://localhost:{$ACCEPTANCE_CADDY_PORT}, http://127.0.0.1:{$ACCEPTANCE_CADDY_PORT} {",
+      "\timport /etc/caddy/routes.caddy",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const containerName = `curved-acceptance-caddy-${process.pid}-${randomBytes(3).toString("hex")}`;
+  const caddy = startLoggedProcess({
+    bin: "docker",
+    args: [
+      "run",
+      "--rm",
+      "--name",
+      containerName,
+      // The apps listen on the host's loopback, so the container shares its net.
+      "--network",
+      "host",
+      "--volume",
+      `${caddyfilePath}:/etc/caddy/Caddyfile:ro`,
+      "--volume",
+      `${ROUTES_SNIPPET}:/etc/caddy/routes.caddy:ro`,
+      "--env",
+      `ACCEPTANCE_CADDY_PORT=${caddyPort}`,
+      "--env",
+      `APP_UPSTREAM=127.0.0.1:${nodePort}`,
+      "--env",
+      `APP_RS_UPSTREAM=127.0.0.1:${rsPort}`,
+      CADDY_IMAGE,
+    ],
+    env: sharedEnv,
+    leg,
+    label: "the caddy container",
+  });
+  cleanupSteps.push(() => {
+    rmSync(caddyDir, { recursive: true, force: true });
+    return Promise.resolve();
+  });
+  cleanupSteps.push(() => removeCaddyContainer(containerName));
+
+  await Promise.all([node.ready, rs.ready]);
+  const baseUrl = `http://127.0.0.1:${caddyPort}`;
+  await Promise.race([
+    waitForCaddyReady(baseUrl, { authorization: `Bearer ${uiToken}` }, leg, caddy.logs),
+    caddy.exited.then(({ code, signal }) => {
+      throw new AcceptanceFailure(
+        leg,
+        `the caddy container exited before it served a request (code ${code}, signal ${signal})${describeChildLog(caddy.logs)}`,
+      );
+    }),
+  ]);
+
   return {
     uiToken,
     webhookSecret,
-    baseUrl: `http://127.0.0.1:${port}`,
-    // Chromium treats `localhost` as a secure context, which WebAuthn requires;
-    // the server listens on every interface, so both hosts reach it.
-    browserBaseUrl: `http://localhost:${port}`,
+    nodePort,
+    rsPort,
+    caddyPort,
+    baseUrl,
+    // Chromium treats `localhost` as a secure context, which WebAuthn requires.
+    browserBaseUrl: `http://localhost:${caddyPort}`,
+    logs: {
+      node: () => node.logs.stdout,
+      rs: () => rs.logs.stdout,
+      caddy: () => `${caddy.logs.stdout}${caddy.logs.stderr}`,
+    },
   };
 }
 
@@ -2038,7 +2361,7 @@ async function closeSseStream(state) {
 
 async function httpLeg(server, databaseUrl, alphaToken) {
   const leg = "http+sse";
-  const { baseUrl, uiToken } = server;
+  const { baseUrl, uiToken, rsPort, logs } = server;
   const bearer = { authorization: `Bearer ${uiToken}` };
 
   const me = await fetch(`${baseUrl}/api/me`, {
@@ -2051,6 +2374,27 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     leg,
     meBody?.actor?.type === "human",
     `GET /api/me actor was ${JSON.stringify(meBody)}`,
+  );
+
+  // Route ownership from the two request logs: a request that entered through
+  // Caddy is Node's, and a request sent straight to the Rust port is app-rs's.
+  // The ports are unpublished, so neither log can borrow the other's traffic.
+  await assertOwner(leg, "GET /api/me 200", logs.node, "app", logs.rs, "app-rs");
+  const ownerProbe = await fetch(`http://127.0.0.1:${rsPort}${OWNER_PROBE_PATH}`, {
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    ownerProbe.status === 404,
+    `direct GET ${OWNER_PROBE_PATH} against app-rs returned ${ownerProbe.status}`,
+  );
+  await assertOwner(
+    leg,
+    `GET ${OWNER_PROBE_PATH} 404`,
+    logs.rs,
+    "app-rs",
+    logs.node,
+    "app",
   );
 
   const session = await fetch(`${baseUrl}/api/session`, {
@@ -3261,6 +3605,16 @@ function shutdown() {
       }
     }
 
+    for (const step of cleanupSteps.splice(0).reverse()) {
+      try {
+        await step();
+      } catch (error) {
+        cleanupProblems.push(
+          `cleaning up after a child failed: ${normalizeFailure(error, gate.currentLeg).reason}`,
+        );
+      }
+    }
+
     const dropProblem = await dropThrowawayDatabase();
     if (dropProblem !== null) {
       cleanupProblems.push(dropProblem);
@@ -3387,8 +3741,11 @@ async function main() {
 
     gate.currentLeg = "server";
     legChecks = checks;
-    const server = await startServer(acceptanceUrl);
-    pass("server", `listening on ${server.baseUrl}`);
+    const server = await startStack(acceptanceUrl);
+    pass(
+      "server",
+      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}`,
+    );
 
     gate.currentLeg = "http+sse";
     legChecks = checks;

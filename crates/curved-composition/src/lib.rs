@@ -5,6 +5,7 @@
 //! a shell until the TypeScript parser is ported.
 
 pub mod cli;
+pub mod config;
 pub mod healthcheck;
 pub mod hmac;
 pub mod mcp;

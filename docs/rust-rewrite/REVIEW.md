@@ -1,9 +1,19 @@
 # Review: docs/rust-rewrite (SPEC.md + annexes 01-09)
 
-Independent review of the Rust-rewrite planning package against the current TypeScript
+Independent review of the Rust-rewrite planning package against the TypeScript
 repository. Every load-bearing claim below was checked against source; citations are
-`path:line` in the current tree unless prefixed "doc". No tests, builds, or git commands
+`path:line` in the tree as it stood at review time unless prefixed "doc". No tests, builds, or git commands
 were run; only this file was written.
+
+Status: historical. The findings and verified claims describe the pre-B0 tree,
+before the Rust service and one-shot migration shipped. In that baseline the CLI
+still lived in `src/adapters/cli/`, the Node server was the only backend process,
+`deploy/routes.caddy` did not exist, and `npm start` was the only HTTP spawn in
+acceptance. The B0 tree now runs `curved serve` and `curved healthcheck` beside
+the Node server, owns schema setup through `curved migrate`, deploys both app
+services from one image, and ships `deploy/routes.caddy`. Read the statements
+below as the review of that earlier baseline, not as a description of the
+current deployment.
 
 ## Verdict
 
@@ -153,12 +163,16 @@ inserted after the agent flow, passkeys moved from wave 2 to B10).
 - Sessions/passkeys: 30-day sha-256 sessions, one-shot atomic challenge consume, RP-ID
   binding with NULL legacy rows excluded, availability route unauthenticated
   (`src/application/{sessions,passkeys}.ts`, `migrations/0006/0008`).
-- Ops: release order (db -> pre-deploy backup -> build -> one-shot migrate -> recreate app
-  -> caddy -> authenticated probe -> tag/state), rollback recreating `app` + `caddy` with
-  no migrations, restore stopping only `app`, `deploy/routes.caddy` not existing yet,
-  `verify-host.sh:1046` node HMAC, compose healthcheck and chained migrate, acceptance
+- Ops (pre-B0 baseline): release order (db -> pre-deploy backup -> build -> one-shot migrate
+  -> recreate app -> caddy -> authenticated probe -> tag/state), rollback recreating
+  `app` + `caddy` with no migrations, restore stopping only `app`,
+  `deploy/routes.caddy` not existing yet, `verify-host.sh:1046` node HMAC, compose
+  healthcheck and chained migrate, acceptance
   spawning `npm start` with no binary override and matching the exact readiness line,
   verify.yml jobs and Postgres 18 (`deploy/*`, `scripts/*`, `.github/workflows/*`).
+  At B0 this list changes: the image carries `/curved`, the release migrates with
+  `/curved migrate`, recreates `app` and `app-rs`, reloads Caddy explicitly, and
+  restore stops both app services.
 - Web coupling: exactly three web files (five import statements) import from `src/domain`
   (`web/src/domain/{types,presentation,project-key}.ts`); `web/src/adapters/api-client.ts`
   imports none of them.

@@ -2,13 +2,19 @@
 
 ## Container image
 
-The root `Dockerfile` is a multi-stage `node:26-slim` build. The build stage runs
-`npm ci`, `npm run build:web`, and `npm prune --omit=dev`; the runtime stage
-copies `package.json`, the production `node_modules`, `src`, `migrations`, and
-`web/dist`, and runs as the non-root `node` user. The runtime needs only
-`DATABASE_URL`, `PORT`, and `CURVED_UI_TOKEN`. The image intentionally excludes
-`.env`, tests, `scripts`, and deployment assets. The example below uses host
-networking so `127.0.0.1:55432` reaches the Postgres running on the host.
+The root `Dockerfile` is a multi-stage build. A web stage on `node:26-slim` runs
+`npm ci` and `npm run build:web`, and a Rust stage installs the musl target for
+Docker's `TARGETARCH` (`amd64` builds `x86_64-unknown-linux-musl`, `arm64`
+builds `aarch64-unknown-linux-musl`, with `rustls` and no OpenSSL) and builds
+`/curved`. The runtime stage stays `node:26-slim` for the transition: it copies
+`package.json`, the production `node_modules`, `src`, `migrations`, `web/dist`,
+and the Rust binary at `/curved`, and runs as the non-root `node` user. It has
+no `ENTRYPOINT` and `CMD ["/curved","serve"]`; the Node `app` service overrides
+the command with `node src/composition/server.ts`, and the Rust `app-rs` service
+uses the default. The runtime needs only `DATABASE_URL`, `PORT`, and
+`CURVED_UI_TOKEN`. The image intentionally excludes `.env`, tests, `scripts`,
+and deployment assets. The example below uses host networking so
+`127.0.0.1:55432` reaches the Postgres running on the host.
 
 ```sh
 docker build -t curved:latest .
@@ -24,12 +30,13 @@ contract gate. It starts the local Postgres with `scripts/db.sh`, builds
 `curved:container-smoke`, runs it with host networking on a temporary port and
 token, and asserts the SPA shell, `401` for an unauthenticated
 `GET /api/projects`, `200` for the authenticated call, the in-image
-`node src/composition/migrate.ts` reporting `already up to date`, a non-root uid,
-and the absent `.env`, test, script, and deployment paths.
+`/curved migrate` reporting `already up to date`, a non-root user, and the
+absent `.env`, test, script, and deployment paths.
 
-The image keeps the Node migration runner until B0. From a local checkout or an
-agent workstation, apply migrations with the Rust CLI's `curved migrate`, which
-prints the comma-joined applied versions once or `already up to date`.
+The Node migration runner is gone at B0. Deployment and local gates apply
+migrations with `/curved migrate` in the image or `curved migrate` from a
+checkout; both print the comma-joined applied versions once or
+`already up to date`.
 
 `--platform <platform>` builds and runs the image for another architecture, for
 example `--platform linux/arm64`, when the host can execute that platform.
@@ -43,19 +50,24 @@ and on the arm64 VM.
 
 [Container image](#container-image) covers the artifact; this section covers the
 stack that runs it. `deploy/docker-compose.yml` is the production stack under the
-Compose project `curved-prod`, with three services:
+Compose project `curved-prod`, with four services:
 
 - `db` is `postgres:18-alpine`, published only on
   `127.0.0.1:${CURVED_DB_PORT:-55432}:5432`.
-- `app` builds the root `Dockerfile`, runs migrations and then the server, and
-  publishes no host port at all.
-- `caddy` is `caddy:2.10-alpine`, publishing `${CURVED_HTTP_PORT:-80}:80`,
+- `app` runs the same `curved:<short>` image with the Node server as the
+  default upstream, and publishes no host port at all.
+- `app-rs` runs the same image with its default `CMD ["/curved","serve"]` and
+  the same environment as `app`, publishes no host port, and probes
+  `curved healthcheck` (B0: a Postgres ping plus a loopback listener check).
+- `caddy` is `caddy:2.10-alpine`, depends on both app services being healthy,
+  imports `deploy/routes.caddy`, and publishes `${CURVED_HTTP_PORT:-80}:80`,
   `${CURVED_HTTPS_PORT:-443}:443`, and 443/udp.
 
-Startup is health-gated in order: `db` healthy, then `app` healthy, then
-`caddy`. Only Caddy faces the network, and Postgres is reachable only from
-loopback on the host. The development `docker-compose.yml` at the repository root
-is unchanged.
+Startup is health-gated in order: `db` healthy, then `app` and `app-rs`
+healthy, then `caddy`. At B0 the route snippet has only the fallback handle, so
+every public route stays on `app`. Only Caddy faces the network, and Postgres is
+reachable only from loopback on the host. The development `docker-compose.yml`
+at the repository root is unchanged.
 
 Setup:
 
@@ -114,13 +126,20 @@ Operations:
 ```sh
 docker compose -f deploy/docker-compose.yml ps
 docker compose -f deploy/docker-compose.yml logs -f app
+docker compose -f deploy/docker-compose.yml logs -f app-rs
 docker compose -f deploy/docker-compose.yml down
 ```
 
 `ps` reports each service's health. The `app` health check authenticates with
 `CURVED_UI_TOKEN` against `/api/projects`, so `healthy` means the API answers
-real requests, not merely that the port is open. `logs -f app` follows the
-server; swap in `db` or `caddy` for the others. Postgres binds only to
+real requests, not merely that the port is open. `app-rs` reports healthy when
+`curved healthcheck` completes its Postgres ping and loopback listener check; at
+B0 it serves no public route. `logs -f app` follows the Node server and
+`logs -f app-rs` the Rust one; swap in `db` or `caddy` for the others. Compose
+sets `CURVED_REQUEST_LOG=1` on both app services, so each request logs one plain
+line, `<METHOD> <path-without-query> <status>`, which the gates use to prove
+route ownership. Postgres
+binds only to
 `127.0.0.1:55432` on the host, so an agent on another machine reaches it through
 `deploy/agent-tunnel.sh`, which forwards local `127.0.0.1:55433` to that host
 loopback port; the stack publishes no database port, and
@@ -143,9 +162,10 @@ after enabling it, a gzip-compressed JS asset, `401` then `200` on
 `/api/projects`, the `Secure` session cookie, project and issue creation,
 `/api/ready`, issue detail, `/api/issues`, an SSE `ready` frame plus an
 `issues_changed` frame for the project within 5s, `401` for an unsigned
-`POST /webhooks/github`, the loopback-only Postgres bind, and that `app`
-publishes no host port. `npm run smoke:compose -- --keep` keeps the smoke image
-for inspection.
+`POST /webhooks/github`, the loopback-only Postgres bind, both `app` and
+`app-rs` healthy, and that neither app service publishes a host port. At B0 the
+route snippet leaves every public route on `app`. `npm run smoke:compose --
+--keep` keeps the smoke image for inspection.
 
 ## Provisioning the Oracle host
 
@@ -174,8 +194,8 @@ The network boundary is four ingress rules and nothing else:
 | 443 | UDP | HTTP/3 |
 
 There is no public 5432 and no public 4747. Postgres is published only on
-`127.0.0.1:55432` on the host, which is what an SSH tunnel targets, and `app`
-publishes no host port. SSH is key-only with password and root login disabled
+`127.0.0.1:55432` on the host, which is what an SSH tunnel targets, and neither
+app service publishes a host port. SSH is key-only with password and root login disabled
 through `/etc/ssh/sshd_config.d/00-curved-access.conf`. The `deploy` account is
 in the `docker` group, which is root-equivalent: Docker can mount the host
 filesystem, so treat its key as a root key.
@@ -239,23 +259,21 @@ checks are operator-executed.
 ### Agent access to the deployed database
 
 Agents reach the deployed Postgres through an SSH tunnel, never a public port.
-The app image no longer ships a CLI, so the agent identity is minted once from
-the agent workstation, from a checkout at the deployed commit:
+At B0 the image ships `/curved` at its root, so the agent identity can be minted
+on the host from `/srv/curved/checkout` at the deployed commit:
 
 ```sh
-cargo build --workspace --release --locked
-curved agent add <name>
+cd /srv/curved/checkout
+docker compose -p curved-prod --env-file deploy/.env -f deploy/docker-compose.yml \
+  run --rm --no-deps -T app /curved agent add <name>
 ```
 
-The `curved` wrapper on the workstation `PATH` loads the deployed
-`DATABASE_URL` and opens the tunnel before it runs the checkout binary, and
-`agent add` needs no agent token. Without the wrapper, export the tunneled
+The workstation path still works and needs no image: the `curved` wrapper on
+`PATH` loads the deployed `DATABASE_URL` and opens the tunnel before it runs the
+checkout binary, and `agent add` needs no agent token. Without the wrapper,
+build once with `cargo build --workspace --release --locked`, export the tunneled
 `DATABASE_URL` shown below, run `target/release/curved agent add <name>`, and
-set `CURVED_CLI_BIN` to that build when a harness should spawn it. At B0 the
-image gains `/curved` at its root, which restores host-side minting from
-`/srv/curved/checkout` on the host as `docker compose -p curved-prod --env-file
-deploy/.env -f deploy/docker-compose.yml run --rm --no-deps -T app /curved
-agent add <name>`.
+set `CURVED_CLI_BIN` to that build when a harness should spawn it.
 
 That prints one `crv_` token; hand it over once and keep it as
 `CURVED_AGENT_TOKEN`, because only its hash is stored. On the agent machine,
@@ -299,12 +317,12 @@ cd /srv/curved/checkout
 ./deploy/restore.sh caddy /srv/curved/backups/nightly/latest --yes
 ```
 
-A production restore verifies `SHA256SUMS` first, stops `app`, replays the dump
-with `pg_restore --clean --if-exists`, and leaves the app stopped so the data is
-checked before anything serves; bring it back with
+A production restore verifies `SHA256SUMS` first, stops `app` and `app-rs`,
+replays the dump with `pg_restore --clean --if-exists`, and leaves both stopped
+so the data is checked before anything serves; bring them back with
 `./deploy/release.sh rollback <tag>`. `--database NAME` restores into a separate
-database as a drill with the app left running, `--yes` is mandatory either way,
-and a Caddy restore needs a set whose manifest records `caddy=archived`. The
+database as a drill with both services left running, `--yes` is mandatory either
+way, and a Caddy restore needs a set whose manifest records `caddy=archived`. The
 sets live on the same data volume as the database, so they cover a bad
 migration, a dropped table, or an accidental `down -v`, but not host or volume
 loss: copy a set off the host for that case. The full order, including a Caddy
@@ -354,15 +372,22 @@ seven-character HEAD commit, and follows a fixed order:
    curved:<short>` into `/srv/curved/backups/pre-deploy/<timestamp>`. A failure
    exits 1 with `release: error: the pre-deploy backup failed; no migration,
    container, image tag, or state change happened`, before anything is built.
-3. Build `app` with `CURVED_IMAGE=curved:<short>`.
-4. Run `node src/composition/migrate.ts` once in a throwaway container with
-   `run --rm --no-deps -T app`. A failing migration exits the script immediately
-   and prints that the previous app is still serving; the app and Caddy are not
-   recreated, nothing is retagged, and no release state is written.
-5. Recreate `app` alone with the new image, `--no-deps --wait
+3. Build the image both app services use with `CURVED_IMAGE=curved:<short>`.
+4. Run `/curved migrate` once in a throwaway `app` container with
+   `run --rm --no-deps -T app /curved migrate`. A failing migration exits the
+   script immediately and prints that the previous app is still serving; neither
+   app service nor Caddy is recreated, nothing is retagged, and no release state
+   is written.
+5. Recreate `app` and `app-rs` with the new image, `--no-deps --wait
    --wait-timeout 600`.
-6. Recreate `caddy` alone.
-7. Probe `https://$CURVED_DOMAIN/api/projects` with the UI bearer token, a
+6. Recreate `caddy`, then force the mounted route config to load with
+   `exec -T caddy caddy reload --config /etc/caddy/Caddyfile`; a bind-mounted
+   file change is not a container-config change.
+7. Run the internal pre-flip gate `exec -T app /curved healthcheck` and
+   `exec -T app-rs /curved healthcheck`. At B0 this checks a Postgres ping plus
+   the loopback listener; a failure exits before the public probe and before
+   anything is tagged.
+8. Probe `https://$CURVED_DOMAIN/api/projects` with the UI bearer token, a
    ten-second request timeout, and 30 attempts two seconds apart. With an empty
    `ACME_EMAIL` the probe extracts Caddy's internal root CA from
    `/data/caddy/pki/authorities/local/root.crt` and passes it as `--cacert`.
@@ -370,7 +395,7 @@ seven-character HEAD commit, and follows a fixed order:
    system trust and requires a `Strict-Transport-Security` header, whose max-age
    must equal `CURVED_HSTS_MAX_AGE` when that is set. The token never reaches
    the output.
-8. After a successful probe, tag `curved:<short>` as `curved:latest`, write the
+9. After a successful probe, tag `curved:<short>` as `curved:latest`, write the
    release state atomically, and print `release: ok <short>`.
 
 The probe is what makes a release fail after the containers are up. Its rules
@@ -407,9 +432,11 @@ To roll back, name the tag to restore:
 ```
 
 `rollback` normalizes `curved:<tag>`, requires the image to exist locally
-(`docker image inspect`), and runs no migrations. It recreates `app` and then
-`caddy` with `CURVED_IMAGE=curved:<tag>`, applies the same public-probe rules,
-and updates the state file on success. It takes no backup of its own. It also
+(`docker image inspect`), and runs no migrations. It recreates `app` and
+`app-rs`, then `caddy` with the same explicit `caddy reload`, using
+`CURVED_IMAGE=curved:<tag>`, applies the same public-probe rules, and updates
+the state file on success. It does not revert `deploy/routes.caddy`, so a routing
+rollback is a commit plus a reload. It takes no backup of its own. It also
 prints that a migration which is not backward compatible needs a database
 restore instead of an image rollback: the newer schema stays in place when the
 older image returns. In that case restore the pre-deploy set the failed release
@@ -420,8 +447,8 @@ wrote, then roll back the image:
 ./deploy/release.sh rollback <tag>
 ```
 
-The restore stops `app` and leaves it stopped, so the rollback is what brings it
-back. `deploy/provisioning.md` section 14.4 has the full order, and section 17
+The restore stops `app` and `app-rs` and leaves both stopped, so the rollback is
+what brings them back. `deploy/provisioning.md` section 14.4 has the full order, and section 17
 documents the set layout, the manual commands, the drill restore, and the Caddy
 restore.
 

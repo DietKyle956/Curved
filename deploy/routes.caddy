@@ -1,0 +1,13 @@
+# Route ownership map, imported by deploy/Caddyfile.
+#
+# This snippet is the single route table: add one handle block per native slice,
+# most-specific first (nested prefixes before broader ones, /api/events before
+# /api/*), and keep a bare handle last as the default owner. A flip is a change
+# here plus `caddy reload`; rollback is the previous revision of this file plus
+# a reload.
+#
+# B0: no prefix is public on the Rust service yet, so the Node app owns every
+# request. The Rust service is reachable only on the compose network.
+handle {
+	reverse_proxy {$APP_UPSTREAM}
+}

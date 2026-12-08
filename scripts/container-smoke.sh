@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Production image contract gate: boot the local development Postgres, build
-# the image from `.`, run it against the local `curved` database, and assert
-# that the runtime serves the SPA, enforces the UI token, migrates, runs as a
-# non-root user, and ships only the runtime files. Every container is removed
-# on exit; the image is removed unless `--keep` is given.
+# the image from `.`, run the Node server from it against the local `curved`
+# database, and assert that it serves the SPA, enforces the UI token, and ships
+# only the runtime files. The same image must also provide the `/curved`
+# entrypoints (migrate, version, and the default `serve`) and run as a non-root
+# user. Every container is removed on exit; the image is removed unless
+# `--keep` is given.
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -146,12 +148,14 @@ fi
 container="curved-smoke-$$"
 base_url="http://127.0.0.1:$port"
 printf 'container-smoke: starting %s on %s\n' "$container" "$base_url"
+# The image default command is `/curved serve`, which answers 404 at B0; run
+# the Node server explicitly while it owns the SPA and API.
 docker run --detach --rm --name "$container" --network=host \
   "${platform_args[@]}" \
   --env "DATABASE_URL=$DATABASE_URL" \
   --env "PORT=$port" \
   --env "CURVED_UI_TOKEN=$UI_TOKEN" \
-  "$IMAGE" >/dev/null
+  "$IMAGE" node src/composition/server.ts >/dev/null
 
 ready=0
 for _ in $(seq 1 "$READY_TIMEOUT_SECONDS"); do
@@ -196,30 +200,62 @@ printf 'container-smoke: PASS authenticated GET /api/projects is 200 with projec
 printf 'container-smoke: checking migrations inside the image\n'
 if ! migrate_output="$(docker run --rm "${platform_args[@]}" --network=host \
   --env "DATABASE_URL=$DATABASE_URL" \
-  "$IMAGE" node src/composition/migrate.ts 2>&1)"; then
+  "$IMAGE" /curved migrate 2>&1)"; then
   printf '%s\n' "$migrate_output" >&2
-  fail "migration run inside the image failed"
+  fail "/curved migrate inside the image failed"
 fi
 if ! printf '%s' "$migrate_output" | grep -q 'already up to date'; then
   printf '%s\n' "$migrate_output" >&2
-  fail "migration run did not report 'already up to date'"
+  fail "/curved migrate did not report 'already up to date'"
 fi
-printf 'container-smoke: PASS migrations report already up to date\n'
+printf 'container-smoke: PASS /curved migrate reports already up to date\n'
 
-uid="$(docker run --rm "${platform_args[@]}" "$IMAGE" id -u)"
-uid="${uid//[[:space:]]/}"
-[ "$uid" != "0" ] || fail "container runs as root (uid 0)"
-printf 'container-smoke: PASS container runs as non-root (uid %s)\n' "$uid"
+printf 'container-smoke: checking /curved version inside the image\n'
+version_status=0
+version_output="$(docker run --rm "${platform_args[@]}" "$IMAGE" /curved version 2>&1)" \
+  || version_status=$?
+if [ "$version_status" -ne 0 ]; then
+  printf '%s\n' "$version_output" >&2
+  fail "/curved version exited $version_status"
+fi
+if ! printf '%s\n' "$version_output" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\+[0-9a-z]+$'; then
+  printf '%s\n' "$version_output" >&2
+  fail "/curved version did not print a version line"
+fi
+printf 'container-smoke: PASS /curved version reports %s\n' "$version_output"
+
+printf 'container-smoke: checking the default command runs /curved serve\n'
+serve_status=0
+serve_output="$(docker run --rm "${platform_args[@]}" "$IMAGE" 2>&1)" || serve_status=$?
+if [ "$serve_status" -ne 1 ]; then
+  printf '%s\n' "$serve_output" >&2
+  fail "the default command exited $serve_status without CURVED_UI_TOKEN (expected 1)"
+fi
+if ! printf '%s' "$serve_output" \
+  | grep -Fq 'CURVED_UI_TOKEN is required to start the HTTP server'; then
+  printf '%s\n' "$serve_output" >&2
+  fail "the default command did not reject a missing CURVED_UI_TOKEN"
+fi
+printf 'container-smoke: PASS default command runs /curved serve and requires CURVED_UI_TOKEN\n'
+
+user="$(docker inspect --format '{{.Config.User}}' "$IMAGE")"
+user="${user//[[:space:]]/}"
+case "$user" in
+  ""|"0"|"root"|"0:"*|"root:"*)
+    fail "image config user is '${user:-empty}' (expected a non-root user)"
+    ;;
+esac
+printf 'container-smoke: PASS image config user is %s\n' "$user"
 
 if ! docker run --rm "${platform_args[@]}" "$IMAGE" sh -c '
 set -e
-for path in /app/.env /app/.env.example /app/test /app/scripts /app/docker-compose.yml /app/.github /app/deploy /app/Caddyfile /app/Dockerfile; do
+for path in /app/.env /app/.env.example /app/test /app/scripts /app/docker-compose.yml /app/.github /app/deploy /app/Caddyfile /app/Dockerfile /app/Cargo.toml /app/Cargo.lock /app/crates /app/xtask; do
   if [ -e "$path" ]; then
     printf "unexpected %s in image\n" "$path" >&2
     exit 1
   fi
 done
-for path in /app/web/dist/index.html /app/migrations/0001_projects.sql; do
+for path in /curved /app/web/dist/index.html /app/migrations/0001_projects.sql; do
   if [ ! -e "$path" ]; then
     printf "missing %s in image\n" "$path" >&2
     exit 1

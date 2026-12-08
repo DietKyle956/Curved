@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import pg from "pg";
-import { runMigrations } from "../../../src/adapters/postgres/migrate.ts";
+import { runCli } from "./command.ts";
 
 /** A throwaway database owned by one parity case. */
 export interface ParityDatabase {
@@ -89,6 +89,23 @@ export function parityDatabaseName(label?: string): string {
 }
 
 /**
+ * Applies every migration through the Rust binary's `migrate` subcommand
+ * (`CURVED_CLI_BIN`, default `target/release/curved`). The Node runner was
+ * retired in CRV-39; only the exit status is contract, never stdout.
+ */
+async function migrateParityDatabase(database: ParityDatabase): Promise<void> {
+  const result = await runCli(["migrate"], {
+    env: { DATABASE_URL: database.url },
+    timeoutMs: 120_000,
+  });
+  if (result.code !== 0) {
+    throw new Error(
+      `curved migrate failed for ${database.name} with exit ${String(result.code)}\n${result.stderr.trimEnd()}`,
+    );
+  }
+}
+
+/**
  * Creates the database on the TEST_DATABASE_URL server and returns its URL.
  * No migrations are applied here; migration is opt-in for empty fixtures.
  */
@@ -123,7 +140,7 @@ async function createParityDatabaseNamed(
   }
 
   try {
-    await runMigrations({ databaseUrl });
+    await migrateParityDatabase(database);
   } catch (error) {
     await dropParityDatabase(database).catch(() => undefined);
     throw error;

@@ -10,6 +10,8 @@ curved-application = { workspace = true }
 curved-domain = { workspace = true }
 curved-crypto = { workspace = true }
 curved-github = { workspace = true }
+axum = { workspace = true }
+tokio = { workspace = true }
 
 [lints]
 workspace = true

@@ -92,9 +92,10 @@ with an optional sanitized label appended. The helpers in
 start with `curved_parity_`, so the default `curved` and `curved_test`
 databases are never touched.
 
-- New databases are migrated with the Node migration runner unless a group asks
-  for an empty schema; the `migrate` CLI case does, so it can record the first
-  run.
+- New databases are migrated with the Rust `curved migrate` binary through the
+  parity CLI driver (`CURVED_CLI_BIN`, default `target/release/curved`) unless a
+  group asks for an empty schema; the `migrate` CLI case does, so it can record
+  the first run.
 - `resetParityDatabase` truncates every public table except
   `schema_migrations` with `RESTART IDENTITY CASCADE`, so sequences restart and
   the migration ledger stays.

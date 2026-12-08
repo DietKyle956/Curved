@@ -17,6 +17,19 @@ The product constraints themselves (status machine, one active claim per agent
 per project, append-only history) are in `AGENTS.md` and `initial_idea.md`. This file is about
 where their implementation lives.
 
+B0 transition state: the production stack runs two backend processes from one
+image while route ownership moves to Rust. `app` still runs the Node server and
+owns every public route; `app-rs` runs `curved serve`, a real listener that
+answers 404 to every request at B0. Schema setup belongs to the Rust workspace:
+`crates/curved-postgres/src/migrate.rs` owns the embedded runner, the
+`schema_migrations` ledger SQL, and `MIGRATION_LOCK_KEY`, and
+`crates/curved-composition/src/migrate.rs` is the `curved migrate` entrypoint.
+Releases run it once in a one-shot container before either app service restarts
+(`deploy/release.sh`), so the deleted Node runner and its entrypoint
+(`src/adapters/postgres/migrate.ts`, `src/composition/migrate.ts`) are not on
+any deployment path. The layering rules below are unchanged and still govern
+the Node tree until each route's cutover slice moves it to Rust.
+
 ## 1. Layers and the dependency rule
 
 Dependencies point inward. Always.
@@ -31,9 +44,9 @@ composition roots ->  adapters + application + domain
 |---|---|---|---|
 | Domain | Pure rules and types: status contract, transition graph, actor matrix, claim policy, validation, key parsing, feature status graph, domain errors, shared record types | Nothing but TypeScript and other domain modules | `src/domain/` (`status.ts`, `transition.ts`, `actors.ts`, `claim.ts`, `move-policy.ts`, `validation.ts`, `keys.ts`, `features.ts`, `errors.ts`, `types.ts`, `spec.ts`) |
 | Application | Use cases, ports, transaction boundaries, authorization sequencing, error translation policy, the issue read model, the `EventHub` port | Domain and its own ports | `src/application/` (`ports.ts`, `projects.ts`, `issues.ts`, `issue-read-model.ts`, `features.ts`, `agents.ts`, `queue.ts`, `blocking.ts`, `comments.ts`, `labels.ts`, `relations.ts`, `github.ts`, `sessions.ts`, `passkeys.ts`) |
-| Outbound adapters | Implement ports: Postgres repositories, the pool and pg error helpers, the migration runner, the LISTEN event hub, token codec, constant-time comparison | Domain; application (ports and use cases) | `src/adapters/postgres/` (`ports.ts`, `pool.ts`, `migrate.ts`, `event-hub.ts`, `repositories/`: `projects.ts`, `features.ts`, `issues.ts`, `issue-events.ts`, `issue-meta.ts`, `agents.ts`, `labels.ts`, `relations.ts`, `passkeys.ts`, `passkey-challenges.ts`, `auth-sessions.ts`), `src/adapters/token-codec.ts`, `src/adapters/timing-safe.ts` |
+| Outbound adapters | Implement ports: Postgres repositories, the pool and pg error helpers, the LISTEN event hub, token codec, constant-time comparison | Domain; application (ports and use cases) | `src/adapters/postgres/` (`ports.ts`, `pool.ts`, `event-hub.ts`, `repositories/`: `projects.ts`, `features.ts`, `issues.ts`, `issue-events.ts`, `issue-meta.ts`, `agents.ts`, `labels.ts`, `relations.ts`, `passkeys.ts`, `passkey-challenges.ts`, `auth-sessions.ts`), `src/adapters/token-codec.ts`, `src/adapters/timing-safe.ts` |
 | Inbound adapters | Translate external formats: HTTP routing plus cookies, the Node request/response bridge, MCP schemas plus results, GitHub signature verification, SSE frames, static SPA files | Domain; application (ports and use cases); sanctioned peer adapters only | `src/adapters/http/` (`app.ts`, `transport.ts`, `auth.ts`, `errors.ts`, `webhook.ts`), `src/adapters/mcp/` (`server.ts`, `tools.ts`), `src/adapters/github/` (`signature.ts`, `payload.ts`), `src/adapters/sse/stream.ts`, `src/adapters/static/spa.ts` |
-| Composition roots | Read environment, create the pool and the event hub, construct adapters, wire ports into use cases, own shutdown | Everything inward | `src/composition/` (`config.ts`, `server.ts`, `mcp.ts`, `migrate.ts`) |
+| Composition roots | Read environment, create the pool and the event hub, construct adapters, wire ports into use cases, own shutdown | Everything inward | `src/composition/` (`config.ts`, `server.ts`, `mcp.ts`) |
 
 Server tree:
 
@@ -55,7 +68,7 @@ src/
     queue.ts  comments.ts  blocking.ts  labels.ts  relations.ts  github.ts
     sessions.ts  passkeys.ts
   adapters/
-    postgres/             ports.ts  pool.ts  migrate.ts  event-hub.ts
+    postgres/             ports.ts  pool.ts  event-hub.ts
                           repositories/*.ts
     token-codec.ts        timing-safe.ts
     http/                 app.ts  transport.ts  auth.ts  errors.ts
@@ -64,7 +77,7 @@ src/
     github/               signature.ts  payload.ts
     sse/                  stream.ts
     static/               spa.ts
-  composition/            config.ts  server.ts  mcp.ts  migrate.ts
+  composition/            config.ts  server.ts  mcp.ts
 ```
 
 Adjacent transfers are disambiguated explicitly:
@@ -72,12 +85,13 @@ Adjacent transfers are disambiguated explicitly:
 - `src/adapters/http/transport.ts` owns the Node request/response bridge
   (`toRequest`, `writeResponse`, `streamEventStream`) plus
   `createNodeServer(app)`; `src/composition/server.ts` only wires it.
-- `src/adapters/postgres/migrate.ts` owns the migration runner, the ledger SQL,
-  and `MIGRATION_LOCK_KEY` (727274), exporting
-  `runMigrations({ databaseUrl, migrationsDir? })`. It never reads config.
-  `src/composition/migrate.ts` is only the process entrypoint: load config, call
-  the runner, print `applied <version>` lines or `already up to date`, set the
-  exit code.
+- Schema setup is not in this tree. `crates/curved-postgres/src/migrate.rs`
+  owns the embedded migration runner, the `schema_migrations` ledger SQL, and
+  `MIGRATION_LOCK_KEY` (727274), and `crates/curved-composition/src/migrate.rs`
+  is the `curved migrate` entrypoint. It never reads the HTTP config. The Node
+  runner and its entrypoint were deleted at B0, and `deploy/release.sh` runs
+  `/curved migrate` once in a one-shot `app` container before either app
+  service restarts.
 - `src/adapters/postgres/ports.ts` owns the `bindPorts` per-transaction factory
   and the `createPorts` aggregate factory; `src/adapters/postgres/pool.ts` owns
   the pool, `Db`/`Database`/`createDatabase`, and `pgErrorCode`/
@@ -222,7 +236,7 @@ Completed path mapping:
 |---|---|
 | `src/db.ts` | `src/adapters/postgres/pool.ts` (pool, transactions, `pgErrorCode`, `pgErrorConstraint`) plus `src/adapters/postgres/ports.ts` |
 | `src/config.ts` | `src/composition/config.ts` (`loadConfig`, `Config`) |
-| `src/migrate.ts` | `src/adapters/postgres/migrate.ts` (runner, ledger SQL, lock) plus `src/composition/migrate.ts` (entrypoint) |
+| `src/migrate.ts` | `crates/curved-postgres/src/migrate.rs` (runner, ledger SQL, lock) plus `crates/curved-composition/src/migrate.rs` (entrypoint); the intermediate `src/adapters/postgres/migrate.ts` and `src/composition/migrate.ts` were deleted at B0 |
 | `src/server.ts` | `src/composition/server.ts` plus `src/adapters/http/transport.ts` |
 | `src/cli.ts` | `crates/curved-cli/` (argv parsing, help, output) plus `crates/curved-composition/`; the TypeScript CLI the mapping first named was deleted in the Phase A cutover |
 | `src/mcp/` | `src/adapters/mcp/` plus `src/composition/mcp.ts` |
@@ -400,7 +414,7 @@ SQL invariants preserved literally:
 | Row lock by key (`select i.id, i.key, p.key as project_key, i.status, i.is_spec, i.claimed_by, i.blocked_reason from issues i join projects p on p.id = i.project_id where i.key = $1 for update of i`), locking only the issue row (`of i`) | `IssueRepository.lockByKey` in `src/adapters/postgres/repositories/issues.ts`, used by `moveIssue`, `submitForReview`, `releaseClaim`, `blockIssue`, and `unblockIssue` |
 | Candidate selection with `for update of i skip locked` | `IssueRepository.lockClaimCandidate` in `src/adapters/postgres/repositories/issues.ts`, called by `claimNext` in `src/application/queue.ts` |
 | Advisory lock keyed by agent: `pg_advisory_xact_lock(727275, hashtext($1))` | `AgentRepository.acquireClaimLock` in `src/adapters/postgres/repositories/agents.ts`, called by `claimNext` in `src/application/queue.ts` |
-| Migration lock: `pg_advisory_lock(727274)` shared by every runner against one database | `src/adapters/postgres/migrate.ts` (`MIGRATION_LOCK_KEY`) |
+| Migration lock: `pg_advisory_lock(727274)` shared by every runner against one database | `crates/curved-postgres/src/migrate.rs` (`MIGRATION_LOCK_KEY`) |
 | Claim fence: unique partial index `issues_one_active_claim_per_agent_project` on `(claimed_by, project_id)` where `status in (in_progress, in_review)` and `claimed_by is not null` | `migrations/0013_claim_per_project.sql`, which drops `issues_one_active_claim_per_agent` from `migrations/0003_agents.sql` |
 | Meta batching: at most two statements, one for labels and one for relations | `IssueMetaRepository.loadForIds` in `src/adapters/postgres/repositories/issue-meta.ts` |
 | Listing budget: one row query plus those two meta statements for a non-empty page | `listIssues` in `src/application/issues.ts`; the empty-project existence check is a separate fallback, not part of the hot path |
@@ -594,7 +608,7 @@ with it and keeps asserting the same code, message, or state.
 | SSE and the event hub | `test/sse.test.ts`, `test/event-hub.test.ts` with a real hub against Postgres | `ready`/`issues_changed`/`ping` frames, cookie-only stream auth, one LISTEN client shared by subscribers, subscription release on cancel, and feature insert/update notifications reaching the same channel (proven by `test/feature-persistence.test.ts`) |
 | Spawned CLI | `test/parity/cli.test.ts` replays the frozen golden corpus through the Rust `curved` binary selected by `CURVED_CLI_BIN` (default `target/release/curved`) as a child process | argv parsing, output, exit codes, agent token handling |
 | Spawned MCP stdio process | `test/mcp.test.ts` runs `src/composition/mcp.ts` through `StdioClientTransport` | Tool schemas, agent resolution from `CURVED_AGENT_TOKEN`, results and error results |
-| Raw-SQL invariant proofs | `test/events.test.ts` and `test/comments.test.ts` assert SQLSTATE `23001` on UPDATE and DELETE of `issue_events`; `test/projects.test.ts` proves the same DELETE still fails outside the project-delete path; `test/migrate.test.ts` proves concurrent migration runs apply each file once | Database-enforced invariants that no TypeScript test can prove |
+| Raw-SQL invariant proofs | `test/events.test.ts` and `test/comments.test.ts` assert SQLSTATE `23001` on UPDATE and DELETE of `issue_events`; `test/projects.test.ts` proves the same DELETE still fails outside the project-delete path; `crates/curved-testing/tests/migrate.rs` proves the embedded runner applies each file once and the schema catalog matches the checked-in golden | Database-enforced invariants that no TypeScript test can prove |
 | Import direction | `test/architecture.test.ts` spawns `scripts/check-architecture.mjs` | The repository passes the nine import rules and the contract-declaration rule; seven fixture trees fail: application -> adapter, domain -> `pg`, web ui -> adapter, web application -> adapter, web domain -> a backend module (a general one and the backend project key contract), and a shared-symbol redeclaration (section 9). This is a gate, not behavior coverage |
 
 Additional rules:
@@ -708,8 +722,8 @@ re-export of a contract symbol is allowed.
 
 The `pg` rule is scoped to production code under `src/**`; `test/` is outside
 the walk. The test tree's pg-error assertions import `pgErrorCode` and
-`pgErrorConstraint` from `src/adapters/postgres/pool.ts`, and `test/migrate.test.ts`
-and the event suites keep their raw SQLSTATE assertions.
+`pgErrorConstraint` from `src/adapters/postgres/pool.ts`, and the event suites
+keep their raw SQLSTATE assertions.
 
 Composition roots are exempt by construction: `src/composition/**` may import any
 inward layer, and that is the only place allowed to read `process.env` and

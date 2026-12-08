@@ -5,7 +5,7 @@ shape, and the cutover runbook. No implementation code; the one Rust enum is
 illustrative.
 
 Non-negotiable: the Postgres schema, `schema_migrations` ledger, migration filenames,
-and advisory lock keys stay identical (`src/adapters/postgres/migrate.ts:7,74,83`);
+and advisory lock keys stay identical (`crates/curved-postgres/src/migrate.rs:19,21-27,83-111`);
 the HTTP contract the SPA consumes stays identical; the env-var contract including
 token hashing stays identical; Caddy remains the only TLS edge and `/api/events`
 stays unbuffered (`deploy/Caddyfile:21-25`).
@@ -18,7 +18,7 @@ directory without overriding already-set variables (`src/composition/config.ts:1
 ### 1.1 Application variables (server, CLI, MCP, migrate)
 | Variable | Default | Required | Validation / semantics | Read by |
 |---|---|---|---|---|
-| `DATABASE_URL` | `postgres://curved:curved@127.0.0.1:55432/curved` | Yes in production (Compose always sets it) | Passed to `pg` unchanged | server `src/composition/server.ts:17`, CLI `src/composition/cli.ts:15`, MCP `src/composition/mcp.ts:13`, migrate `src/adapters/postgres/migrate.ts:7` |
+| `DATABASE_URL` | `postgres://curved:curved@127.0.0.1:55432/curved` | Yes in production (Compose always sets it) | Passed to `pg` unchanged | server `src/composition/server.ts:17`, CLI `src/composition/cli.ts:15`, MCP `src/composition/mcp.ts:13`, migrate `crates/curved-postgres/src/migrate.rs:18-19` |
 | `TEST_DATABASE_URL` | `.../curved_test` | No | None | tests only |
 | `PORT` | `4747` | No | Integer 1-65535, else throw (`src/composition/config.ts:26-35`) | server `src/composition/server.ts:33`; new Rust healthcheck |
 | `CURVED_UI_TOKEN` | `""` | Server yes: empty prints to stderr and exits 1 (`src/composition/server.ts:10-15`); Compose requires it (`deploy/docker-compose.yml:38`); CLI/MCP do not require it | SHA-256 then constant-time compare (`src/adapters/http/auth.ts:140`, `src/adapters/timing-safe.ts:8-11`) | server auth, `POST /api/session`, Compose healthcheck, release probe, rotate workflow |
@@ -30,6 +30,7 @@ directory without overriding already-set variables (`src/composition/config.ts:1
 | `CURVED_DOMAIN` | `""` app; Compose `localhost` (`deploy/docker-compose.yml:41`) | No | Only derives WebAuthn origins when that list is unset (`src/composition/config.ts:61-64`) | server fallback, Caddy `deploy/Caddyfile:11`, release probe, rotate |
 | `NODE_ENV` | `production` (`Dockerfile:18`) | No | Node-only | Node runtime; the Vite build reads no app var (relative `/api` URLs) |
 | `RUST_LOG` (new) | `info` | No | tracing filter | Rust server/CLI/MCP |
+| `CURVED_REQUEST_LOG` (new) | unset/off | No | `1` logs one plain stdout line per request: `<METHOD> <path-without-query> <status>` | Rust `serve`; Compose sets `1` on both app services |
 | `CURVED_WEB_DIST` (new) | embedded SPA | No | Dev-only path override | Rust server |
 
 ### 1.2 Compose, edge, scripts, CI
@@ -48,6 +49,7 @@ directory without overriding already-set variables (`src/composition/config.ts:1
 | `CURVED_DEPLOY_HOST`/`_USER`/`CURVED_SSH_IDENTITY`/`CURVED_SSH_KNOWN_HOSTS` | none / `deploy` (`deploy/agent-tunnel.sh:25-28`) | tunnel, preflight |
 | `CURVED_TUNNEL_LOCAL_PORT` / `_REMOTE_PORT` | `55433` / `55432` (`deploy/agent-tunnel.sh:29-30`) | tunnel |
 | `SMOKE_PORT` | free port (`scripts/container-smoke.sh:91-101`) | container smoke |
+| `APP_UPSTREAM` / `APP_RS_UPSTREAM` | `app:4747` / `app-rs:4747` | Caddy's import of `deploy/routes.caddy`; acceptance points both at its local ports |
 | `DATABASE_URL`, `TEST_DATABASE_URL` | repo defaults | CI verify job (`.github/workflows/verify.yml:48-49`) |
 | `CURVED_BIN` (new) | `target/release/curved` | acceptance runner after the CLI swap |
 
@@ -87,7 +89,7 @@ default 10 s stop grace.
 | Clean SIGINT/SIGTERM | 0 | `src/composition/server.ts:62` |
 | Missing UI token | 1 | `src/composition/server.ts:10-15` |
 | Invalid config / bind error | 1 | `src/composition/config.ts:26-116`, `src/composition/server.ts:74-78` |
-| Migration failure | 1; previous app still serves | `src/composition/migrate.ts:23-24`, `deploy/release.sh:382-386` |
+| Migration failure | 1; previous app still serves | `crates/curved-postgres/src/migrate.rs:113-139`, `deploy/release.sh` |
 | CLI command / usage error | 1 / 2 | `docs/cli.md:5-6` |
 | Healthcheck (new) | 0 healthy, 1 unhealthy | replaces the Node probe |
 
@@ -102,13 +104,21 @@ over stdin (`.github/workflows/rotate-ui-token.yml:99`).
 
 ## 3. Current container and deployment surface
 ### 3.1 Image
-`Dockerfile` is a two-stage `node:26-slim` build (`:3,16`): `npm ci` (`:7`), copy
-`web`/`src` (`:10-11`), `npm run build:web` (`:13`), `npm prune --omit=dev` (`:14`);
-runtime copies `package.json`, `node_modules`, `src`, `web/dist`, `migrations`
-(`:20-24`), runs as `USER node` (`:26`), exposes 4747 (`:27`), and runs
-`node src/composition/server.ts` (`:28`). `.dockerignore` excludes `web/dist`,
-`.env`, tests, scripts, deploy assets (`:2,5,8-12`), so the SPA must be built in the
-image. The SPA root defaults to `resolve(process.cwd(), "web/dist")`
+At B0 `Dockerfile` gains a Rust builder and a web stage beside the existing Node
+runtime. A `web` stage on `node:26-slim` runs `npm ci` and `npm run build:web`; a
+`rust` stage installs the musl target selected from Docker's `TARGETARCH`
+(`amd64` -> `x86_64-unknown-linux-musl`, `arm64` ->
+`aarch64-unknown-linux-musl`) and builds `/curved` with
+`cargo build --release --locked --target <triple>`; the binary uses `rustls` and
+embeds `migrations/` at compile time. The runtime stage stays `node:26-slim` for
+the transition: it copies `package.json`, the production `node_modules`, `src`,
+`migrations`, `web/dist` (built by the web stage for the Node SPA), and the Rust
+binary at `/curved`, and runs as the non-root `node` user. It has no
+`ENTRYPOINT` and `CMD ["/curved","serve"]`; the Node `app` service overrides the
+command with `node src/composition/server.ts`, and `app-rs` uses the default.
+`.dockerignore` excludes `web/dist`, `.env`, tests, scripts, deploy assets
+(`:2,5,8-12`), so the SPA must be built in the image. B11 drops the Node stages
+and switches the runtime to distroless with the same `CMD`. The SPA root defaults to `resolve(process.cwd(), "web/dist")`
 (`src/adapters/http/app.ts:305`), i.e. `/app/web/dist`; cache headers are
 `immutable` for `assets/` and `no-cache` otherwise (`src/adapters/static/spa.ts:25-29`), missing build
 returns 503 (`src/adapters/static/spa.ts:84-85`).
@@ -117,13 +127,16 @@ returns 503 (`src/adapters/static/spa.ts:84-85`).
 | Service | Facts |
 |---|---|
 | `db` | `postgres:18-alpine`, loopback-only `127.0.0.1:${CURVED_DB_PORT:-55432}`, `pg_isready` health (`deploy/docker-compose.yml:9-25`) |
-| `app` | builds root Dockerfile, depends on `db` healthy, env 1.1, command `sh -c "node migrate && exec node server"` (`deploy/docker-compose.yml:44-47`), no host ports, exposes 4747, token-gated `/api/projects` healthcheck via `node -e fetch(...)` (`deploy/docker-compose.yml:52-61`) |
-| `caddy` | `caddy:2.10-alpine`, depends on `app` healthy (`deploy/docker-compose.yml:66-68`), ports 76-79, mounts `deploy/Caddyfile` read-only plus data/config volumes (`deploy/docker-compose.yml:80-83`) |
+| `app` | same image tag, depends on `db` healthy, env 1.1, command `node src/composition/server.ts` (no inline migration), no host ports, exposes 4747, token-gated `/api/projects` healthcheck via `node -e fetch(...)` (`deploy/docker-compose.yml:52-61`) |
+| `app-rs` | same image tag and env as `app`, default `CMD /curved serve`, depends on `db` healthy, no host ports, exposes 4747, `["CMD","/curved","healthcheck"]` probe (B0: database ping plus listener) |
+| `caddy` | `caddy:2.10-alpine`, depends on both `app` and `app-rs` healthy, ports 76-79, mounts `deploy/Caddyfile` and `deploy/routes.caddy` read-only plus data/config volumes, receives `APP_UPSTREAM` and `APP_RS_UPSTREAM` |
 
 Caddy contract: `tls {$ACME_EMAIL:internal}` (`deploy/Caddyfile:12`); HSTS only when the
 env var is non-empty (`:14-15`); compression except `/api/events` (`:18-19`);
-dedicated SSE route with `flush_interval -1` (`:21-25`); default
-`reverse_proxy app:4747` (`:28-30`). Rust must listen on 4747 and emit
+dedicated SSE route with `flush_interval -1` (`:21-25`); the snippet import and
+default `reverse_proxy {$APP_UPSTREAM:app:4747}`. At B0 `deploy/routes.caddy` has
+only the fallback handle, so every public route stays on `app`. Rust must listen
+on 4747 and emit
 `text/event-stream` with `cache-control: no-cache, no-transform` and
 `x-accel-buffering: no` (`src/adapters/sse/stream.ts:137-139`), a `ready` frame, `issues_changed`
 frames, and a 25 s `ping` (`src/adapters/sse/stream.ts:4,6-7,123-125`).
@@ -133,21 +146,25 @@ frames, and a 25 s `ping` (`src/adapters/sse/stream.ts:4,6-7,123-125`).
 |---|---|---|
 | 1 | `up -d --wait db` | `deploy/release.sh:367` |
 | 2 | pre-deploy backup; failure aborts before build/migrate/tag | `deploy/release.sh:371-374` |
-| 3 | `compose build app` | `deploy/release.sh:377` |
-| 4 | one-shot `run --rm --no-deps -T app node src/composition/migrate.ts` | `deploy/release.sh:382-386` |
-| 5 | recreate `app`, wait healthy | `deploy/release.sh:389` |
-| 6 | recreate/reload `caddy` | `deploy/release.sh:393` |
-| 7 | probe `https://$DOMAIN/api/projects` with the bearer; internal CA via `--cacert`, ACME requires HSTS | `deploy/release.sh:260-366` |
-| 8 | tag `curved:latest`, atomically write `tag`/`sha`/`at` state | `deploy/release.sh:399-401`, `:232-246` |
+| 3 | build the app image `curved:<short>`, served by both app services | `deploy/release.sh:377` |
+| 4 | one-shot `run --rm --no-deps -T app /curved migrate` | `deploy/release.sh` step 5 |
+| 5 | recreate `app` and `app-rs`, wait both healthy | `deploy/release.sh` step 6 |
+| 6 | recreate `caddy`, then `exec -T caddy caddy reload --config /etc/caddy/Caddyfile` | `deploy/release.sh` step 7 |
+| 7 | internal pre-flip gate: `exec -T app /curved healthcheck` and `exec -T app-rs /curved healthcheck` | `deploy/release.sh` step 8 |
+| 8 | probe `https://$DOMAIN/api/projects` with the bearer; internal CA via `--cacert`, ACME requires HSTS | `deploy/release.sh:260-366` |
+| 9 | tag `curved:latest`, atomically write `tag`/`sha`/`at` state | `deploy/release.sh:399-401`, `:232-246` |
 
-Rollback normalizes `curved:<tag>`, requires the image locally, recreates `app` and
-`caddy`, runs no migrations and no backup, and warns that an incompatible migration
-needs a database restore (`deploy/release.sh:405-430`, warning `:418`). The state file
-defaults outside the checkout so `git reset --hard` cannot erase it (`:47`).
+Rollback normalizes `curved:<tag>`, requires the image locally, recreates `app`
+and `app-rs`, then `caddy` with the same explicit `caddy reload`, runs no
+migrations and no backup, and warns that an incompatible migration needs a
+database restore (`deploy/release.sh:405-430`, warning `:418`). It does not
+revert `deploy/routes.caddy`. The state file defaults outside the checkout so
+`git reset --hard` cannot erase it (`:47`).
 
 Recovery is Node-free: `deploy/backup.sh` uses `docker compose`, `pg_dump -Fc`, `tar`,
-`flock`, `sha256sum` (`deploy/backup.sh:207-208,282-300`); `deploy/restore.sh` stops `app` by
-name (`:248`), runs `pg_restore --clean --if-exists` (`:267-270`), and restores
+`flock`, `sha256sum` (`deploy/backup.sh:207-208,282-300`); `deploy/restore.sh` stops both
+`app` and `app-rs` by name for a production restore (`--database` drills stop
+neither), runs `pg_restore --clean --if-exists` (`:267-270`), and restores
 Caddy volumes through the Caddy image (`:302-312`). `deploy/keepalive.sh` and
 `deploy/agent-tunnel.sh` are Bash/SSH only. Parity: `deploy/agent-preflight.sh` compares local
 `HEAD` to the `sha=` line of the release state (`deploy/agent-preflight.sh:200-259`).
@@ -155,19 +172,19 @@ Caddy volumes through the Caddy image (`:302-312`). `deploy/keepalive.sh` and
 ### 3.4 Node/npm assumption inventory
 | Location | Assumption | Change | Risk |
 |---|---|---|---|
-| `Dockerfile:3,7,13,14,16,20-24,26,28` | Node build, npm ci, Vite, prune, Node runtime, `node src/composition/server.ts` | Replace with Rust + web-builder stages (5) | Rust build needs `web/dist` at compile time; `.dockerignore` must add `target/` |
-| `deploy/docker-compose.yml:44-47` | `sh -c "node migrate && exec node server"` | Exec form `["/curved","serve"]`; migration is one-shot `curved migrate` before the service starts, never inside `serve` | Distroless has no `sh` |
-| `deploy/docker-compose.yml:52-61` | healthcheck `node -e fetch` | `["CMD","/curved","healthcheck"]`, same endpoint/bearer/2xx | Must fail closed without a token |
-| `deploy/docker-compose.yml:27`; `deploy/release.sh:377-390` | `app` builds/deploys Node | Add the Rust service/image during migration; make `app` Rust at the end | Both services need health gating |
-| `deploy/release.sh:382` | `node src/composition/migrate.ts` | `run ... <service> /curved migrate` | `scripts/release-smoke.sh:296` asserts the old string |
-| `deploy/release.sh:421` | rollback recreates `app` only | Recreate every app service or add a Rust tag | Partial rollback leaves the bad image serving |
+| `Dockerfile:3,7,13,14,16,20-24,26,28` | Node build, npm ci, Vite, prune, Node runtime, `node src/composition/server.ts` | B0 adds the Rust builder and web stage and ships `/curved` beside the Node runtime; B11 removes Node (5) | Rust build needs `web/dist` at compile time; `.dockerignore` must add `target/` |
+| `deploy/docker-compose.yml:44-47` | `sh -c "node migrate && exec node server"` | `app` runs the Node server directly (no inline migration); migration is the one-shot `/curved migrate` before either service starts; `app-rs` uses the default `CMD /curved serve` | Distroless has no `sh` at B11 |
+| `deploy/docker-compose.yml:52-61` | healthcheck `node -e fetch` | `app` keeps the authenticated probe; `app-rs` uses `["CMD","/curved","healthcheck"]` (B0: DB ping plus listener; authenticated probe once `/api/projects` is native) | `/curved healthcheck` must not require a UI token at B0 |
+| `deploy/docker-compose.yml:27`; `deploy/release.sh:377-390` | `app` builds/deploys Node | Add `app-rs` on the same image during migration; make `app` Rust at the end | Both services need health gating |
+| `deploy/release.sh:382` | Node migration command | `run ... -T app /curved migrate` | `scripts/release-smoke.sh:296` asserts the old string |
+| `deploy/release.sh:421` | rollback recreates `app` only | Recreate both `app` and `app-rs`, then reload Caddy | Partial rollback leaves the bad image serving |
 | `deploy/verify-host.sh:1046` | HMAC via `node -e` inside `app` | `curved hmac` subcommand (secret off argv) | Distroless has no node/openssl |
 | `deploy/provisioning.md:1240,2327,2385-2386,2597,2645` | runbook uses `node src/composition/*` and `npm run cli/mcp` | `docker compose run ... /curved ...` and `curved ...` | Stale runbooks break recovery |
 | `docs/operations.md:5-9,27,116,244,335,456-457`; `docs/development.md:5,15-31` | documents the Node image, migration, CLI, dev commands | Rewrite for the Rust image, `curved migrate`, `curved ...`, new gates | Docs are operational truth |
-| `scripts/container-smoke.sh:199,209,222` | `node src/composition/migrate.ts`, `id -u`, `/app/web/dist`, `/app/migrations` | `/curved migrate`; inspect `.Config.User`; embedded assets or keep the dist path | No shell/`id` in distroless |
+| `scripts/container-smoke.sh:199,209,222` | Node migrate invocation, `id -u`, `/app/web/dist`, `/app/migrations` | `/curved migrate`; inspect `.Config.User`; embedded assets or keep the dist path | No shell/`id` in distroless |
 | `scripts/release-smoke.sh:296` | asserts the Node migrate command in the docker log | Assert `/curved migrate` | Stub gate would bless an obsolete contract |
-| `scripts/db.sh:65` | `node src/composition/migrate.ts` | `target/release/curved migrate` or a wrapper | Local setup must not need Node |
-| `scripts/acceptance.sh:19,21`; `scripts/acceptance.mjs:405,1287,1695,1716,3212` | `npm start`, `node .../{cli,mcp}.ts`, `node .../migrate.ts`, listening line | Spawn `$CURVED_BIN`; `migrate` is checked by exit status only, never by stdout; keep the exact listening line | Harness must know the binary path |
+| `scripts/db.sh` | Node migrate invocation | already invokes `target/release/curved migrate` through `CURVED_CLI_BIN` | Local setup must not need Node |
+| `scripts/acceptance.sh:19,21`; `scripts/acceptance.mjs:405,1287,1695,1716,3212` | Node `npm start` and MCP entrypoint, node migration, listening line | Spawn `$CURVED_BIN`; the mixed stack adds `/curved serve` and Caddy; `migrate` is checked by exit status only, never by stdout; keep the exact listening line | Harness must know the binary paths |
 | `scripts/init.sh:8-13` | `npm install/check/build/start` | cargo equivalents plus retained web commands | `clean-state.sh` calls it |
 | `.github/workflows/verify.yml:61-68,70-83` | Node 26, npm ci, typecheck, arch, docs, tests, web build | Keep Node for web/docs; add Rust fmt/clippy/test; replace backend arch walk | Node cannot leave CI: the SPA still builds |
 | `.github/workflows/verify.yml:89-141` | deploy job runs `deploy/release.sh` | Unchanged | Image builds on the host, not the runner |
@@ -229,18 +246,22 @@ anything else routes to the CLI, preserving the documented `curved issue add ...
 surface (`docs/cli.md:3-6`). `serve` never migrates; migration is the one-shot
 `curved migrate`.
 
-- Targets: `aarch64-unknown-linux-musl` for the A1 host, `x86_64-unknown-linux-musl`
-  for x86. A static musl binary removes glibc coupling and works in a scratch-like
-  runtime; use `rustls` (no OpenSSL). Fallback to glibc on `debian:bookworm-slim` if
-  musl DNS for `db` or a crypto crate misbehaves [INFERENCE]. Keep the runtime as one
-  Dockerfile stage so the switch is small.
+- Targets: static musl builds selected by Docker's `TARGETARCH`: `amd64` ->
+  `x86_64-unknown-linux-musl`, `arm64` -> `aarch64-unknown-linux-musl`. A static
+  musl binary removes glibc coupling and works in a scratch-like runtime; use
+  `rustls` (no OpenSSL). Decided for B0: musl with `rustls`. Keep a glibc runtime
+  stage on `debian:bookworm-slim` only as a fallback if musl validation for `db`
+  DNS or a crypto crate fails; do not build both by default.
 - Multi-stage: (1) `web`: `node:26-slim`, `npm ci`, `npm run build:web`; (2) `build`:
-  Rust + musl target, copy manifests first for cache, then crates, `migrations/`,
-  `web/dist`, `cargo build --release --locked --target <triple>` (cargo-chef
-  optional); (3) runtime: `gcr.io/distroless/static-debian12:nonroot` or `scratch`
-  plus CA certs, copy `/curved`, `USER nonroot` (65532), `EXPOSE 4747`,
-  `ENTRYPOINT ["/curved"]`, `CMD ["serve"]`. Add `target/` to `.dockerignore`; the
-  build context needs `Cargo.toml`, `Cargo.lock`, crates, `migrations/`, `web/`,
+  Rust + the musl target for `TARGETARCH`, copy manifests first for cache, then
+  crates and `migrations/` (add `web/dist` once the release build embeds the
+  SPA), `cargo build --release --locked --target <triple>` (cargo-chef
+  optional); (3) runtime: at B0 the existing
+  `node:26-slim` runtime plus `/curved`, at B11
+  `gcr.io/distroless/static-debian12:nonroot` or `scratch` plus CA certs, copy
+  `/curved`, `USER nonroot` (65532), `EXPOSE 4747`, no `ENTRYPOINT`, and
+  `CMD ["/curved","serve"]`. Add `target/` to `.dockerignore`; the build context
+  needs `Cargo.toml`, `Cargo.lock`, crates, `migrations/`, `web/`,
   `package*.json`.
 - SPA: embed `web/dist` in release with `rust-embed`/`include_dir!`; debug builds read
   `CURVED_WEB_DIST` (default `web/dist`) and tolerate a missing dist. Preserve SPA fallback, traversal 404, the
@@ -251,12 +272,15 @@ surface (`docs/cli.md:3-6`). `serve` never migrates; migration is the one-shot
   filename, lexicographic order, the exact ledger, one transaction per file,
   `pg_advisory_lock(727274)`, and the CLI output contract: `already up to date\n` when
   nothing was applied, else the comma-joined applied versions (`v1, v2\n`); release
-  reads the exit status, never stdout (`src/adapters/cli/cli.ts:1362-1370`;
-  `src/adapters/postgres/migrate.ts:20-58,74,83`). The Node runner's per-line
-  `applied <version>` output retires with the Node entrypoint. This is what lets
-  Node and Rust runners coexist and keeps old backups restorable.
-- Healthcheck: GET `127.0.0.1:$PORT/api/projects` with the UI bearer, short timeout,
-  exit 0 on 2xx. This preserves "healthy means authenticated API"
+  reads the exit status, never stdout (`crates/curved/src/main.rs:54-62`;
+  `crates/curved-postgres/src/migrate.rs:58-64`). The Node runner's per-line
+  `applied <version>` output is retired with the Node entrypoint. This is what lets
+  the Rust runner coexist with old backups and restores them unchanged.
+- Healthcheck: at B0 `curved healthcheck` opens `127.0.0.1:$PORT`, runs a Postgres
+  `SELECT 1`, and exits 0 only when both the database ping and the TCP connect
+  succeed; it needs no UI token. Once `GET /api/projects` is native the probe
+  becomes the authenticated request with the UI bearer and a short timeout, exit 0
+  on 2xx, preserving "healthy means authenticated API"
   (`deploy/docker-compose.yml:52-61`).
 - Signals: SIGTERM/SIGINT -> stop accepting -> abort SSE -> close LISTEN -> close
   pool -> exit 0, bounded under 10 s (mirror `src/composition/server.ts:42-68`). Keep compose
@@ -272,7 +296,7 @@ Preconditions: full `docs/cli.md` surface, exit codes 1/2, `--json` output, and 
 `crv_` mint/hash from 1.3.
 
 1. Add `curved version` (`<semver>+<git-sha>`) and `curved migrate`.
-2. Point local gates at the binary: `CURVED_BIN`, `scripts/db.sh:65`,
+2. Point local gates at the binary: `CURVED_BIN`, `scripts/db.sh`,
    `scripts/acceptance.mjs:405,1287,3212`, `scripts/init.sh:8-13`.
 3. Update `docs/cli.md`, `docs/clients.md`, `docs/operations.md:243-245`, and
    `deploy/provisioning.md:2327,2385-2386`. Keep `npm run mcp` only as a dev shim if
@@ -283,8 +307,10 @@ Preconditions: full `docs/cli.md` surface, exit codes 1/2, `--json` output, and 
 5. Rollback: keep the Node CLI for one release cycle; revert the scripts/docs and
    remove the binary. No data changes.
 
-Host token minting becomes `docker compose run ... /curved agent add`; the host never
-needs a local Rust toolchain.
+Host token minting at B0 is
+`docker compose -p curved-prod --env-file deploy/.env -f deploy/docker-compose.yml
+run --rm --no-deps -T app /curved agent add <name>`; the host never needs a local Rust
+toolchain.
 
 ### 6.2 Backend one endpoint at a time, side by side
 Run both backends against the same Postgres and split traffic at Caddy.
@@ -297,8 +323,9 @@ Run both backends against the same Postgres and split traffic at Caddy.
    LISTEN channel.
 3. Each release: migrate once with `/curved migrate`, start both, probe both
    internally before flipping routes, then probe the moved prefix specifically.
-   The public probe only tests whatever Caddy routes, so add
-   `docker compose exec app-rs /curved healthcheck` as a pre-tag gate.
+   The public probe only tests whatever Caddy routes, so run
+   `docker compose exec -T app /curved healthcheck` and
+   `docker compose exec -T app-rs /curved healthcheck` as pre-tag gates.
 4. Flip one prefix per release, moving a resource's reads and writes together.
    Suggested order: `ready`, `issues`, `projects` with nested features, then
    labels/relations/comments, `events`, identity (`session`,`me`), passkeys,
@@ -322,15 +349,16 @@ Run both backends against the same Postgres and split traffic at Caddy.
 
 ### 6.4 Data compatibility and migration ownership
 - One schema, one ledger, one lock. Only `curved migrate` writes schema during
-  cutover, once per release before app recreation (`deploy/release.sh:382-386`). Both
-  binaries read the same files until Node is removed.
+  cutover, once per release before app recreation (`deploy/release.sh`). Both
+  services read the same files and ledger until Node is removed.
 - Use expand-contract while both run: add nullable columns/tables, migrate readers and
   writers, drop later. The rollback warning already says an incompatible migration
   needs a restore, not an image rollback (`deploy/release.sh:418`).
 - Backups stay valid: `pg_dump`/`pg_restore` are schema/data-level and migration
   filenames do not change. Never renumber files or edit ledger history.
-- Restore stops only `app` (`deploy/restore.sh:248`). During side-by-side, stop `app-rs` too
-  or a Postgres restore can leave Rust serving stale data.
+- Restore stops both `app` and `app-rs` for a production database restore; a
+  `--database` drill stops neither. During side-by-side this keeps Rust from
+  serving stale data.
 
 ### 6.5 Checklist
 - [ ] Token hash/encoding, session hash, UI constant-time compare, WebAuthn
@@ -347,11 +375,11 @@ Run both backends against the same Postgres and split traffic at Caddy.
 ## 7. Open questions and risks
 | Item | Risk / question | Resolution |
 |---|---|---|
-| musl vs glibc | `db` DNS, crate compatibility, performance | Default static musl; validate early; keep a glibc stage as fallback |
+| musl vs glibc | `db` DNS, crate compatibility, performance | Decided for B0: static musl per `TARGETARCH` with `rustls`; a glibc stage exists only as a fallback if validation fails |
 | WebAuthn parity | Stored passkey rows must verify under a new library | Prove with live credentials in a drill; move passkeys last; keep Node until proven |
 | Caddy reload/rollback | `up -d` may not reload a mounted file; image rollback does not revert routes | Add explicit `caddy reload`; revert `deploy/routes.caddy` by commit |
 | Two backends, one DB | connection counts, shared locks, split writes | Move one resource at a time; pool per process 10; locks shared by design (`ARCH.md:406-407`) |
-| Restore during cutover | `deploy/restore.sh` stops only `app` | Add the second service to the stop step |
+| Restore during cutover | Two writers could serve stale data after a restore | Production restore stops `app` and `app-rs`; a `--database` drill stops neither |
 | CLI distribution | agent machines need the right commit | versioned artifact or build from checkout; `curved version` in preflight |
 | Cold Rust build | 2 vCPU, 7-day build-cache prune, 60 min deploy timeout | cache cargo layers, measure a cold release, extend prune retention if needed |
 | Distroless | no shell/`id`/`curl`/`node` in runtime | probes as `curved` subcommands; assert image metadata in smoke |

@@ -1,22 +1,41 @@
 #!/usr/bin/env bash
 # Repeatable end-to-end acceptance gate for the non-browser entry points.
-# Boots Postgres, builds the Rust CLI, makes sure the SPA is built, then hands
-# off to the Node orchestrator. Every leg runs against a throwaway database, so
-# the local `curved` database rows are never touched: Postgres is started
-# without applying migrations to it (`db.sh --no-migrate`), because the
-# orchestrator migrates the throwaway database itself and captures its safety
-# digests of the default database before any schema write. The CLI legs drive
-# the Rust binary; the orchestrator itself stays on Node for now.
+# Boots Postgres, builds the Rust CLI and server, makes sure the SPA is built,
+# then hands off to the Node orchestrator, which starts the mixed stack: the
+# Node app and the Rust `app-rs` beside it, both behind a plain-HTTP Caddy
+# imported from deploy/routes.caddy. Every HTTP leg enters through Caddy, so the
+# gate exercises the deployed routing while Node stays the only route owner at
+# B0. Every leg runs against a throwaway database, so the local `curved`
+# database rows are never touched: Postgres is started without applying
+# migrations to it (`db.sh --no-migrate`), because the orchestrator migrates the
+# throwaway database itself and captures its safety digests of the default
+# database before any schema write. The CLI legs drive the Rust binary; the
+# orchestrator itself stays on Node for now.
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# The CLI legs and the `app-rs` process drive the Rust binary; the release build
+# below produces it for both.
 export CURVED_CLI_BIN="${CURVED_CLI_BIN:-$ROOT_DIR/target/release/curved}"
+export CURVED_RS_BIN="${CURVED_RS_BIN:-$ROOT_DIR/target/release/curved}"
 
-# The CLI legs replay the Rust binary; build it before any leg can run.
-printf 'acceptance: building the Rust CLI with cargo\n'
+# The acceptance Caddy is the deployment's pinned edge image, so Docker is a
+# prerequisite exactly like it is for Postgres; pull the image once if the host
+# does not have it yet.
+CADDY_IMAGE="caddy:2.10-alpine"
+
+printf 'acceptance: building the Rust CLI and server with cargo\n'
 cargo build --workspace --release --locked
+
+if ! docker image inspect "$CADDY_IMAGE" >/dev/null 2>&1; then
+  printf 'acceptance: pulling the acceptance Caddy image %s\n' "$CADDY_IMAGE"
+  if ! docker pull "$CADDY_IMAGE"; then
+    printf 'acceptance: Docker must be able to run %s for the mixed stack\n' "$CADDY_IMAGE" >&2
+    exit 1
+  fi
+fi
 
 bash scripts/db.sh --no-migrate
 
