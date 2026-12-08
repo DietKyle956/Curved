@@ -7,6 +7,7 @@
 //! constant 404 instead of inventing a 405. Authentication is resolved lazily
 //! inside a matched branch and cached for that request.
 
+pub mod claims;
 pub mod features;
 pub mod issues;
 pub mod me;
@@ -175,4 +176,29 @@ fn decode_form_component(raw: &str) -> String {
     percent_decode_str(&plus_decoded)
         .decode_utf8_lossy()
         .into_owned()
+}
+
+/// `decodeURIComponent` semantics for one path segment: `+` is literal, every
+/// escape must be `%` followed by two hex digits, and the decoded bytes must be
+/// valid UTF-8. A malformed escape or invalid UTF-8 returns `None` because
+/// JavaScript's `decodeURIComponent` throws a `URIError`, which the HTTP
+/// adapter renders as the internal 500.
+pub(crate) fn decode_uri_component(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let escape = bytes.get(index + 1..index + 3)?;
+            if !escape.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            index += 3;
+        } else {
+            index += 1;
+        }
+    }
+    percent_decode_str(raw)
+        .decode_utf8()
+        .ok()
+        .map(|value| value.into_owned())
 }

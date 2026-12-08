@@ -110,6 +110,9 @@ async fn handle_api(state: AppState, parts: &Parts, body: Body) -> Response {
     if let Some(result) = routes::ready::handle(&context).await {
         return finish(result);
     }
+    if let Some(result) = routes::claims::handle(&context).await {
+        return finish(result);
+    }
 
     route_not_found()
 }

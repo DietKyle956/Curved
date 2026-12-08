@@ -927,19 +927,17 @@ async fn other_issue_shapes_keep_the_constant_route_404() {
     );
     assert_json(&response, 404, &route_not_found());
 
-    // These shapes are outside the four native writes (and outside the read
-    // module's two-segment GET). None of them commits to a branch that resolves
-    // an actor, so each one is the dispatcher's constant route 404 rather than
-    // a 401 or a 405 (`app.ts:596-760`). In particular, the third-segment
-    // action branches authenticate only inside a matched method, so a
-    // non-native action is a 404 without a credential.
+    // These shapes are outside the native write and agent-flow branches
+    // (transition, comments, relations, block, and release are now native and
+    // are covered by `http_agent_flow.rs`), and outside the read module's
+    // two-segment GET. None of them commits to a branch that resolves an actor,
+    // so each one is the dispatcher's constant route 404 rather than a 401 or a
+    // 405 (`app.ts:596-760`). In particular, the third-segment action branches
+    // authenticate only inside a matched method, so an unknown action is a 404
+    // without a credential.
     for (method, path, body) in [
         ("PATCH", "/api/issues", Some("{}")),
-        (
-            "POST",
-            "/api/issues/TAC-1/transition",
-            Some(r#"{"to":"todo"}"#),
-        ),
+        ("POST", "/api/issues/TAC-1/unknown", Some("{}")),
         ("GET", "/api/issues/TAC-1/labels", None),
         (
             "PATCH",
