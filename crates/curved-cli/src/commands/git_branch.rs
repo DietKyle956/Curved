@@ -1,5 +1,5 @@
 //! `git-branch` command. Ported from the `git-branch` handler in
-//! `src/adapters/cli/cli.ts`.
+//! the retired TypeScript CLI.
 
 use curved_application::use_cases::issues::get_issue;
 use curved_domain::branch_name_for_issue;

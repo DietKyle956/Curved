@@ -1,5 +1,5 @@
 //! `agent` command group. Ported from the `agent` branch of `runCli` in
-//! `src/adapters/cli/cli.ts`.
+//! the retired TypeScript CLI.
 
 use curved_application::use_cases::agents::create_agent;
 use curved_domain::CreatedAgent;

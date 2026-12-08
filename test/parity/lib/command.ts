@@ -46,7 +46,7 @@ export interface ServerHandle {
 }
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..");
-const CLI_DEFAULT_ARGS = ["src/composition/cli.ts"];
+const CLI_DEFAULT_BIN = resolve(REPO_ROOT, "target", "release", "curved");
 const MCP_DEFAULT_ARGS = ["src/composition/mcp.ts"];
 const SERVER_DEFAULT_ARGS = ["src/composition/server.ts"];
 const DEFAULT_CLI_TIMEOUT_MS = 30_000;
@@ -103,11 +103,12 @@ function commandSpec(
   binVariable: string,
   argsVariable: string,
   defaultArgs: readonly string[],
+  defaultBin: string = process.execPath,
 ): CommandSpec {
   const rawBin = process.env[binVariable];
   return {
     bin:
-      rawBin === undefined || rawBin === "" ? process.execPath : rawBin,
+      rawBin === undefined || rawBin === "" ? defaultBin : rawBin,
     args: parseArgs(
       argsVariable,
       process.env[argsVariable],
@@ -116,8 +117,18 @@ function commandSpec(
   };
 }
 
+/**
+ * The CLI is the Rust binary built at `target/release/curved`; the TypeScript
+ * CLI was retired in CRV-37. `CURVED_CLI_BIN` overrides the binary, and
+ * `CURVED_CLI_ARGS` overrides the empty default argv.
+ */
 export function cliCommand(): CommandSpec {
-  return commandSpec("CURVED_CLI_BIN", "CURVED_CLI_ARGS", CLI_DEFAULT_ARGS);
+  return commandSpec(
+    "CURVED_CLI_BIN",
+    "CURVED_CLI_ARGS",
+    [],
+    CLI_DEFAULT_BIN,
+  );
 }
 
 export function mcpCommand(): CommandSpec {

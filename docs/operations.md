@@ -27,6 +27,10 @@ token, and asserts the SPA shell, `401` for an unauthenticated
 `node src/composition/migrate.ts` reporting `already up to date`, a non-root uid,
 and the absent `.env`, test, script, and deployment paths.
 
+The image keeps the Node migration runner until B0. From a local checkout or an
+agent workstation, apply migrations with the Rust CLI's `curved migrate`, which
+prints the comma-joined applied versions once or `already up to date`.
+
 `--platform <platform>` builds and runs the image for another architecture, for
 example `--platform linux/arm64`, when the host can execute that platform.
 `--build-only` stops after a successful build, so a cross-architecture build such
@@ -235,14 +239,23 @@ checks are operator-executed.
 ### Agent access to the deployed database
 
 Agents reach the deployed Postgres through an SSH tunnel, never a public port.
-The host has no Node toolchain, so the agent identity is minted once through the
-app image, from `/srv/curved/checkout` on the host:
+The app image no longer ships a CLI, so the agent identity is minted once from
+the agent workstation, from a checkout at the deployed commit:
 
 ```sh
-docker compose -p curved-prod --env-file deploy/.env \
-  -f deploy/docker-compose.yml run --rm --no-deps -T app \
-  node src/composition/cli.ts agent add <name>
+cargo build --workspace --release --locked
+curved agent add <name>
 ```
+
+The `curved` wrapper on the workstation `PATH` loads the deployed
+`DATABASE_URL` and opens the tunnel before it runs the checkout binary, and
+`agent add` needs no agent token. Without the wrapper, export the tunneled
+`DATABASE_URL` shown below, run `target/release/curved agent add <name>`, and
+set `CURVED_CLI_BIN` to that build when a harness should spawn it. At B0 the
+image gains `/curved` at its root, which restores host-side minting from
+`/srv/curved/checkout` on the host as `docker compose -p curved-prod --env-file
+deploy/.env -f deploy/docker-compose.yml run --rm --no-deps -T app /curved
+agent add <name>`.
 
 That prints one `crv_` token; hand it over once and keep it as
 `CURVED_AGENT_TOKEN`, because only its hash is stored. On the agent machine,

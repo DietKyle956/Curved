@@ -1,6 +1,6 @@
 //! `issue move`: move an issue to another status. Ported from
 //! `parseIssueMoveArgs` and the `move` branch of `runIssueCommand` in
-//! `src/adapters/cli/cli.ts`.
+//! the retired TypeScript CLI.
 //!
 //! The module owns one subcommand, so it exposes exactly one entry point:
 //!

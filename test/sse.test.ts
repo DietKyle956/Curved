@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { resolve } from "node:path";
 import { after, afterEach, before, beforeEach, test } from "node:test";
 import { createApp, type App } from "../src/adapters/http/app.ts";
 import { createNodeServer } from "../src/adapters/http/transport.ts";
@@ -11,7 +9,6 @@ import { createIssue, updateIssue } from "../src/application/issues.ts";
 import { createProject } from "../src/application/projects.ts";
 import { openTestDatabase, type TestDatabase } from "./helpers/db.ts";
 
-const REPO_ROOT = resolve(import.meta.dirname, "..");
 const UI_TOKEN = "test-ui-token";
 const PING_INTERVAL_MS = 50;
 const FRAME_TIMEOUT_MS = 2000;
@@ -19,12 +16,6 @@ const FRAME_TIMEOUT_MS = 2000;
 interface SseFrame {
   event: string;
   data: string;
-}
-
-interface CliResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
 }
 
 /** Rejects instead of hanging when an expected frame never arrives. */
@@ -113,41 +104,6 @@ class EventStreamReader {
       this.#queue.push({ event, data: data.join("\n") });
     }
   }
-}
-
-function runCli(args: readonly string[]): Promise<CliResult> {
-  const { promise, resolve: settle, reject } =
-    Promise.withResolvers<CliResult>();
-  const child = spawn(process.execPath, ["src/composition/cli.ts", ...args], {
-    cwd: REPO_ROOT,
-    env: {
-      ...process.env,
-      CURVED_AGENT_TOKEN: "",
-      DATABASE_URL: testDb.databaseUrl,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let stdout = "";
-  let stderr = "";
-  const out = child.stdout;
-  const err = child.stderr;
-  if (out === null || err === null) {
-    reject(new Error("spawned CLI without piped stdio"));
-    return promise;
-  }
-  out.setEncoding("utf8");
-  err.setEncoding("utf8");
-  out.on("data", (chunk: string) => {
-    stdout += chunk;
-  });
-  err.on("data", (chunk: string) => {
-    stderr += chunk;
-  });
-  child.on("error", reject);
-  child.on("close", (code) => {
-    settle({ code, stdout, stderr });
-  });
-  return promise;
 }
 
 let testDb: TestDatabase;
@@ -292,15 +248,17 @@ test("the first frame is ready", async () => {
   assert.deepEqual(frame, { event: "ready", data: "{}" });
 });
 
-test("an issue created by the CLI wakes the open stream within 1000 ms of exiting", async () => {
+test("an issue created through the application layer wakes the open stream", async () => {
   const project = await createProject(testDb.ports, { key: "TAC", name: "Tactics" });
   const stream = await openStream();
   assert.equal((await stream.nextFrame()).event, "ready");
 
-  const result = await runCli(["issue", "add", "TAC", "Live", "issue"]);
-  assert.equal(result.code, 0, result.stderr);
+  await createIssue(testDb.ports, {
+    project: "TAC",
+    title: "Live",
+    description: "issue",
+  });
 
-  // Timing starts after the child exited, so a slow start does not count.
   const frame = await nextEvent(stream, "issues_changed", 1000);
   assert.equal(Number(frame.data), project.id);
 });

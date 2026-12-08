@@ -192,7 +192,7 @@ const TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
 };
 
 const BLANK_TOKEN_TEXT =
-  'not_authenticated: no agent token: set CURVED_AGENT_TOKEN to a token created with "node src/composition/cli.ts agent add <name>"';
+  'not_authenticated: no agent token: set CURVED_AGENT_TOKEN to a token created with "curved agent add <name>"';
 const UNKNOWN_TOKEN = `crv_${"A".repeat(32)}`;
 
 interface JsonRpcMessage {

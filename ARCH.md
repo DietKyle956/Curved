@@ -32,8 +32,8 @@ composition roots ->  adapters + application + domain
 | Domain | Pure rules and types: status contract, transition graph, actor matrix, claim policy, validation, key parsing, feature status graph, domain errors, shared record types | Nothing but TypeScript and other domain modules | `src/domain/` (`status.ts`, `transition.ts`, `actors.ts`, `claim.ts`, `move-policy.ts`, `validation.ts`, `keys.ts`, `features.ts`, `errors.ts`, `types.ts`, `spec.ts`) |
 | Application | Use cases, ports, transaction boundaries, authorization sequencing, error translation policy, the issue read model, the `EventHub` port | Domain and its own ports | `src/application/` (`ports.ts`, `projects.ts`, `issues.ts`, `issue-read-model.ts`, `features.ts`, `agents.ts`, `queue.ts`, `blocking.ts`, `comments.ts`, `labels.ts`, `relations.ts`, `github.ts`, `sessions.ts`, `passkeys.ts`) |
 | Outbound adapters | Implement ports: Postgres repositories, the pool and pg error helpers, the migration runner, the LISTEN event hub, token codec, constant-time comparison | Domain; application (ports and use cases) | `src/adapters/postgres/` (`ports.ts`, `pool.ts`, `migrate.ts`, `event-hub.ts`, `repositories/`: `projects.ts`, `features.ts`, `issues.ts`, `issue-events.ts`, `issue-meta.ts`, `agents.ts`, `labels.ts`, `relations.ts`, `passkeys.ts`, `passkey-challenges.ts`, `auth-sessions.ts`), `src/adapters/token-codec.ts`, `src/adapters/timing-safe.ts` |
-| Inbound adapters | Translate external formats: HTTP routing plus cookies, the Node request/response bridge, MCP schemas plus results, CLI argv plus output, GitHub signature verification, SSE frames, static SPA files | Domain; application (ports and use cases); sanctioned peer adapters only | `src/adapters/http/` (`app.ts`, `transport.ts`, `auth.ts`, `errors.ts`, `webhook.ts`), `src/adapters/mcp/` (`server.ts`, `tools.ts`), `src/adapters/cli/` (`cli.ts`, `help.ts`), `src/adapters/github/` (`signature.ts`, `payload.ts`), `src/adapters/sse/stream.ts`, `src/adapters/static/spa.ts` |
-| Composition roots | Read environment, create the pool and the event hub, construct adapters, wire ports into use cases, own shutdown | Everything inward | `src/composition/` (`config.ts`, `server.ts`, `cli.ts`, `mcp.ts`, `migrate.ts`) |
+| Inbound adapters | Translate external formats: HTTP routing plus cookies, the Node request/response bridge, MCP schemas plus results, GitHub signature verification, SSE frames, static SPA files | Domain; application (ports and use cases); sanctioned peer adapters only | `src/adapters/http/` (`app.ts`, `transport.ts`, `auth.ts`, `errors.ts`, `webhook.ts`), `src/adapters/mcp/` (`server.ts`, `tools.ts`), `src/adapters/github/` (`signature.ts`, `payload.ts`), `src/adapters/sse/stream.ts`, `src/adapters/static/spa.ts` |
+| Composition roots | Read environment, create the pool and the event hub, construct adapters, wire ports into use cases, own shutdown | Everything inward | `src/composition/` (`config.ts`, `server.ts`, `mcp.ts`, `migrate.ts`) |
 
 Server tree:
 
@@ -61,11 +61,10 @@ src/
     http/                 app.ts  transport.ts  auth.ts  errors.ts
                           webhook.ts
     mcp/                  server.ts  tools.ts
-    cli/                  cli.ts  help.ts
     github/               signature.ts  payload.ts
     sse/                  stream.ts
     static/               spa.ts
-  composition/            config.ts  server.ts  cli.ts  mcp.ts  migrate.ts
+  composition/            config.ts  server.ts  mcp.ts  migrate.ts
 ```
 
 Adjacent transfers are disambiguated explicitly:
@@ -89,7 +88,7 @@ ownership, not process boundaries: `src/adapters/http/app.ts` calls
 `handleGithubWebhook`, `createEventStreamResponse`, and `serveSpa` directly. That
 call is the only sanctioned adapter-to-adapter direction; the set is exactly
 `http` -> `github`, `sse`, `static`. No adapter may import any other peer
-adapter; the HTTP layer never reaches into Postgres, MCP, or CLI. Root-level
+adapter; the HTTP layer never reaches into Postgres, MCP, or the Rust CLI. Root-level
 `src/adapters/*.ts` files (`token-codec.ts`, `timing-safe.ts`) are shared
 utilities, not adapters: any adapter may import them.
 
@@ -108,10 +107,11 @@ A composition root contains no business rules: no validation beyond refusing to
 start with a missing required secret, no status logic, no SQL, no error
 translation. `src/composition/server.ts` reads config, requires
 `CURVED_UI_TOKEN`, and shuts down in that order: hub, then server, then pool.
-`src/composition/cli.ts` and `src/composition/mcp.ts` each open and close their
-own pool. `src/composition/config.ts` holds `loadConfig`; it is imported by the
-composition entrypoints and by the `test/` helper, never by an adapter or use
-case.
+`src/composition/mcp.ts` opens and closes its own pool; the CLI composition root
+lives in the Rust workspace (`crates/curved-composition/`) and owns the binary's
+pool the same way. `src/composition/config.ts` holds `loadConfig`; it is imported
+by the composition entrypoints and by the `test/` helper, never by an adapter or
+use case.
 
 ### Inventory maintenance
 
@@ -228,7 +228,7 @@ Completed path mapping:
 | `src/config.ts` | `src/composition/config.ts` (`loadConfig`, `Config`) |
 | `src/migrate.ts` | `src/adapters/postgres/migrate.ts` (runner, ledger SQL, lock) plus `src/composition/migrate.ts` (entrypoint) |
 | `src/server.ts` | `src/composition/server.ts` plus `src/adapters/http/transport.ts` |
-| `src/cli.ts` | `src/adapters/cli/cli.ts` plus `src/composition/cli.ts` |
+| `src/cli.ts` | `crates/curved-cli/` (argv parsing, help, output) plus `crates/curved-composition/`; the TypeScript CLI the mapping first named was deleted in the Phase A cutover |
 | `src/mcp/` | `src/adapters/mcp/` plus `src/composition/mcp.ts` |
 | `src/http/` | `src/adapters/http/`, the signature and payload split into `src/adapters/github/`, frames and SPA serving into `src/adapters/sse/` and `src/adapters/static/`, and the hub's `pg.Client` into `src/adapters/postgres/event-hub.ts` |
 | `src/services/` | `src/application/` (use cases) plus `src/adapters/postgres/repositories/` (SQL), landed in LAS-170 to LAS-173 |
@@ -249,11 +249,11 @@ The migration was expand-contract, one step per work item:
 
 Step 4's rewiring was mechanical: adapter import paths changed, `createApp`
 takes `{ ports, events, uiToken, ... }` where `events` is an injected
-`EventHub`, tests create a real hub and close it, and CLI/MCP spawns target
-`src/composition/cli.ts` and `src/composition/mcp.ts`. No assertion changed.
-The only user-visible text change was the MCP "no agent token" hint, which now
-names `node src/composition/cli.ts agent add <name>`; no test pinned the old
-path.
+`EventHub`, tests create a real hub and close it, and CLI/MCP spawns targeted the
+composition roots. No assertion changed. The only user-visible text change then
+was the MCP "no agent token" hint, which named the then-current CLI entrypoint;
+the Phase A cutover later pointed that hint at `curved agent add <name>`, and no
+test pinned either path.
 
 Rules that hold for every move, and for every change after them:
 
@@ -447,9 +447,9 @@ SQL invariants preserved literally:
    returns an `isError` text result `"<code>: <message>"` (`errorResult` in
    `src/adapters/mcp/tools.ts`); the CLI writes `"<code>: <message>"` to stderr
    with exit code 1, while argv misuse is exit code 2
-   (`src/adapters/cli/cli.ts`). `src/composition/migrate.ts` prints the runner's
-   `ServiceError` as `"<code>: <message>"` and sets exit code 1; it does no
-   translation of its own.
+   (`crates/curved-cli/src/error.rs`). `curved migrate` prints the migration
+   runner's `ServiceError` as `"<code>: <message>"` and sets exit code 1; it does
+   no translation of its own.
 8. Validation split. The adapter validates transport shape only: JSON object,
    declared field types, array-of-string, `Content-Type: application/json`, the
    1 MiB body cap, cookie/bearer presence, and webhook signature. The domain
@@ -568,15 +568,15 @@ Tests prove exterior behavior. They call the seam an end user or agent hits, not
 a private function, not SQL text, not the module graph.
 
 The Rust migration adds a parity gate beside those suites. The harness in
-`test/parity/` is black-box at the binary and HTTP seams: it spawns the CLI, an
-MCP stdio process, and the HTTP server, and compares what they emit against
-checked-in goldens recorded from the Node implementation, plus a live
-dual-database differential while Node exists. It runs as `npm run parity` (the
+`test/parity/` is black-box at the binary and HTTP seams: it spawns the Rust
+`curved` binary selected by `CURVED_CLI_BIN`, an MCP stdio process, and the HTTP
+server, and compares what they emit against checked-in goldens recorded from the
+Node implementation before each seam moved. It runs as `npm run parity` (the
 `Parity` CI job), not inside `npm test`, because the existing unit and
 integration suites remain the regression contract for the in-process seams and
 for behavior that is not a wire format. The harness never mocks SQL, never
-re-implements a domain rule, and its goldens are the frozen oracle once Node is
-retired.
+re-implements a domain rule, and its CLI goldens are frozen now that the Node
+CLI is retired.
 
 The existing suites are the regression contract: 362 tests in 28 files under
 `test/`, run by `npm test`
@@ -595,7 +595,7 @@ with it and keeps asserting the same code, message, or state.
 | Application use cases against a real Postgres test database | `test/transitions.test.ts`, `test/issues.test.ts`, `test/agents.test.ts` (claim and queue cases), `test/blocking.test.ts`, `test/comments.test.ts`, `test/labels.test.ts`, `test/relations.test.ts`, `test/events.test.ts`, `test/specs.test.ts`, `test/projects.test.ts` (use cases, plus the transaction-scoped ports commit/rollback and repository find-by-key cases), `test/feature-use-cases.test.ts` and `test/feature-persistence.test.ts` (feature use cases and their repository, notification, and cascade proofs); setup via `openTestDatabase` in `test/helpers/db.ts` | Transition graph and actor authority, spec creation/marking/guards and queue exclusion, claim fence, claim-column transitions, event appends, error codes and messages, per-project feature numbering (including concurrent creates), listing order and status filter, the feature status graph with human-only moves, and feature rows dying with their project |
 | HTTP routes against the built app | `test/http.test.ts` constructs `createApp` with ports and a real `createEventHub` instance (closed in teardown) and calls `app.handle` with real `Request` objects; its SPA fallback cases construct their own `createApp` with a fixture `webDistDir`. `test/feature-http.test.ts` drives the feature routes through `createApp` the same way. `test/github.test.ts` also belongs here: it creates a hub and drives webhook cases through `createApp`; only its three pure-helper cases and the use case guard case that bypasses HTTP do not | Status codes, auth (UI bearer, session cookie, `crv_` agent bearer), payload shapes, no-CORS and JSON rules, SPA serving and 503, webhook signature and event mapping, feature create/list/move with the human/agent split and the 404/409 rules |
 | SSE and the event hub | `test/sse.test.ts`, `test/event-hub.test.ts` with a real hub against Postgres | `ready`/`issues_changed`/`ping` frames, cookie-only stream auth, one LISTEN client shared by subscribers, subscription release on cancel, and feature insert/update notifications reaching the same channel (proven by `test/feature-persistence.test.ts`) |
-| Spawned CLI | `test/cli.test.ts` runs `node src/composition/cli.ts` as a child process | argv parsing, output, exit codes, agent token handling |
+| Spawned CLI | `test/parity/cli.test.ts` replays the frozen golden corpus through the Rust `curved` binary selected by `CURVED_CLI_BIN` (default `target/release/curved`) as a child process | argv parsing, output, exit codes, agent token handling |
 | Spawned MCP stdio process | `test/mcp.test.ts` runs `src/composition/mcp.ts` through `StdioClientTransport` | Tool schemas, agent resolution from `CURVED_AGENT_TOKEN`, results and error results |
 | Raw-SQL invariant proofs | `test/events.test.ts` and `test/comments.test.ts` assert SQLSTATE `23001` on UPDATE and DELETE of `issue_events`; `test/projects.test.ts` proves the same DELETE still fails outside the project-delete path; `test/migrate.test.ts` proves concurrent migration runs apply each file once | Database-enforced invariants that no TypeScript test can prove |
 | Import direction | `test/architecture.test.ts` spawns `scripts/check-architecture.mjs` | The repository passes the nine rules; five fixture trees fail: application -> adapter, domain -> `pg`, web ui -> adapter, web application -> adapter, and web domain -> backend module; one fixture proves a web domain module may import the domain key contract (section 9). This is a gate, not behavior coverage |
@@ -762,11 +762,12 @@ product behavior difference. The only deltas:
   gone.
 - The architecture suite's fixture rename `web/src/lib` -> `web/src/domain`
   and one new architecture case, taking the suite from 189 to 195 tests.
-- One user-visible text change: the MCP blank-token hint now names
-  `node src/composition/cli.ts agent add <name>`. The CLI hint still uses
+- One user-visible text change: the MCP blank-token hint named the then-current
+  CLI entrypoint. The Phase A cutover later pointed it at
   `curved agent add <name>`, and no test pinned either path.
 - Entrypoint commands moved to `src/composition/*` in `package.json` and
-  `scripts/db.sh`.
+  `scripts/db.sh` at LAS-176; the Phase A cutover then replaced the CLI
+  entrypoint with the Rust binary while `mcp` and the HTTP server stay Node.
 - Internal seams: `createApp` takes an injected `EventHub` and has no
   `close()`; the web history hook memoizes route and navigate.
 
@@ -817,9 +818,9 @@ afterward. No repository file was edited and no listener was left behind.
 - Fixed warm near-black palette, no light mode, and self-hosted fonts (LAS-152)
   remain. They are recorded product decisions; the refactor did not revisit
   them.
-- The MCP blank-token hint names the composition entrypoint rather than the
-  `curved` binary. The old adapter paths are gone, and no test or documented
-  contract pinned the string.
+- The MCP blank-token hint now names `curved agent add <name>`, matching the
+  Rust binary that serves the CLI (CRV-37); the composition entrypoint it named
+  at LAS-176 is gone, and no test or documented contract pins the string.
 - HTTP, MCP, and CLI error codes and messages are otherwise unchanged;
   rendering stays `"<code>: <message>"` per section 5.
 - `createApp` takes an injected `EventHub` and exposes no `close()`; the tests

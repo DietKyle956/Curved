@@ -40,16 +40,14 @@ For development, run `npm start` on 4747 and `npm run dev` on 5173. Vite proxies
 
 ## MCP server (stdio)
 
-The MCP server speaks JSON-RPC over stdio and calls the same service layer as the
-CLI. It never runs SQL itself.
+The MCP server speaks JSON-RPC over stdio. It never runs SQL itself.
 
 Prerequisites:
 
 1. Postgres: `docker compose up -d`.
-2. Schema: `npm run migrate`.
-3. An agent identity: `node src/composition/cli.ts agent add <name>` prints a
-   `crv_` token once. Export it as `CURVED_AGENT_TOKEN`; only its hash is stored,
-   so save it.
+2. Schema: `curved migrate`.
+3. An agent identity: `curved agent add <name>` prints a `crv_` token once.
+   Export it as `CURVED_AGENT_TOKEN`; only its hash is stored, so save it.
 
 Start the server with `npm run mcp`, which is `node src/composition/mcp.ts`.
 stdout belongs to the JSON-RPC protocol; logs go to stderr. Writing anything else

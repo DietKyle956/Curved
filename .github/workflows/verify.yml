@@ -182,10 +182,22 @@ jobs:
       - name: Install
         run: npm ci
 
+      # The Parity gate replays the frozen Node goldens through the Rust CLI.
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build CLI
+        run: cargo build --release --locked --package curved
+
       - name: Web build
         run: npm run build:web
 
       - name: Parity
+        env:
+          CURVED_CLI_BIN: ${{ github.workspace }}/target/release/curved
         run: npm run parity
 
   # Runs only on main and only after `verify`, `parity`, and `rust` pass, so a

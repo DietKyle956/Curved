@@ -1,4 +1,4 @@
-//! `release` command. Ported from the `release` handler in `src/adapters/cli/cli.ts`.
+//! `release` command. Ported from the `release` handler in the retired TypeScript CLI.
 
 use curved_application::use_cases::agents::authenticate_agent;
 use curved_application::use_cases::queue::{ReleaseClaimInput, release_claim};

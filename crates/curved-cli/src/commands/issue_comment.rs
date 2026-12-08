@@ -1,5 +1,5 @@
 //! `issue comment` command. Ported from `parseIssueCommentArgs` and the
-//! `comment` branch of `runIssueCommand` in `src/adapters/cli/cli.ts`.
+//! `comment` branch of `runIssueCommand` in the retired TypeScript CLI.
 //!
 //! Entry point: [`run`] takes the words after `issue comment` and returns
 //! `CliResult<()>`, matching every other command module. The module owns a
