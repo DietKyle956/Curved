@@ -3,7 +3,7 @@ import { createPorts } from "../../src/adapters/postgres/ports.ts";
 import type { Ports } from "../../src/application/ports.ts";
 import { loadConfig } from "../../src/composition/config.ts";
 import { createDatabase, type Database } from "../../src/adapters/postgres/pool.ts";
-import { runCli } from "../parity/lib/command.ts";
+import { migrateDatabase } from "../parity/lib/command.ts";
 
 export interface TestDatabase {
   db: Database;
@@ -89,23 +89,6 @@ export async function dropTestDatabase(name: string): Promise<void> {
 }
 
 /**
- * Applies every migration through the Rust binary's `migrate` subcommand
- * (`CURVED_CLI_BIN`, default `target/release/curved`). The Node runner was
- * retired in CRV-39; only the exit status is contract, never stdout.
- */
-async function migrateTestDatabase(databaseUrl: string): Promise<void> {
-  const result = await runCli(["migrate"], {
-    env: { DATABASE_URL: databaseUrl },
-    timeoutMs: 120_000,
-  });
-  if (result.code !== 0) {
-    throw new Error(
-      `curved migrate failed with exit ${String(result.code)}\n${result.stderr.trimEnd()}`,
-    );
-  }
-}
-
-/**
  * Connects to the configured test database, creating it and applying
  * migrations when needed. Refuses to run against any database whose name does
  * not start with `curved_test`.
@@ -117,7 +100,7 @@ export async function openTestDatabase(): Promise<TestDatabase> {
   );
 
   const databaseUrl = await createTestDatabase(name);
-  await migrateTestDatabase(databaseUrl);
+  await migrateDatabase(databaseUrl);
 
   const db = createDatabase(databaseUrl);
   const ports = createPorts(db);

@@ -3,9 +3,10 @@
 # the image from `.`, run the Node server from it against the local `curved`
 # database, and assert that it serves the SPA, enforces the UI token, and ships
 # only the runtime files. The same image must also provide the `/curved`
-# entrypoints (migrate, version, and the default `serve`) and run as a non-root
-# user. Every container is removed on exit; the image is removed unless
-# `--keep` is given.
+# entrypoints (migrate, version, healthcheck, and the default `serve`) and run
+# as a non-root user. `/curved healthcheck` must exit 0 against the running
+# server and exit 1 when no listener answers. Every container is removed on
+# exit; the image is removed unless `--keep` is given.
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,6 +16,9 @@ IMAGE="curved:container-smoke"
 DATABASE_URL="postgres://curved:curved@127.0.0.1:55432/curved"
 UI_TOKEN="container-smoke-token"
 READY_TIMEOUT_SECONDS=30
+# A port nothing listens on: the negative healthcheck probe still pings the
+# database, then must fail its listener half.
+CLOSED_PORT=1
 
 container=""
 keep=0
@@ -27,8 +31,9 @@ Usage: bash scripts/container-smoke.sh [--platform <platform>] [--keep] [--build
 
 Builds the production image from the repository root, runs it against the
 local development Postgres (scripts/db.sh), and verifies the image contract:
-the SPA shell, the 401/200 API token boundary, migrations, the non-root user,
-and the minimal runtime file set.
+the SPA shell, the 401/200 API token boundary, migrations, the healthcheck
+(0 against the running server, 1 with no listener), the non-root user, and the
+minimal runtime file set.
 
   --platform <platform>  Build and run for this platform, e.g. linux/arm64.
                          Requires binfmt emulation when it differs from the host.
@@ -196,6 +201,28 @@ if ! printf '%s' "$body" | grep -q '"projects"'; then
   fail "authenticated GET /api/projects body is missing the projects payload"
 fi
 printf 'container-smoke: PASS authenticated GET /api/projects is 200 with projects\n'
+
+printf 'container-smoke: checking /curved healthcheck against the running server\n'
+if ! docker exec "$container" /curved healthcheck; then
+  fail "/curved healthcheck failed against the running server"
+fi
+printf 'container-smoke: PASS /curved healthcheck exits 0 against the running server\n'
+
+printf 'container-smoke: checking /curved healthcheck without a listener\n'
+closed_status=0
+closed_output="$(docker run --rm "${platform_args[@]}" --network=host \
+  --env "DATABASE_URL=$DATABASE_URL" \
+  --env "PORT=$CLOSED_PORT" \
+  "$IMAGE" /curved healthcheck 2>&1)" || closed_status=$?
+if [ "$closed_status" -ne 1 ]; then
+  printf '%s\n' "$closed_output" >&2
+  fail "/curved healthcheck exited $closed_status with no listener on port $CLOSED_PORT (expected 1)"
+fi
+if ! printf '%s' "$closed_output" | grep -Fq 'curved healthcheck: could not connect to'; then
+  printf '%s\n' "$closed_output" >&2
+  fail "/curved healthcheck did not report the missing listener"
+fi
+printf 'container-smoke: PASS /curved healthcheck exits 1 with no listener on port %s\n' "$CLOSED_PORT"
 
 printf 'container-smoke: checking migrations inside the image\n'
 if ! migrate_output="$(docker run --rm "${platform_args[@]}" --network=host \

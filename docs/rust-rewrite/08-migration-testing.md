@@ -510,7 +510,7 @@ both servers must print their own line, and a test asserts it.
 | `deploy/routes.caddy` | B0-B10 | Edit | One matcher/handle block per slice, most-specific first; the only route table |
 | `deploy/Caddyfile` | B0 | Edit | Import `routes.caddy` and replace the existing proxy handles; keep TLS/HSTS/compression/SSE rules |
 | `deploy/docker-compose.yml` | B0, B11 | Edit | Add `app-rs` with `APP_RS_UPSTREAM` and a `/curved healthcheck` probe; mount `routes.caddy` into Caddy and pass both upstream env vars; remove Node and rename at B11 |
-| `deploy/release.sh` | B0 | Edit | Build the image, migrate with `/curved migrate`, recreate `app` and `app-rs`, wait both healthy, run `exec -T app /curved healthcheck` and `exec -T app-rs /curved healthcheck`, reload Caddy, then run the public probe; rollback recreates both app services and reloads |
+| `deploy/release.sh` | B0 | Edit | Build the image, migrate with `/curved migrate`, recreate `app` and `app-rs` and wait for the compose healthchecks, bring Caddy up and run `exec -T caddy caddy reload --config /etc/caddy/Caddyfile`, then run `exec -T app /curved healthcheck` and `exec -T app-rs /curved healthcheck`, then the public probe, tag, and state; rollback recreates both app services and reloads |
 | `deploy/restore.sh` | B0, B11 | Edit | B0 stops both `app` and `app-rs` for a production restore and keeps both running for a `--database` drill; B11 reverts to `app` after the rename |
 | `deploy/verify-host.sh` | B11 | Edit | HMAC via `exec app node -e` (`:1046`) becomes `/curved hmac`; distroless has no Node |
 | `Dockerfile` | B0, B11 | Edit | Follow `06-operations.md` §5: Rust builder + web stage; the transition image serves both `app` (Node) and `app-rs` (`/curved`); B11 removes Node and its runtime |

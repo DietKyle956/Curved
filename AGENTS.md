@@ -110,7 +110,7 @@ working               integration branch, Verify/Parity/Rust-gated
 | `initial_idea.md` | Product intent and the design sketch. Source of truth for scope. |
 | `ARCH.md` | Architecture contract: layer map, one-way dependency rule, rule ownership, ports and transactions, error translation, testing policy, review checklist. |
 | `AGENTS.md` | This file: constraints and startup path. |
-| `Dockerfile` | Multi-stage production image: a `node:26-slim` web stage builds `web/dist`, a Rust stage builds the static musl `/curved` for `TARGETARCH` with `rustls`, and the `node:26-slim` runtime carries the Node server plus `/curved` as `USER node` with `CMD ["/curved","serve"]` and no `ENTRYPOINT`. |
+| `Dockerfile` | Multi-stage production image: a `node:26-slim` web stage builds `web/dist`, a Rust stage builds the static musl `/curved` for `TARGETARCH` (no TLS client crate: Caddy terminates TLS and the pool connects inside the compose network), and the `node:26-slim` runtime carries the Node server plus `/curved` as `USER node` with `CMD ["/curved","serve"]` and no `ENTRYPOINT`. |
 | `.dockerignore` | Build-context exclusions for the image build. |
 | `Cargo.toml` | Rust workspace root: the ten library crates, the one `curved` binary, the testing crate, and xtask, plus the pinned `[workspace.dependencies]` table and workspace lints. |
 | `rust-toolchain.toml` | Stable toolchain with `rustfmt` and `clippy`, matching CI. |

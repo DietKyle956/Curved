@@ -1936,7 +1936,6 @@ function startLoggedProcess({
   leg,
   label,
   readyLine = null,
-  echoStderr = true,
 }) {
   const child = supervise(
     spawn(bin, args, {
@@ -1992,9 +1991,7 @@ function startLoggedProcess({
   });
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk) => {
-    if (echoStderr) {
-      process.stderr.write(chunk);
-    }
+    process.stderr.write(chunk);
     logs.stderr += chunk;
     if (logs.stderr.length > 20_000) {
       logs.stderr = logs.stderr.slice(-20_000);

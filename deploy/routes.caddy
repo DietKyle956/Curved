@@ -9,5 +9,5 @@
 # B0: no prefix is public on the Rust service yet, so the Node app owns every
 # request. The Rust service is reachable only on the compose network.
 handle {
-	reverse_proxy {$APP_UPSTREAM}
+	reverse_proxy {$APP_UPSTREAM:app:4747}
 }

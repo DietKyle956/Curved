@@ -1667,8 +1667,10 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d
 `uname -m` must print `aarch64`. Do not set `DOCKER_DEFAULT_PLATFORM` or pass
 `--platform linux/amd64`; an amd64 image loaded onto this host runs under
 emulation or fails with `exec format error`. The image builds its Rust binary as
-a static musl target for the host architecture (`aarch64-unknown-linux-musl`)
-with `rustls`, so cross-architecture builds are the only thing to avoid. The
+a static musl target for the host architecture (`aarch64-unknown-linux-musl`).
+That binary links no TLS client crate (`sqlx` connects to Postgres inside the
+compose network and Caddy terminates public TLS), so cross-architecture builds
+are the only thing to avoid. The
 `node:26-slim` web and runtime stages, `rust:1-bookworm` builder,
 `postgres:18-alpine`, and `caddy:2.10-alpine` are multi-arch, so a native build
 needs no other change. A build that stops in the Rust stage is usually a missing

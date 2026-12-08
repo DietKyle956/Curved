@@ -24,7 +24,7 @@
 
 	@sse path /api/events
 	handle @sse {
-		reverse_proxy {$APP_UPSTREAM} {
+		reverse_proxy {$APP_UPSTREAM:app:4747} {
 			flush_interval -1
 		}
 	}

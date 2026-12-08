@@ -6,12 +6,9 @@
 //! server, closes the pool, and exits 0.
 
 use std::process::ExitCode;
-use std::sync::Arc;
-
-use curved_application::ports::{TokenCodec, WebAuthnEngine};
-use curved_postgres::bind::PgPorts;
 
 use crate::config::Config;
+use crate::connect_ports;
 
 /// Runs the HTTP server until a shutdown signal arrives.
 pub fn run() -> ExitCode {
@@ -47,10 +44,7 @@ pub fn run() -> ExitCode {
 
 /// Builds the ports, binds the socket, and serves until shutdown.
 async fn serve(config: Config) -> Result<(), String> {
-    let tokens = Arc::new(curved_crypto::Sha256TokenCodec::new()) as Arc<dyn TokenCodec>;
-    let webauthn = Arc::new(curved_webauthn::UnavailableEngine) as Arc<dyn WebAuthnEngine>;
-
-    let ports = PgPorts::connect(&config.database_url, tokens, None, webauthn)
+    let ports = connect_ports(&config.database_url)
         .map_err(|error| format!("curved serve: could not configure the database: {error}"))?;
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", config.port))

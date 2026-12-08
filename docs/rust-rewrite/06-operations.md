@@ -109,11 +109,13 @@ runtime. A `web` stage on `node:26-slim` runs `npm ci` and `npm run build:web`; 
 `rust` stage installs the musl target selected from Docker's `TARGETARCH`
 (`amd64` -> `x86_64-unknown-linux-musl`, `arm64` ->
 `aarch64-unknown-linux-musl`) and builds `/curved` with
-`cargo build --release --locked --target <triple>`; the binary uses `rustls` and
-embeds `migrations/` at compile time. The runtime stage stays `node:26-slim` for
-the transition: it copies `package.json`, the production `node_modules`, `src`,
-`migrations`, `web/dist` (built by the web stage for the Node SPA), and the Rust
-binary at `/curved`, and runs as the non-root `node` user. It has no
+`cargo build --release --locked --target <triple>`; the binary has no TLS client
+dependency (Caddy terminates TLS and the pool connects inside the compose
+network) and embeds `migrations/` at compile time. The runtime stage stays
+`node:26-slim` for the transition: it copies `package.json`, the production
+`node_modules`, `src`, `migrations`, `web/dist` (built by the web stage for the
+Node SPA), and the Rust binary at `/curved`, and runs as the non-root `node`
+user. It has no
 `ENTRYPOINT` and `CMD ["/curved","serve"]`; the Node `app` service overrides the
 command with `node src/composition/server.ts`, and `app-rs` uses the default.
 `.dockerignore` excludes `web/dist`, `.env`, tests, scripts, deploy assets
@@ -248,8 +250,10 @@ surface (`docs/cli.md:3-6`). `serve` never migrates; migration is the one-shot
 
 - Targets: static musl builds selected by Docker's `TARGETARCH`: `amd64` ->
   `x86_64-unknown-linux-musl`, `arm64` -> `aarch64-unknown-linux-musl`. A static
-  musl binary removes glibc coupling and works in a scratch-like runtime; use
-  `rustls` (no OpenSSL). Decided for B0: musl with `rustls`. Keep a glibc runtime
+  musl binary removes glibc coupling and works in a scratch-like runtime; no
+  TLS client crate is needed, because Caddy terminates TLS and `sqlx` connects
+  over the compose network without one, so the binary links no TLS or OpenSSL
+  code. Decided for B0: static musl. Keep a glibc runtime
   stage on `debian:bookworm-slim` only as a fallback if musl validation for `db`
   DNS or a crypto crate fails; do not build both by default.
 - Multi-stage: (1) `web`: `node:26-slim`, `npm ci`, `npm run build:web`; (2) `build`:
@@ -375,7 +379,7 @@ Run both backends against the same Postgres and split traffic at Caddy.
 ## 7. Open questions and risks
 | Item | Risk / question | Resolution |
 |---|---|---|
-| musl vs glibc | `db` DNS, crate compatibility, performance | Decided for B0: static musl per `TARGETARCH` with `rustls`; a glibc stage exists only as a fallback if validation fails |
+| musl vs glibc | `db` DNS, crate compatibility, performance | Decided for B0: static musl per `TARGETARCH` with no TLS client crate (Caddy terminates TLS; the pool connects inside the compose network); a glibc stage exists only as a fallback if validation fails |
 | WebAuthn parity | Stored passkey rows must verify under a new library | Prove with live credentials in a drill; move passkeys last; keep Node until proven |
 | Caddy reload/rollback | `up -d` may not reload a mounted file; image rollback does not revert routes | Add explicit `caddy reload`; revert `deploy/routes.caddy` by commit |
 | Two backends, one DB | connection counts, shared locks, split writes | Move one resource at a time; pool per process 10; locks shared by design (`ARCH.md:406-407`) |

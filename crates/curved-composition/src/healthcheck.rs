@@ -6,13 +6,10 @@
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::time::Duration;
 
-use curved_application::ports::{TokenCodec, WebAuthnEngine};
-use curved_postgres::bind::PgPorts;
-
 use crate::config::Config;
+use crate::connect_ports;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -35,13 +32,11 @@ fn probe() -> Result<(), String> {
         .build()
         .map_err(|error| format!("could not start the runtime: {error}"))?;
 
-    let tokens = Arc::new(curved_crypto::Sha256TokenCodec::new()) as Arc<dyn TokenCodec>;
-    let webauthn = Arc::new(curved_webauthn::UnavailableEngine) as Arc<dyn WebAuthnEngine>;
     // Building the lazy pool touches Tokio internals even though it opens no
     // connection, so it must run inside the runtime context.
     let ports = {
         let _guard = runtime.enter();
-        PgPorts::connect(&config.database_url, tokens, None, webauthn)
+        connect_ports(&config.database_url)
             .map_err(|error| format!("could not configure the database: {error}"))?
     };
 

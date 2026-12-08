@@ -226,8 +226,12 @@ without overriding real env. Only composition reads config.
 
 `tracing-subscriber` writes to **stderr** only; stdout carries CLI output,
 `curved migrate` output, the exact readiness line
-`curved listening on http://127.0.0.1:<port>`, and MCP protocol. A stray stdout
-write corrupts MCP stdio. Fields: HTTP `method,path,status,latency_ms,actor_type,
+`curved listening on http://127.0.0.1:<port>`, MCP protocol, and - only when
+`CURVED_REQUEST_LOG=1` - one plain `<METHOD> <path-without-query> <status>` line
+per finished request. Both the Node server and `/curved serve` write that same
+gated line, which the acceptance and compose gates read to prove route
+ownership; it is off by default. A stray stdout write corrupts MCP stdio.
+Fields: HTTP `method,path,status,latency_ms,actor_type,
 actor,error_code`; use cases `issue_key,project_key,from_status,to_status,
 actor_type,agent,error_code`; Postgres `db.system,db.operation,db.rows_affected`;
 MCP `tool,agent,is_error`; CLI `command,agent,exit_code`. Never log secrets,
