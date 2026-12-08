@@ -73,10 +73,18 @@ healthy, then `caddy`. At B1 the route snippet has a `@reads` GET matcher for
 `POST`, `PATCH`, and `DELETE` under `/api/projects/*`, proxied to
 `WRITES_UPSTREAM` (default `app-rs:4747`), which owns project create, patch,
 and delete plus feature create and move, while `GET` on those paths stays with
-`@reads`; and a bare fallback is proxied to
-`APP_UPSTREAM` (Node), so issue and claim writes, the agent flow, the webhook,
-`/api/events`, static assets, and the passkey routes other than availability,
-including the `/api/session/passkey*` routes until B10, stay on `app`. Only
+`@reads`; B4 adds three matchers for issue writes: `@issue_create` (`POST
+/api/issues`), `@issue_patch` (`PATCH` on the single segment `/api/issues/*`),
+and `@issue_actions` (`POST /api/issues/*/labels` and `POST
+/api/issues/*/unblock`), all proxied to `ISSUES_UPSTREAM` (default
+`app-rs:4747`), which owns issue create, patch, label replacement, and unblock,
+while `/api/issues/*/transition`, `/api/issues/*/comments`,
+`/api/issues/*/relations`, `/api/issues/*/block`, and `/api/issues/*/release`
+stay on Node; and a bare fallback is proxied to
+`APP_UPSTREAM` (Node), so claim writes, the remaining issue actions, the agent
+flow, the webhook, `/api/events`, static assets, and the passkey routes other
+than availability, including the `/api/session/passkey*` routes until B10, stay
+on `app`. Only
 Caddy faces the network, and Postgres is reachable only from
 loopback on the host. The development `docker-compose.yml` at the repository
 root is unchanged.
@@ -145,20 +153,31 @@ docker compose -f deploy/docker-compose.yml down
 `ps` reports each service's health. The `app` health check authenticates with
 `CURVED_UI_TOKEN` against `/api/projects`, so `healthy` means the API answers
 real requests, not merely that the port is open. `app-rs` reports healthy when
-`curved healthcheck` completes its Postgres ping and loopback listener check; at
-B1/B2 it serves the Caddy read and session matchers. `logs -f app` follows the
-Node server and `logs -f app-rs` the Rust one; swap in `db` or `caddy` for the
-others. Compose sets `CURVED_REQUEST_LOG=1` on both app services, so each
-request logs one plain line, `<METHOD> <path-without-query> <status>`, which the
-gates use to prove route ownership. `READS_UPSTREAM` names the app that serves
-the read matcher (default `app-rs:4747`), `SESSION_UPSTREAM` the one that
-serves the session matcher (default `app-rs:4747`), and `WRITES_UPSTREAM` the
+`curved healthcheck` completes its Postgres ping and loopback listener check; it
+serves the Caddy read, session, write, and issue write matchers. `logs -f app`
+follows the Node server and `logs -f app-rs` the Rust one; swap in `db` or
+`caddy` for the others. Compose sets `CURVED_REQUEST_LOG=1` on both app
+services, so each request logs one plain line, `<METHOD> <path-without-query>
+<status>`, which the gates use to prove route ownership. `READS_UPSTREAM` names
+the app that serves the read matcher (default `app-rs:4747`),
+`SESSION_UPSTREAM` the one that serves the session matcher (default
+`app-rs:4747`), `WRITES_UPSTREAM` the
 one that serves the project and feature write matcher (default
+`app-rs:4747`), and `ISSUES_UPSTREAM` the one that serves the issue write
+matchers: `POST /api/issues`, `PATCH /api/issues/<key>`, `POST
+/api/issues/<key>/labels`, and `POST /api/issues/<key>/unblock` (default
 `app-rs:4747`). Pointing a write upstream back at Node reverts that slice
 without touching the snippet:
 
 ```sh
 WRITES_UPSTREAM=app:4747 docker compose -p curved-prod \
+  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+```
+
+Issue write ownership reverts independently the same way:
+
+```sh
+ISSUES_UPSTREAM=app:4747 docker compose -p curved-prod \
   --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
 ```
 

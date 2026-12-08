@@ -3,10 +3,11 @@
 # full stack (Postgres, the Node app, the Rust app-rs service beside it, Caddy)
 # as an isolated compose project, and assert the deployment contract end to end
 # over TLS. Migrations run once through `/curved migrate` before either app
-# starts, and route ownership (the read paths, POST/DELETE /api/session, and the
-# project/feature writes) is read from the two services' request logs. The gate
-# then takes a nightly backup set through deploy/backup.sh and restores it
-# through deploy/restore.sh (Postgres into a drill database, Caddy in place).
+# starts, and route ownership (the read paths, POST/DELETE /api/session, the
+# project/feature writes, and the issue create/patch/label/unblock writes) is
+# read from the two services' request logs. The gate then takes a nightly
+# backup set through deploy/backup.sh and restores it through deploy/restore.sh
+# (Postgres into a drill database, Caddy in place).
 # The stack and its volumes are always removed; the smoke image is removed
 # unless `--keep` is given.
 set -euo pipefail
@@ -177,6 +178,18 @@ case "$WRITES_UPSTREAM" in
   *) fail "WRITES_UPSTREAM=${WRITES_UPSTREAM} names neither app nor app-rs" ;;
 esac
 
+# Issue writes are a fourth route-table slice: ISSUES_UPSTREAM names the app
+# that serves POST /api/issues, PATCH /api/issues/*, and POST
+# /api/issues/*/labels and /api/issues/*/unblock. It defaults to the Rust
+# service and reverts independently of the other three slices; the remaining
+# issue actions stay with the Node fallback.
+ISSUES_UPSTREAM="${ISSUES_UPSTREAM:-app-rs:4747}"
+case "$ISSUES_UPSTREAM" in
+  app|app:*) ISSUES_OWNER="app"; ISSUES_OTHER="app-rs" ;;
+  app-rs|app-rs:*) ISSUES_OWNER="app-rs"; ISSUES_OTHER="app" ;;
+  *) fail "ISSUES_UPSTREAM=${ISSUES_UPSTREAM} names neither app nor app-rs" ;;
+esac
+
 cat > "$ENV_FILE" <<EOF
 POSTGRES_USER=$POSTGRES_USER
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
@@ -194,6 +207,7 @@ CURVED_IMAGE=$SMOKE_IMAGE
 READS_UPSTREAM=$READS_UPSTREAM
 SESSION_UPSTREAM=$SESSION_UPSTREAM
 WRITES_UPSTREAM=$WRITES_UPSTREAM
+ISSUES_UPSTREAM=$ISSUES_UPSTREAM
 EOF
 chmod 600 "$ENV_FILE"
 
@@ -371,6 +385,22 @@ if ! printf '%s' "$body" | grep -q 'SMK-1'; then
 fi
 printf 'compose-smoke: PASS created issue SMK-1 through Caddy\n'
 
+# Issue writes are the fourth route-table slice. PATCH and label replacement
+# each get one real request so the ownership block below can prove the lines
+# land in ISSUES_UPSTREAM's app and never the other.
+status="$(tls_curl -o "$TMP_DIR/issue-patch.json" -w '%{http_code}' -X PATCH \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"title":"Through Caddy (patched)"}' \
+  "$base_url/api/issues/SMK-1" || true)"
+[ "$status" = "200" ] || fail "PATCH /api/issues/SMK-1 returned ${status:-nothing} (expected 200)"
+
+status="$(tls_curl -o "$TMP_DIR/issue-labels.json" -w '%{http_code}' -X POST \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"labels":["smoke"]}' \
+  "$base_url/api/issues/SMK-1/labels" || true)"
+[ "$status" = "200" ] || fail "POST /api/issues/SMK-1/labels returned ${status:-nothing} (expected 200)"
+printf 'compose-smoke: PASS patched SMK-1 and set its labels through Caddy\n'
+
 # Project and feature writes are the third route-table slice. A throwaway
 # project carries one real request per @writes family - create, edit, feature
 # create, feature move, and delete - so the ownership block below can prove the
@@ -517,7 +547,8 @@ printf 'compose-smoke: PASS unsigned POST /webhooks/github is 401 through Caddy\
 # CURVED_REQUEST_LOG=1, so the log lines prove which process owns a route: the
 # read paths belong to READS_UPSTREAM's app, POST and DELETE /api/session
 # belong to SESSION_UPSTREAM's app, the project/feature writes belong to
-# WRITES_UPSTREAM's app, the fallback request above must show up only in app,
+# WRITES_UPSTREAM's app, the issue create/patch/label writes belong to
+# ISSUES_UPSTREAM's app, the fallback request above must show up only in app,
 # and a direct request to the Rust service must show up only in app-rs.
 printf 'compose-smoke: checking request ownership between app and app-rs\n'
 
@@ -559,6 +590,10 @@ assert_writes_owner() {
   assert_owner "$WRITES_OWNER" "$WRITES_OTHER" "$1"
 }
 
+assert_issues_owner() {
+  assert_owner "$ISSUES_OWNER" "$ISSUES_OTHER" "$1"
+}
+
 # /api/me rather than /api/projects: app's own healthcheck polls /api/projects,
 # so that line would appear in app's log even when reads are app-rs's. The
 # bearer is the one credential both services share at B1.
@@ -594,6 +629,14 @@ assert_writes_owner 'PATCH /api/projects/WRK/features/1 200'
 assert_writes_owner 'DELETE /api/projects/WRK 204'
 printf 'compose-smoke: PASS project/feature writes are served only by %s (WRITES_UPSTREAM)\n' \
   "$WRITES_OWNER"
+
+# The issue create at the SMK seed and the PATCH/label requests after it are one
+# real line per @issue_create, @issue_patch, and @issue_actions family.
+assert_issues_owner 'POST /api/issues 201'
+assert_issues_owner 'PATCH /api/issues/SMK-1 200'
+assert_issues_owner 'POST /api/issues/SMK-1/labels 200'
+printf 'compose-smoke: PASS issue create/patch/labels are served only by %s (ISSUES_UPSTREAM)\n' \
+  "$ISSUES_OWNER"
 app_logged=0
 for _ in $(seq 1 10); do
   if "${COMPOSE[@]}" logs --no-log-prefix app 2>/dev/null \

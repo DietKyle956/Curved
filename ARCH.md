@@ -17,9 +17,9 @@ The product constraints themselves (status machine, one active claim per agent
 per project, append-only history) are in `AGENTS.md` and `initial_idea.md`. This file is about
 where their implementation lives.
 
-B1/B2/B3 transition state: the production stack runs two backend processes from
-one image while route ownership moves to Rust. Route ownership lives in the
-single checked-in `deploy/routes.caddy` snippet imported by
+B1/B2/B3/B4 transition state: the production stack runs two backend processes
+from one image while route ownership moves to Rust. Route ownership lives in
+the single checked-in `deploy/routes.caddy` snippet imported by
 `deploy/Caddyfile`. The B1 matcher (`@reads`) sends GET `/api/me`,
 `/api/ready`, `/api/passkeys/available`, `/api/projects`, `/api/projects/*`,
 `/api/issues`, and `/api/issues/*` to `{$READS_UPSTREAM:app-rs:4747}`. B2 adds
@@ -28,20 +28,30 @@ the `@session` matcher, which sends `POST /api/session` and
 `@writes` matcher, which sends `POST` on exactly `/api/projects` and `POST`,
 `PATCH`, and `DELETE` under `/api/projects/*` to
 `{$WRITES_UPSTREAM:app-rs:4747}`; GET on those paths still matches `@reads`, so
-the project and feature reads keep the B1 owner. The bare fallback sends
-everything else to `{$APP_UPSTREAM:app:4747}`: Node still owns the issue and
+the project and feature reads keep the B1 owner. B4 adds three matchers for
+issue writes: `@issue_create` (`POST /api/issues`), `@issue_patch` (`PATCH` on
+the single segment `/api/issues/*`), and `@issue_actions` (`POST
+/api/issues/*/labels` and `POST /api/issues/*/unblock`), all to
+`{$ISSUES_UPSTREAM:app-rs:4747}`, so issue create, patch, label replacement, and
+unblock are native while `/api/issues/*/transition`, `/api/issues/*/comments`,
+`/api/issues/*/relations`, `/api/issues/*/block`, and `/api/issues/*/release`
+remain Node. The bare fallback sends everything else to
+`{$APP_UPSTREAM:app:4747}`: Node still owns the remaining issue actions, the
 claim writes, the agent flow, the webhook, `/api/events` (handled by
 `deploy/Caddyfile`), static assets, and the passkey routes other than
 availability, including `/api/session/passkey*`. The native side is the
 `curved-http` crate: `crates/curved-http/src/app.rs` is the dispatcher, and the
-project and feature write handlers live in
-`crates/curved-http/src/routes/projects.rs` and
-`crates/curved-http/src/routes/features.rs` beside the B1 read modules;
+project, feature, and issue write handlers live in
+`crates/curved-http/src/routes/projects.rs`,
+`crates/curved-http/src/routes/features.rs`, and
+`crates/curved-http/src/routes/issues.rs` beside the B1 read modules;
 `crates/curved-composition/src/serve.rs` is the `curved serve` entrypoint. A
 slice rollback is an upstream change plus a Caddy recreate, independently per
 slice: `READS_UPSTREAM=app:4747` reverts reads, `SESSION_UPSTREAM=app:4747`
-reverts session create and logout, and `WRITES_UPSTREAM=app:4747` reverts
-project and feature writes, each in the environment or `deploy/.env`.
+reverts session create and logout, `WRITES_UPSTREAM=app:4747` reverts
+project and feature writes, and `ISSUES_UPSTREAM=app:4747` reverts issue
+create, patch, label replacement, and unblock, each in the environment or
+`deploy/.env`.
 Schema setup belongs to the Rust workspace:
 `crates/curved-postgres/src/migrate.rs` owns the embedded runner, the
 `schema_migrations` ledger SQL, and `MIGRATION_LOCK_KEY`, and

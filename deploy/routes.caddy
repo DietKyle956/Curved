@@ -20,8 +20,14 @@
 # /api/projects, and POST, PATCH, and DELETE under /api/projects/*, go to
 # `WRITES_UPSTREAM`. GET on those paths still matches `@reads` above, so reads
 # keep the B1 owner. These writes are project create, patch, and delete plus
-# feature create and move; issue and claim writes, the agent flow, and the
-# webhook stay with the Node fallback.
+# feature create and move; claim writes, the remaining issue actions, the agent
+# flow, and the webhook stay with the Node fallback.
+#
+# B4: issue create, patch, label replacement, and unblock are served by the Rust
+# service. POST on exactly /api/issues, PATCH on /api/issues/*, and POST on
+# /api/issues/*/labels and /api/issues/*/unblock go to `ISSUES_UPSTREAM`;
+# transition, comments, relations, block, and release stay with the Node
+# fallback, as do issue reads, which still match `@reads` above.
 #
 # Reads are not tied to a file edit: READS_UPSTREAM defaults to the Rust
 # service, and pointing it back at Node reverts ownership in one command:
@@ -34,6 +40,10 @@
 #
 # Project and feature write ownership reverts the same way again:
 #   WRITES_UPSTREAM=app:4747 docker compose -p curved-prod \
+#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+#
+# Issue write ownership reverts the same way, independently of the others:
+#   ISSUES_UPSTREAM=app:4747 docker compose -p curved-prod \
 #     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
 @reads {
 	method GET
@@ -59,6 +69,32 @@ handle @session {
 }
 handle @writes {
 	reverse_proxy {$WRITES_UPSTREAM:app-rs:4747}
+}
+
+# B4: issue create, patch, label replacement, and unblock; other issue actions
+# and GET stay on @reads or the Node fallback.
+@issue_create {
+	method POST
+	path /api/issues
+}
+handle @issue_create {
+	reverse_proxy {$ISSUES_UPSTREAM:app-rs:4747}
+}
+
+@issue_patch {
+	method PATCH
+	path_regexp ^/api/issues/[^/]+$
+}
+handle @issue_patch {
+	reverse_proxy {$ISSUES_UPSTREAM:app-rs:4747}
+}
+
+@issue_actions {
+	method POST
+	path_regexp ^/api/issues/[^/]+/(labels|unblock)$
+}
+handle @issue_actions {
+	reverse_proxy {$ISSUES_UPSTREAM:app-rs:4747}
 }
 
 # B0 default: Node owns every request the matchers above do not claim.
