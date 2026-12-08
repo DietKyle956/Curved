@@ -44,8 +44,7 @@ pub async fn handle(ctx: &RequestContext<'_>) -> Option<AppResult<Response>> {
 /// the same `project` option and `issueContext` Node passes (app.ts:760-766).
 async fn ready(ctx: &RequestContext<'_>) -> AppResult<Response> {
     let auth = ctx.auth().await?;
-    let state = ctx.state();
-    let store = state.ports.reader();
+    let store = ctx.store();
     let queue = list_ready(
         store.as_ref(),
         &ListReadyOptions {

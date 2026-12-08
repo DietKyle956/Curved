@@ -34,9 +34,8 @@ pub async fn handle(ctx: &RequestContext<'_>) -> Option<AppResult<Response>> {
 /// Public on purpose: the sign-in page asks whether this domain has a usable
 /// credential before any authentication. The response is never cached.
 async fn available(ctx: &RequestContext<'_>) -> AppResult<Response> {
-    let state = ctx.state();
-    let store = state.ports.reader();
-    let availability = passkeys_available(store.as_ref(), &state.rp_id).await?;
+    let store = ctx.store();
+    let availability = passkeys_available(store.as_ref(), &ctx.state().rp_id).await?;
     Ok(json_response(
         StatusCode::OK,
         &AvailableBody {

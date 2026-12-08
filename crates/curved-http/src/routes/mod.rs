@@ -17,6 +17,7 @@ pub mod ready;
 
 use axum::http::{HeaderMap, Method};
 use curved_application::AppResult;
+use curved_application::ports::Store;
 use percent_encoding::percent_decode_str;
 use tokio::sync::OnceCell;
 
@@ -29,7 +30,6 @@ use crate::auth::{self, AuthContext};
 pub struct RequestContext<'a> {
     state: &'a AppState,
     method: &'a Method,
-    path: &'a str,
     segments: &'a [&'a str],
     query: &'a str,
     headers: &'a HeaderMap,
@@ -40,7 +40,9 @@ impl<'a> RequestContext<'a> {
     pub(crate) fn new(
         state: &'a AppState,
         method: &'a Method,
-        path: &'a str,
+        // Kept in the signature for the dispatcher's call site; the context
+        // works from `segments` alone and no route reads the raw path.
+        _path: &'a str,
         segments: &'a [&'a str],
         query: &'a str,
         headers: &'a HeaderMap,
@@ -48,7 +50,6 @@ impl<'a> RequestContext<'a> {
         RequestContext {
             state,
             method,
-            path,
             segments,
             query,
             headers,
@@ -64,8 +65,11 @@ impl<'a> RequestContext<'a> {
         self.method
     }
 
-    pub fn path(&self) -> &str {
-        self.path
+    /// The read store every route queries. Hides the ports navigation so a
+    /// module never names `AppState`'s internals, and returns a fresh pooled
+    /// handle per call like `Ports::reader`.
+    pub fn store(&self) -> Box<dyn Store> {
+        self.state.ports.reader()
     }
 
     /// `segments[0]`, never absent: an empty path yields one empty segment.
@@ -81,10 +85,6 @@ impl<'a> RequestContext<'a> {
     /// `segments[2]`.
     pub fn action(&self) -> Option<&str> {
         self.segments.get(2).copied()
-    }
-
-    pub fn segment(&self, index: usize) -> Option<&str> {
-        self.segments.get(index).copied()
     }
 
     pub fn segment_count(&self) -> usize {

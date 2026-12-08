@@ -71,7 +71,7 @@ async fn list(ctx: &RequestContext<'_>) -> AppResult<Response> {
     }
 
     let auth = ctx.auth().await?;
-    let store = ctx.state().ports.reader();
+    let store = ctx.store();
     // `queryParam` drops absent and empty values, so `?project=` and `?status=`
     // are no filter at all.
     let issues = list_issues(
@@ -98,7 +98,7 @@ async fn detail(ctx: &RequestContext<'_>, key: &str) -> AppResult<Response> {
         return Ok(route_not_found());
     }
 
-    let store = ctx.state().ports.reader();
+    let store = ctx.store();
     let timeline = get_issue_timeline(
         store.as_ref(),
         key,

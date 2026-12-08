@@ -7,7 +7,7 @@
 //! the cookie itself carries nothing else.
 
 use axum::http::HeaderMap;
-use axum::http::header::{AUTHORIZATION, COOKIE, HeaderName};
+use axum::http::header::{AUTHORIZATION, COOKIE, HeaderName, HeaderValue};
 use curved_application::ports::Ports;
 use curved_application::use_cases::{agents, sessions};
 use curved_application::{AppError, AppResult};
@@ -89,10 +89,11 @@ impl AuthContext {
 /// Resolves the request identity exactly as `resolveActor` does.
 ///
 /// Bearer credentials are authoritative and never fall back to the cookie.
-/// A UI bearer compares constant-time over SHA-256 digests; any other bearer
-/// is hashed and looked up as an agent token. Without an `Authorization`
-/// header the first `curved_session` cookie is validated against the session
-/// table. Everything else is `not_authenticated`.
+/// The raw bytes of a present header select this lane even when they are not
+/// visible ASCII. A UI bearer compares constant-time over SHA-256 digests; any
+/// other bearer is hashed and looked up as an agent token. Without an
+/// `Authorization` header the first `curved_session` cookie is validated
+/// against the session table. Everything else is `not_authenticated`.
 pub async fn resolve_actor(
     ports: &dyn Ports,
     ui_token: &str,
@@ -124,18 +125,30 @@ pub async fn resolve_actor(
 
 /// The combined value of every header with this name, as Node's `Headers.get`
 /// does for headers other than `set-cookie`.
+///
+/// Node hands header bytes to JavaScript as latin-1 code points, so a value
+/// that is not visible ASCII still becomes a string (for example the bytes of
+/// `café` become `cafÃ©`). `to_str` would instead fail and make the header look
+/// absent, which would wrongly fall back to the session cookie; presence alone
+/// must commit the request to the bearer lane.
 fn combined_header(headers: &HeaderMap, name: HeaderName) -> Option<String> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?;
-    let mut combined = first.to_str().ok()?.to_owned();
+    let mut combined = latin1(first);
     for value in values {
-        let Ok(value) = value.to_str() else {
-            continue;
-        };
         combined.push_str(", ");
-        combined.push_str(value);
+        combined.push_str(&latin1(value));
     }
     Some(combined)
+}
+
+/// Decodes header bytes the way Node does: every byte is one code point.
+fn latin1(value: &HeaderValue) -> String {
+    value
+        .as_bytes()
+        .iter()
+        .map(|&byte| char::from(byte))
+        .collect()
 }
 
 /// Parses the `Bearer <token>` shape: case-insensitive scheme, at least one

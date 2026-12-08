@@ -461,30 +461,48 @@ printf 'compose-smoke: PASS unsigned POST /webhooks/github is 401 through Caddy\
 # only in app-rs.
 printf 'compose-smoke: checking request ownership between app and app-rs\n'
 
+# Prints the owning service's log tail and fails when `expected` is missing
+# from it, then fails when the other service logged the same line.
+assert_read_owner() {
+  local expected="$1"
+  local logged=0
+  for _ in $(seq 1 10); do
+    if "${COMPOSE[@]}" logs --no-log-prefix "$READS_OWNER" 2>/dev/null \
+      | grep -Fq "$expected"; then
+      logged=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$logged" -ne 1 ]; then
+    printf 'compose-smoke: %s log tail follows\n' "$READS_OWNER" >&2
+    "${COMPOSE[@]}" logs --tail=40 "$READS_OWNER" >&2 || true
+    fail "$READS_OWNER did not log the read request as '$expected'"
+  fi
+  if "${COMPOSE[@]}" logs --no-log-prefix "$READS_OTHER" 2>/dev/null \
+    | grep -Fq "$expected"; then
+    fail "$READS_OTHER logged '$expected', which $READS_OWNER should own"
+  fi
+}
+
 # /api/me rather than /api/projects: app's own healthcheck polls /api/projects,
 # so that line would appear in app's log even when reads are app-rs's. The
 # bearer is the one credential both services share at B1.
 status="$(tls_status -H "Authorization: Bearer $UI_TOKEN" "$base_url/api/me" || true)"
 [ "$status" = "200" ] || fail "GET /api/me returned ${status:-nothing} (expected 200)"
-read_logged=0
-for _ in $(seq 1 10); do
-  if "${COMPOSE[@]}" logs --no-log-prefix "$READS_OWNER" 2>/dev/null \
-    | grep -Fq 'GET /api/me 200'; then
-    read_logged=1
-    break
-  fi
-  sleep 1
-done
-if [ "$read_logged" -ne 1 ]; then
-  printf 'compose-smoke: %s log tail follows\n' "$READS_OWNER" >&2
-  "${COMPOSE[@]}" logs --tail=40 "$READS_OWNER" >&2 || true
-  fail "$READS_OWNER did not log the read request as 'GET /api/me 200'"
-fi
-if "${COMPOSE[@]}" logs --no-log-prefix "$READS_OTHER" 2>/dev/null \
-  | grep -Fq 'GET /api/me 200'; then
-  fail "$READS_OTHER logged /api/me, which $READS_OWNER should own"
-fi
-printf 'compose-smoke: PASS GET /api/me is served only by %s (READS_UPSTREAM)\n' \
+
+# GET /api/projects/SMK is the project-detail shape; the /api/projects list is
+# still avoided because the app healthcheck polls it. /api/ready and
+# /api/issues/SMK-1 were already requested above, and both services drop the
+# query string, so /api/ready?project=SMK logs as `/api/ready`.
+status="$(tls_status -H "Cookie: $cookie_pair" "$base_url/api/projects/SMK" || true)"
+[ "$status" = "200" ] || fail "GET /api/projects/SMK returned ${status:-nothing} (expected 200)"
+
+assert_read_owner 'GET /api/me 200'
+assert_read_owner 'GET /api/projects/SMK 200'
+assert_read_owner 'GET /api/ready 200'
+assert_read_owner 'GET /api/issues/SMK-1 200'
+printf 'compose-smoke: PASS GET /api/me, /api/projects/SMK, /api/ready, and /api/issues/SMK-1 are served only by %s (READS_UPSTREAM)\n' \
   "$READS_OWNER"
 app_logged=0
 for _ in $(seq 1 10); do

@@ -93,6 +93,10 @@ const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--r
                   than the Rust app-rs, the same gate for a reads rollback.
                   READS_UPSTREAM=app:4747 has the same effect.
 
+scripts/acceptance.sh runs this file twice by default: once with the caller's
+flags, then with --reads-node --skip-browser, so both matcher directions are
+gated. Passing --reads-node or READS_UPSTREAM selects a single direction.
+
 Legs: database, cli, mcp, server, http+sse, webhook, palette-seed, browser.
 `;
 
@@ -2417,16 +2421,46 @@ async function httpLeg(server, databaseUrl, alphaToken) {
   // through Caddy belongs to whichever app owns reads for this run (app-rs by
   // default, app with `--reads-node`), and a request sent straight to the Rust
   // port is app-rs's. The ports are unpublished, so neither log can borrow the
-  // other's traffic.
+  // other's traffic. Every read family deploy/routes.caddy hands to @reads gets
+  // its own line below: /api/me, /api/passkeys/available, /api/projects/<key>,
+  // /api/projects/<key>/features, /api/issues (list), /api/issues/<key>, and
+  // /api/ready. /api/projects (list) stays out because an app healthcheck polls
+  // it, so that line can appear in the fallback's log in either direction.
   const readsNode = readsOwner === "app";
-  await assertOwner(
+  const readsOwnerLog = readsNode ? logs.node : logs.rs;
+  const readsOwnerName = readsNode ? "app" : "app-rs";
+  const readsOtherLog = readsNode ? logs.rs : logs.node;
+  const readsOtherName = readsNode ? "app-rs" : "app";
+  const assertReadsOwner = (expected) =>
+    assertOwner(
+      leg,
+      expected,
+      readsOwnerLog,
+      readsOwnerName,
+      readsOtherLog,
+      readsOtherName,
+    );
+
+  await assertReadsOwner("GET /api/me 200");
+
+  // The public sign-in probe is the passkey read family: it is what the sign-in
+  // page asks through Caddy before any credential exists.
+  const available = await fetch(`${baseUrl}/api/passkeys/available`, {
+    headers: bearer,
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
     leg,
-    "GET /api/me 200",
-    readsNode ? logs.node : logs.rs,
-    readsNode ? "app" : "app-rs",
-    readsNode ? logs.rs : logs.node,
-    readsNode ? "app-rs" : "app",
+    available.status === 200,
+    `GET /api/passkeys/available returned ${available.status}`,
   );
+  const availableBody = await available.json();
+  assert(
+    leg,
+    typeof availableBody?.available === "boolean",
+    `GET /api/passkeys/available returned ${JSON.stringify(truncate(JSON.stringify(availableBody)))}`,
+  );
+  await assertReadsOwner("GET /api/passkeys/available 200");
   const ownerProbe = await fetch(`http://127.0.0.1:${rsPort}${OWNER_PROBE_PATH}`, {
     signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
   });
@@ -2499,6 +2533,8 @@ async function httpLeg(server, databaseUrl, alphaToken) {
   );
   const projectId = issuesBody.issues[0].projectId;
   assert(leg, Number.isInteger(projectId), `project id was ${JSON.stringify(projectId)}`);
+  // The list shape of /api/issues; the query string is dropped from both logs.
+  await assertReadsOwner("GET /api/issues 200");
 
   // CRV-3: the HTTP surface carries parent on create and children on detail.
   // Dedicated projects again keep the ${PROJECT_KEY} numbering intact.
@@ -2838,6 +2874,8 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     httpChildDetailBody?.issue?.parentKey === httpParentKey,
     `GET /api/issues/${httpChildKey} issue.parentKey was ${JSON.stringify(httpChildDetailBody?.issue?.parentKey)}`,
   );
+  // The detail shape of /api/issues/*; the query string is dropped from both logs.
+  await assertReadsOwner(`GET /api/issues/${httpParentKey} 200`);
 
   const crossProject = "HXO";
   const crossProjectCreated = await createProject(crossProject, "Other");
@@ -2952,6 +2990,29 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     JSON.stringify(projectDetailBody?.project) === JSON.stringify(tac),
     `GET /api/projects/${PROJECT_KEY} returned ${JSON.stringify(truncate(JSON.stringify(projectDetailBody)))}`,
   );
+  // The detail shape of /api/projects/*.
+  await assertReadsOwner(`GET /api/projects/${PROJECT_KEY} 200`);
+
+  // The features list is the other /api/projects/* shape the matcher claims.
+  // PROJECT_KEY stays feature-free before the browser leg, so this is a plain
+  // empty list and adds no rows the browser's empty-state assertion could see.
+  const projectFeaturesResponse = await fetch(
+    `${baseUrl}/api/projects/${PROJECT_KEY}/features`,
+    { headers: bearer, signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS) },
+  );
+  assert(
+    leg,
+    projectFeaturesResponse.status === 200,
+    `GET /api/projects/${PROJECT_KEY}/features returned ${projectFeaturesResponse.status}`,
+  );
+  const projectFeaturesBody = await projectFeaturesResponse.json();
+  assert(
+    leg,
+    Array.isArray(projectFeaturesBody?.features) &&
+      projectFeaturesBody.features.length === 0,
+    `GET /api/projects/${PROJECT_KEY}/features returned ${JSON.stringify(truncate(JSON.stringify(projectFeaturesBody)))}`,
+  );
+  await assertReadsOwner(`GET /api/projects/${PROJECT_KEY}/features 200`);
 
   const projectPatchResponse = await fetch(`${baseUrl}/api/projects/${PROJECT_KEY}`, {
     method: "PATCH",
@@ -3052,6 +3113,9 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     !readyKeys.some((key) => key.startsWith("OPS-")),
     `GET /api/ready listed archived-project issues: ${JSON.stringify(truncate(JSON.stringify(readyAllBody)))}`,
   );
+  // The query string is dropped from both logs, so this line covers /api/ready
+  // and /api/ready?project=... alike.
+  await assertReadsOwner("GET /api/ready 200");
 
   const readyOpsResponse = await fetch(`${baseUrl}/api/ready?project=OPS`, {
     headers: bearer,
@@ -3800,7 +3864,7 @@ async function main() {
     await httpLeg(server, acceptanceUrl, alphaToken);
     pass(
       "http+sse",
-      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE`,
+      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, read-route ownership for every @reads family`,
     );
 
     gate.currentLeg = "webhook";

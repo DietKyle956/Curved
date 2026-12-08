@@ -114,15 +114,20 @@ The B1 edge itself is proven outside the parity harness, because the goldens
 describe responses, not which process answered. The mixed-owner acceptance stack
 (`scripts/acceptance.mjs`) starts Node, `app-rs`, and the pinned Caddy image with
 `deploy/routes.caddy` and sends every HTTP leg through Caddy, with reads on
-`app-rs` by default; `--reads-node` (or `READS_UPSTREAM=app:4747`) runs the same
-gate with reads on Node, which is the rollback direction. Ownership is asserted
-from the per-process request log, not from a header: with
-`CURVED_REQUEST_LOG=1` each app prints `<METHOD> <path> <status>`, and the gate
-requires `GET /api/me 200` in exactly the owning app's log, never the other's,
-plus a direct probe to the Rust port that appears only in `app-rs`'s log.
-`npm run smoke:compose` makes the same assertions from the deployed compose
-logs: `GET /api/me 200` only in `READS_UPSTREAM`'s app, `POST /webhooks/github
-401` only in `app`, and the direct owner probe only in `app-rs`.
+`app-rs` by default. `scripts/acceptance.sh` runs the gate twice by default: the
+default direction and then `--reads-node --skip-browser`, so the rollback
+direction is checked in; passing `--reads-node` or `READS_UPSTREAM=app:4747`
+selects that direction alone. Ownership is asserted from the per-process request
+log, not from a header: with `CURVED_REQUEST_LOG=1` each app prints
+`<METHOD> <path> <status>`, and for every read family in the matcher
+(`/api/me`, project detail, features, issue list, issue detail, `/api/ready`,
+`/api/passkeys/available`) the gate requires the exact line in the owning app's
+log within 5s and never in the other's, plus a direct probe to the Rust port
+that appears only in `app-rs`'s log. The project list is excluded because the
+Node healthcheck polls it. `npm run smoke:compose` makes the same assertions
+from the deployed compose logs for `/api/me`, project detail, `/api/ready`, and
+issue detail, plus `POST /webhooks/github 401` only in `app` and the direct
+owner probe only in `app-rs`.
 
 ## Throwaway databases
 

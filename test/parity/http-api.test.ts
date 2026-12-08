@@ -17,6 +17,7 @@ import {
 import { checkJsonGolden, PARITY_UPDATE } from "./lib/golden.ts";
 import {
   captureResponse,
+  diff,
   type CapturedResponse,
 } from "./lib/normalize.ts";
 
@@ -40,6 +41,10 @@ interface IssueResponse {
   issue: { key: string; status: string };
 }
 
+interface ProjectListResponse {
+  projects: { key: string }[];
+}
+
 interface RawCall {
   captured: CapturedResponse;
   setCookie: string | null;
@@ -48,6 +53,7 @@ interface RawCall {
 /**
  * A read-cluster request: a GET whose path is owned by the native Rust service
  * in the B1 slice. Everything else in the frozen dialogue still goes to Node.
+ * Keep this list in sync with the `@reads` matcher in `deploy/routes.caddy`.
  */
 function isReadRequest(method: string, target: string): boolean {
   if (method !== "GET") {
@@ -68,6 +74,12 @@ function isReadRequest(method: string, target: string): boolean {
 interface ScenarioOptions {
   /** Routes the read cluster to the Rust server; writes stay on Node. */
   rustReads: boolean;
+}
+
+/** Reads a project list body's keys for archived-inclusion assertions. */
+function projectKeys(captured: CapturedResponse): string[] {
+  const parsed = JSON.parse(captured.body) as ProjectListResponse;
+  return parsed.projects.map((project) => project.key);
 }
 
 /**
@@ -206,6 +218,76 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
           expectedCode,
         );
         return captured;
+      }
+
+      /**
+       * Sends one request to a specific server without recording a golden
+       * step. Used for the direct Node-vs-Rust differential checks.
+       */
+      async function directCall(
+        target: ServerHandle,
+        method: string,
+        path: string,
+        lane: AuthLane,
+        body?: unknown,
+      ): Promise<CapturedResponse> {
+        const headers = authHeaders(lane);
+        let payload: string | undefined;
+        if (body !== undefined) {
+          headers["content-type"] = "application/json";
+          payload = JSON.stringify(body);
+        }
+        const response = await fetch(`${target.baseUrl}${path}`, {
+          method,
+          headers,
+          body: payload,
+        });
+        return captureResponse(response);
+      }
+
+      /** Runs one Node write through the real HTTP path with a status check. */
+      async function nodeWrite(
+        id: string,
+        method: string,
+        path: string,
+        lane: AuthLane,
+        body: unknown,
+        expectedStatus: number,
+      ): Promise<CapturedResponse> {
+        const captured = await directCall(server, method, path, lane, body);
+        assert.equal(
+          captured.status,
+          expectedStatus,
+          `${id}: expected status ${expectedStatus}`,
+        );
+        return captured;
+      }
+
+      /**
+       * Gets the same read from both servers and asserts normalized parity.
+       * Status, allowlisted headers, and the normalized JSON body must match;
+       * no golden file is consulted. Returns the Rust capture.
+       */
+      async function compareRead(
+        id: string,
+        path: string,
+        lane: AuthLane,
+      ): Promise<CapturedResponse> {
+        const rust = rustServer;
+        assert.ok(rust !== undefined, `${id}: the Rust server must be running`);
+        const [nodeCaptured, rustCaptured] = await Promise.all([
+          directCall(server, "GET", path, lane),
+          directCall(rust, "GET", path, lane),
+        ]);
+        assert.equal(rustCaptured.status, nodeCaptured.status, `${id}: status`);
+        assert.deepEqual(
+          rustCaptured.headers,
+          nodeCaptured.headers,
+          `${id}: headers`,
+        );
+        const difference = diff(nodeCaptured.body, rustCaptured.body);
+        assert.equal(difference, null, `${id}: body\n${difference}`);
+        return rustCaptured;
       }
 
       // Identity: human bearer, agent bearer, unauthenticated.
@@ -774,6 +856,73 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
       );
 
       if (options.rustReads) {
+        // Direct Node-vs-Rust differential reads for cases the frozen golden
+        // does not cover. These never append steps and never touch a golden.
+        await compareRead(
+          "reads.passkeys.available",
+          "/api/passkeys/available",
+          "none",
+        );
+        await compareRead(
+          "reads.issues.status-todo",
+          "/api/issues?status=todo",
+          "human-bearer",
+        );
+        await compareRead(
+          "reads.features.status-planned",
+          "/api/projects/TAC/features?status=planned",
+          "human-bearer",
+        );
+        // TAC-4 carries the dialogue's labels and comment; TAC-1 carries its
+        // relation add and remove events.
+        await compareRead(
+          "reads.issues.detail-after-labels-comments",
+          "/api/issues/TAC-4",
+          "human-bearer",
+        );
+        await compareRead(
+          "reads.issues.detail-after-relations",
+          "/api/issues/TAC-1",
+          "human-bearer",
+        );
+
+        // Archived-project inclusion: create and archive a throwaway project
+        // through Node's write route, then read both servers.
+        await nodeWrite(
+          "reads.projects.archive.create",
+          "POST",
+          "/api/projects",
+          "human-bearer",
+          { key: "ARC", name: "Archive me" },
+          201,
+        );
+        await nodeWrite(
+          "reads.projects.archive.archive",
+          "PATCH",
+          "/api/projects/ARC",
+          "human-bearer",
+          { archived: true },
+          200,
+        );
+        const archivedView = await compareRead(
+          "reads.projects.include-archived",
+          "/api/projects?includeArchived=true",
+          "human-bearer",
+        );
+        const defaultView = await compareRead(
+          "reads.projects.default-after-archive",
+          "/api/projects",
+          "human-bearer",
+        );
+        assert.ok(
+          projectKeys(archivedView).includes("ARC"),
+          "includeArchived=true must list the archived project",
+        );
+        assert.ok(
+          !projectKeys(defaultView).includes("ARC"),
+          "the default project list must omit the archived project",
+        );
+
         assert.ok(
           rustRequests > 0,
           "read slice replay must send at least one request to the Rust server",

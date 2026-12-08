@@ -58,7 +58,7 @@ async fn list(ctx: &RequestContext<'_>) -> AppResult<Response> {
     // `queryParam(url, "includeArchived") === "true"`: only the exact string
     // turns the archived projects on, and an empty value reads as absent.
     let include_archived = ctx.query_param("includeArchived").as_deref() == Some("true");
-    let store = ctx.state().ports.reader();
+    let store = ctx.store();
     let projects = list_projects(
         store.as_ref(),
         Some(ListProjectsOptions { include_archived }),
@@ -83,7 +83,7 @@ async fn detail(ctx: &RequestContext<'_>) -> AppResult<Response> {
     // The two-segment shape always has a key; a trailing slash yields "". The
     // use case, not the adapter, turns an unknown key into `not_found`.
     let key = ctx.key().unwrap_or("");
-    let store = ctx.state().ports.reader();
+    let store = ctx.store();
     let project = get_project(store.as_ref(), key).await?;
     Ok(json_response(
         StatusCode::OK,

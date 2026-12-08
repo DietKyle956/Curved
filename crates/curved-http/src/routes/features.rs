@@ -44,7 +44,7 @@ pub async fn handle(ctx: &RequestContext<'_>) -> Option<AppResult<Response>> {
 async fn list(ctx: &RequestContext<'_>) -> AppResult<Response> {
     ctx.auth().await?;
 
-    let store = ctx.state().ports.reader();
+    let store = ctx.store();
     let features = list_features(
         store.as_ref(),
         ListFeaturesInput {

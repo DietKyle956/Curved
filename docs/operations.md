@@ -171,10 +171,11 @@ after enabling it, a gzip-compressed JS asset, `401` then `200` on
 `issues_changed` frame for the project within 5s, `401` for an unsigned
 `POST /webhooks/github`, the loopback-only Postgres bind, both `app` and
 `app-rs` healthy, and that neither app service publishes a host port. It also
-proves ownership from the request logs: `GET /api/me 200` appears only in the
-`READS_UPSTREAM` app's log (app-rs by default), `POST /webhooks/github 401` only
-in `app`'s, and the direct owner probe only in `app-rs`'s. `npm run smoke:compose
--- --keep` keeps the smoke image for inspection.
+proves ownership from the request logs: `/api/me`, project detail, `/api/ready`,
+and issue detail appear only in the `READS_UPSTREAM` app's log (app-rs by
+default), `POST /webhooks/github 401` only in `app`'s, and the direct owner probe
+only in `app-rs`'s. The project list is not asserted because the Node healthcheck
+polls it. `npm run smoke:compose -- --keep` keeps the smoke image for inspection.
 
 ## Provisioning the Oracle host
 
