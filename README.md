@@ -22,9 +22,9 @@ nobody can say who did what when. Curved moves those rules out of the prompt.
 - **An append-only timeline.** Every status change, claim, comment, label, and
   relation is an `issue_events` row. Nothing updates one, and the only rows ever
   deleted are those belonging to a project someone deleted.
-- **An agent interface with no SQL.** MCP over stdio, the CLI, and the HTTP API
-  share one service layer; agents claim, comment, submit for review, block,
-  release, and plan project features.
+- **An agent interface with no SQL.** MCP over stdio, the `curved` CLI, and the
+  HTTP API enforce the same rules; agents claim, comment, submit for review,
+  block, release, and plan project features.
 - **Per-project keys, allocated atomically.** Issues are `TAC-14`, never a global
   counter.
 - **A human board.** A responsive SPA with five lanes, a ready queue, issue detail
@@ -114,14 +114,20 @@ working               integration branch, Verify-gated
 One Node 26 process over Postgres 18 serves the JSON API, the SPA, and the SSE
 stream, plus the GitHub webhook. The tree is layered: `src/domain/` holds pure
 rules, `src/application/` the SQL-free use cases and their ports,
-`src/adapters/` the HTTP, MCP, CLI, Postgres, and static boundaries, and
+`src/adapters/` the HTTP, MCP, Postgres, and static boundaries, and
 `src/composition/` the entry points. Imports point inward, and `npm run check`
 fails when one does not. [ARCH.md](ARCH.md) is the contract.
+
+The CLI is the Rust `curved` binary, built from the workspace under `crates/`
+with `cargo build --workspace --release --locked` and found at
+`target/release/curved`. It talks to Postgres directly and leaves MCP, the HTTP
+server, and the SPA on Node for now.
 
 ## Quick start
 
 ```sh
 npm install
+cargo build --workspace --release --locked   # the Rust CLI
 npm run db      # start Postgres and apply migrations
 npm run build
 export CURVED_UI_TOKEN=dev-secret
@@ -131,7 +137,7 @@ npm start
 Open <http://127.0.0.1:4747>; the first run creates a project. Sign in with a
 passkey (add it from the UI-token form) or with the token. For client work run
 `npm run dev` beside `npm start`, which puts Vite on 5173 and proxies `/api` to
-4747.
+4747. The CLI is `target/release/curved`; add it to `PATH` or run it by path.
 
 Checks: `npm test`, `npm run check`, `./scripts/init.sh`. The end-to-end gate is
 `npm run acceptance`, documented in
@@ -156,10 +162,13 @@ A promotion merge to `main` runs `Verify` and then deploys through
 ## Use it with agents
 
 ```sh
-node src/composition/cli.ts ready
-node src/composition/cli.ts claim
-node src/composition/cli.ts review <KEY> "what changed"
+curved ready
+curved claim
+curved review <KEY> "what changed"
 ```
+
+After a release build the binary is `target/release/curved`; put it on `PATH`,
+or set `CURVED_CLI_BIN` to its path for a harness that spawns the CLI.
 
 A project's numbered plan is available to the same clients: MCP
 `create_feature` / `list_features`, CLI `feature add|list|move`, and the three

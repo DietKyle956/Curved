@@ -2,7 +2,9 @@
 
 ## Workstation prerequisites
 
-- Node 26 with npm, and Docker with the Compose plugin for the local Postgres.
+- Node 26 with npm, the Rust toolchain pinned by `rust-toolchain.toml` (`rustup`
+  installs it on first use), and Docker with the Compose plugin for the local
+  Postgres.
 - Chromium for the browser acceptance leg; see [Acceptance gate](#acceptance-gate).
 - `dig` for DNS diagnosis of the deployed host. It ships in the `bind` package;
   on Arch run `sudo pacman -S bind`. Reach for it instead of `getent hosts` when
@@ -12,13 +14,18 @@
 
 ## Local commands
 
-- `npm run db` - start Postgres and apply migrations.
+- `cargo build --workspace --release --locked` - build the `curved` binary at
+  `target/release/curved`; the shell gates and the parity replay select it
+  through `CURVED_CLI_BIN`.
+- `npm run db` - start Postgres and apply migrations through
+  `target/release/curved migrate` (`CURVED_CLI_BIN` overrides the binary).
 - `npm run dev` - run the Vite dev server on port 5173 and proxy `/api` to
   `http://127.0.0.1:4747`; start `npm start` in another terminal.
 - `npm run build` - typecheck, then build the SPA into `web/dist`.
-- `npm start` - run the HTTP server and SPA on `PORT` (default 4747); requires
-  `CURVED_UI_TOKEN`. Run `npm run build` first for the SPA.
-- `./scripts/init.sh` - print the last ten commits, install, database, check, build.
+- `npm start` - run the Node HTTP server and SPA on `PORT` (default 4747);
+  requires `CURVED_UI_TOKEN`. Run `npm run build` first for the SPA.
+- `./scripts/init.sh` - print the last ten commits, install, build the Rust
+  binary, database, check, build.
 - `./scripts/clean-state.sh` - end-of-session gate.
 - `./scripts/configure-github.sh` - one-time repository admin setup: merge
   commits only, the Actions pull-request permission, and branch protection for
@@ -48,23 +55,29 @@
   `deploy/restore.sh` against stub binaries, with no Docker, database, or
   network. See [Backups and restore](operations.md#backups-and-restore).
 - `npm test` - tests run against the isolated `curved_test` database.
-- `npm run parity` - replay the frozen Node golden transcripts through the
-  CLI, MCP, and HTTP seams. This is the CI gate; it never rewrites a file.
+- `npm run parity` - replay the golden transcripts through the Rust CLI binary
+  and the Node MCP and HTTP seams. This is the CI gate; it never rewrites a file.
   See [Parity harness](parity.md).
-- `npm run parity:generate` - regenerate those goldens from the current Node
-  oracle (`PARITY_UPDATE=1`). Only run it for an intended contract change, and
-  commit the reviewed golden diff with that change.
+- `npm run parity:generate` - regenerate the MCP and HTTP goldens from the
+  current Node oracle (`PARITY_UPDATE=1`). The CLI corpus is frozen and is left
+  untouched. Only run it for an intended contract change, and commit the
+  reviewed golden diff with that change.
 - `npm run check` - typecheck, the import-direction architecture check, the
   documentation link/anchor/path check, then the tests.
 
 ## Parity harness
 
-The harness in `test/parity/` freezes the current Node implementation as the
-reference oracle for the Rust port. `npm run parity` replays the checked-in
-goldens; CI runs it as the `Parity` job on every push and pull request to
-`working` or `main`, and `deploy` needs it, so a red replay blocks a promotion.
+The harness in `test/parity/` freezes the reference behavior for the Rust port.
+`npm run parity` replays the checked-in goldens: the CLI corpus against the Rust
+`curved` binary, and the MCP and HTTP corpora against the Node implementations
+that still serve those seams. CI runs it as the `Parity` job on every push and
+pull request to `working` or `main`, and `deploy` needs it, so a red replay
+blocks a promotion.
 
-Regenerate only for an intended contract change:
+The CLI goldens were recorded from the Node CLI before it was retired in the
+Phase A cutover and are now frozen reference data; `npm run parity:generate`
+leaves them untouched. Regenerate the MCP and HTTP goldens only for an intended
+contract change:
 
 1. Make the Node-side behavior change in the same pull request.
 2. Run `npm run parity:generate` locally against the Node oracle.
@@ -77,11 +90,12 @@ allowlist, and binary selectors are in [Parity harness](parity.md).
 
 ## Rust workspace
 
-The Rust workspace under `crates/` and `xtask/` holds the ported core: the pure
-domain rules, the application ports and use cases, the Postgres repositories and
-transaction store, the crypto helpers, the LISTEN event hub, and the embedded
-migration runner behind `curved migrate`. The CLI, HTTP server, and MCP server
-remain Node until their cutover slices; see
+The Rust workspace under `crates/` and `xtask/` holds the ported core and the
+`curved` binary: the pure domain rules, the application ports and use cases, the
+Postgres repositories and transaction store, the crypto helpers, the LISTEN event
+hub, the embedded migration runner behind `curved migrate`, and the CLI itself.
+Since the Phase A cutover the binary serves every CLI path; the HTTP server and
+the MCP server remain Node until their Phase B slices (MCP at B6). See
 [Rust architecture](rust-rewrite/07-rust-architecture.md). Rust gates run
 locally with:
 
@@ -93,6 +107,30 @@ locally with:
 
 The same commands run in the `Rust` CI job. Node remains required for the SPA
 build and the existing Node gates.
+
+## Rolling back the Phase A cutover
+
+Phase A is one commit: the TypeScript CLI was deleted, `package.json` lost its
+`cli` script, `migrate` became `curved migrate`, and the local gates began
+selecting the Rust binary. Rollback is code-only; the database, the migrations,
+and the data are untouched. Both implementations speak the same schema and the
+same API, so there is no migration or data action.
+
+1. Revert the cutover commit on `working`: `git revert <cutover-sha>` (use
+   `-m 1` if it is a merge commit), and push the revert through the normal pull
+   request path.
+2. Restore the `cli` script in `package.json`:
+   `"cli": "node src/composition/cli.ts"`, so the reverted tree resolves the old
+   entrypoint again.
+3. Point the machine-local `~/.local/bin/curved` wrapper's CLI branch back at
+   Node (`node "$CURVED_CHECKOUT/src/composition/cli.ts"`) and leave its MCP
+   branch on Node. The wrapper is machine-local and not managed by this
+   repository, so this step is manual on each workstation.
+4. Rerun the CLI golden corpus against the restored Node CLI and confirm it is
+   green.
+
+No migration or data action: the schema and every row are identical across the
+cutover, and the Rust `curved migrate` output already matches the frozen corpus.
 
 ## Branch flow
 
@@ -125,14 +163,17 @@ the repository once with `scripts/configure-github.sh` (see
 `npm run acceptance` is the end-to-end gate for the shipped entry points. It runs
 `bash scripts/acceptance.sh`, which starts Postgres with
 `bash scripts/db.sh --no-migrate` (readiness only, so the local `curved` database
-gets no migrations), rebuilds `web/dist` with `npm run build:web` so the browser
-leg exercises the tree under test, then hands off to
-`node scripts/acceptance.mjs`.
+gets no migrations), builds the Rust CLI with
+`cargo build --workspace --release --locked`, rebuilds `web/dist` with
+`npm run build:web` so the browser leg exercises the tree under test, then hands
+off to `node scripts/acceptance.mjs`. The script exports `CURVED_CLI_BIN`
+(default `target/release/curved`), so the throwaway database migration and every
+CLI leg drive the Rust binary while the orchestrator itself stays on Node.
 
 The orchestrator creates one throwaway database,
 `curved_acceptance_<pid>_<epoch>`, from `DATABASE_URL` (falling back to the repo
-`.env`, then `postgres://curved:curved@127.0.0.1:55432/curved`), migrates it, and
-runs every leg against it:
+`.env`, then `postgres://curved:curved@127.0.0.1:55432/curved`), migrates it with
+`curved migrate` through `CURVED_CLI_BIN`, and runs every leg against it:
 
 - `cli` - `project add`, `project list`, `project show`, `project edit` with a
   status, priority, and date change, `project archive`, `project restore`,
@@ -230,9 +271,10 @@ fails when any row of `projects`, `issues`, `issue_events`, `agents`, `labels`,
 `FAIL <leg>:` line names the leg that produced it.
 
 The gate builds on the other two entry points rather than replacing them:
-`./scripts/init.sh` is still the baseline (install, database, check, build) and
-`./scripts/clean-state.sh` is still the end-of-session gate. This is the only one
-that runs the CLI, MCP server, HTTP server, webhook, and SPA together.
+`./scripts/init.sh` is still the baseline (install, Rust build, database, check,
+build) and `./scripts/clean-state.sh` is still the end-of-session gate. This is
+the only one that runs the CLI, MCP server, HTTP server, webhook, and SPA
+together.
 
 `./scripts/init.sh` prints the last ten commits from `gh` (falling back to
 `git log`) and the current gate result; session evidence lives in git and PR

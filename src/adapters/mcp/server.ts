@@ -43,7 +43,7 @@ export async function resolveAgentFromToken(
   if (token.length === 0) {
     throw new ServiceError(
       "not_authenticated",
-      'no agent token: set CURVED_AGENT_TOKEN to a token created with "node src/composition/cli.ts agent add <name>"',
+      'no agent token: set CURVED_AGENT_TOKEN to a token created with "curved agent add <name>"',
     );
   }
   const agent = await authenticateAgent(ports, token);

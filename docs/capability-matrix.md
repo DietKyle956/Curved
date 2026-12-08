@@ -3,10 +3,10 @@
 Every operation Curved exposes, mapped across the three client surfaces: the
 local CLI, the stdio MCP server, and the HTTP API. The first column of each
 table is machine-checked against its source of truth by
-`test/capability-matrix.test.ts`: `COMMANDS` in `src/adapters/cli/help.ts`, the
-`registerTool` calls in `src/adapters/mcp/server.ts`, and the route table in
-`docs/api.md`. Adding, removing, or renaming an operation without updating this
-file fails the test.
+`test/capability-matrix.test.ts`: the frozen CLI catalog in
+`test/parity/golden/cli.json`, the `registerTool` calls in
+`src/adapters/mcp/server.ts`, and the route table in `docs/api.md`. Adding,
+removing, or renaming an operation without updating this file fails the test.
 
 The actor marks name the lane an operation serves. CLI commands default to the
 human actor unless they accept `--as-agent` or read `CURVED_AGENT_TOKEN`, as the

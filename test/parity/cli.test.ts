@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { COMMANDS } from "../../src/adapters/cli/help.ts";
 import { createPorts } from "../../src/adapters/postgres/ports.ts";
 import { createDatabase } from "../../src/adapters/postgres/pool.ts";
 import { createAgent } from "../../src/application/agents.ts";
@@ -17,16 +16,13 @@ import {
   type ParityDatabase,
 } from "./lib/db.ts";
 import { acceptDifference } from "./lib/divergences.ts";
-import {
-  PARITY_UPDATE,
-  checkJsonGolden,
-  readJsonGolden,
-} from "./lib/golden.ts";
+import { PARITY_UPDATE, readJsonGolden } from "./lib/golden.ts";
 import { normalizeJsonText, normalizeRawText } from "./lib/normalize.ts";
 
 /**
  * The CLI golden corpus: every catalog path's help plus the human and `--json`
- * behavior of the verbs, recorded from the Node oracle.
+ * behavior of the verbs, recorded from the Node oracle before it was retired
+ * and now frozen. The Rust binary replays it.
  *
  * Each case starts from a freshly truncated database and seeds through the
  * application layer, so cases are independent and only public surfaces are
@@ -40,10 +36,6 @@ const UNREACHABLE_DATABASE_URL =
 
 const PORT_MESSAGE =
   'PORT must be an integer between 1 and 65535, got "invalid"';
-
-/** The default command is the Node oracle; any override is another build. */
-const NODE_ORACLE =
-  process.env.CURVED_CLI_BIN === undefined || process.env.CURVED_CLI_BIN === "";
 
 interface CliStep {
   args: string[];
@@ -116,33 +108,27 @@ function normalizeStdout(stdout: string, args: readonly string[]): string {
 }
 
 /**
- * Node validates server-only config eagerly, so an invalid PORT aborts before
- * argument parsing and prints one uncaught `Error:` stack. The harness reduces
- * that stack to the exact message the divergence entry records.
+ * An invalid PORT aborts before argument parsing and prints one uncaught
+ * `Error:` stack. The harness reduces that stack to the exact message the
+ * divergence entry records.
  */
-function normalizePortCrash(stderr: string, allowNonNode: boolean): string {
+function normalizePortCrash(stderr: string): string {
   const line = stderr
     .split("\n")
     .find((entry) => entry.startsWith(`Error: ${PORT_MESSAGE}`));
   if (line === undefined) {
-    if (allowNonNode) {
-      return normalizeCliText(stderr);
-    }
-    throw new Error(`unexpected PORT crash output:\n${stderr}`);
+    return normalizeCliText(stderr);
   }
   return PORT_MESSAGE;
 }
 
-function helpCase(): CliCase {
+function helpCase(catalogPaths: readonly string[]): CliCase {
   return {
     id: "help",
     seed: "no database; every catalog path via `<path> --help`, root is `--help`",
     env: { DATABASE_URL: UNREACHABLE_DATABASE_URL },
-    steps: COMMANDS.map((command) => ({
-      args:
-        command.path.length === 0
-          ? ["--help"]
-          : [...command.path, "--help"],
+    steps: catalogPaths.map((path) => ({
+      args: path.length === 0 ? ["--help"] : [...path.split(" "), "--help"],
     })),
   };
 }
@@ -646,7 +632,7 @@ async function recordCase(
     const result = await runCli(step.args, { env, timeoutMs: 60_000 });
     const stdout = normalizeStdout(result.stdout, step.args);
     const stderr = step.portCrash
-      ? normalizePortCrash(result.stderr, !NODE_ORACLE)
+      ? normalizePortCrash(result.stderr)
       : normalizeCliText(result.stderr);
 
     steps.push({ argv: step.args, exit: result.code, stdout, stderr });
@@ -715,16 +701,28 @@ function compareCliGoldens(
   }
 }
 
-test("CLI golden corpus", async () => {
-  const catalogPaths = COMMANDS.map((command) => command.path.join(" "));
+test(
+  "CLI golden corpus",
+  {
+    skip: PARITY_UPDATE
+      ? "CLI goldens are frozen and the Node oracle was retired in CRV-37; `parity:generate` leaves the CLI corpus untouched"
+      : false,
+  },
+  async () => {
+  const frozen = await readJsonGolden<GoldenCase[]>("cli.json");
+  const catalogPaths = frozen[0]?.paths;
+  assert.ok(
+    catalogPaths !== undefined && catalogPaths.length > 0,
+    "frozen CLI golden catalog has no paths",
+  );
   assert.equal(
     new Set(catalogPaths).size,
     catalogPaths.length,
-    "COMMANDS must not contain duplicate paths",
+    "frozen CLI golden catalog paths must be unique",
   );
 
   const cases: CliCase[] = [
-    helpCase(),
+    helpCase(catalogPaths),
     usageBasicsCase(),
     usageArgumentsCase(),
     helpResolutionCase(),
@@ -744,8 +742,8 @@ test("CLI golden corpus", async () => {
   const golden: GoldenCase[] = [
     {
       id: "catalog",
-      seed: "COMMANDS from src/adapters/cli/help.ts",
-      paths: catalogPaths,
+      seed: "frozen cli.json catalog paths",
+      paths: [...catalogPaths],
       steps: [],
     },
   ];
@@ -761,14 +759,6 @@ test("CLI golden corpus", async () => {
     golden.push(await recordCase(database, migrate));
   }, { label: "cli_migrate", migrate: false });
 
-  if (PARITY_UPDATE) {
-    assert.equal(
-      NODE_ORACLE,
-      true,
-      "parity:generate must run against the Node oracle",
-    );
-    await checkJsonGolden("cli.json", golden);
-    return;
-  }
-  compareCliGoldens(await readJsonGolden<GoldenCase[]>("cli.json"), golden);
-});
+  compareCliGoldens(frozen, golden);
+  },
+);

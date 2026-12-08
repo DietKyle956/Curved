@@ -66,9 +66,8 @@ rows.
 
 The agent path is MCP over stdio. It needs direct Postgres access
 (`DATABASE_URL`) and `CURVED_AGENT_TOKEN`. Ask the operator for both values;
-the token is minted once with `curved agent add <name>` (or
-`node src/composition/cli.ts agent add <name>` from a checkout) and only its
-SHA-256 is stored.
+the token is minted once with `curved agent add <name>` and only its SHA-256 is
+stored.
 
 MCP client config, with placeholders:
 

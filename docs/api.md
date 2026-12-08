@@ -7,12 +7,12 @@ path. One process owns all of it.
 ## Prerequisites
 
 1. Postgres: `docker compose up -d`.
-2. Schema: `npm run migrate`.
+2. Schema: `curved migrate`. The CLI is the Rust binary; a harness that spawns
+   it reads `CURVED_CLI_BIN` for the binary path.
 3. A UI token: export any secret as `CURVED_UI_TOKEN`. The server refuses to start
    without it and exits 1 with
    `CURVED_UI_TOKEN is required to start the HTTP server`.
-4. Agent tokens for `crv_` bearers:
-   `node src/composition/cli.ts agent add <name>`.
+4. Agent tokens for `crv_` bearers: `curved agent add <name>`.
 5. For the GitHub webhook: export `GITHUB_WEBHOOK_SECRET`, the same secret you
    give the repository webhook. `POST /webhooks/github` answers
    `503 webhook_not_configured` until it is set.

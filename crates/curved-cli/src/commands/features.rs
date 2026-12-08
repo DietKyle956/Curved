@@ -1,5 +1,5 @@
 //! `curved feature` commands: add, list, and move. Ported from
-//! `src/adapters/cli/cli.ts`.
+//! the retired TypeScript CLI.
 
 use curved_application::use_cases::agents::authenticate_agent;
 use curved_application::use_cases::features::{

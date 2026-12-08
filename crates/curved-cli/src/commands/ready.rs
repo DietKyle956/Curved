@@ -1,4 +1,4 @@
-//! `ready` command. Ported from the `ready` handler in `src/adapters/cli/cli.ts`.
+//! `ready` command. Ported from the `ready` handler in the retired TypeScript CLI.
 
 use curved_application::use_cases::agents::authenticate_agent;
 use curved_application::use_cases::queue::{ListReadyOptions, ReadyQueue, list_ready};

@@ -1,5 +1,5 @@
 //! `project` commands. Ported from `runProjectCommand` and its helpers in
-//! `src/adapters/cli/cli.ts`.
+//! the retired TypeScript CLI.
 
 use curved_application::use_cases::projects::{
     CreateProjectInput, DeleteProjectInput, ListProjectsOptions, UpdateProjectInput,

@@ -14,8 +14,8 @@ metadata:
 
 # Curved CLI
 
-The CLI calls the same service layer as MCP and HTTP and talks to Postgres
-directly, not over HTTP. It never runs SQL itself.
+The CLI enforces the same rules as MCP and HTTP and talks to Postgres directly,
+not over HTTP. It never runs SQL itself.
 
 ## Curved's rules
 
@@ -63,7 +63,9 @@ directly, not over HTTP. It never runs SQL itself.
 
 ## Setup
 
-- Node 26.2 or newer and a checkout of the Curved repository.
+- A checkout of the Curved repository and the Rust `curved` binary, built with
+  `cargo build --workspace --release --locked`. The binary is
+  `target/release/curved`; put it on `PATH` or invoke it by path.
 - Every database-backed command (everything except `help`) needs
   `DATABASE_URL`, for example
   `postgres://<user>:<password>@<host>:<port>/<database>`. The database must be
@@ -75,8 +77,10 @@ directly, not over HTTP. It never runs SQL itself.
   set to a `crv_` token minted by `curved agent add <name>`. Only the hash is
   stored, so the token is shown once. A missing or blank token exits 1 with
   `not_authenticated`.
-- Commands below use `curved`. From a checkout without an installed wrapper,
-  replace it with `node src/composition/cli.ts` (or `npm run cli -- ...`).
+- Commands below use `curved`. `CURVED_CLI_BIN` points a harness that spawns the
+  CLI at the binary, and `CURVED_CLI_ARGS` supplies its leading argv;
+  `curved version` prints the package version plus the commit baked at build
+  time.
 - Usage errors exit 2 with the usage text; service errors exit 1 with
   `code: message` on stderr; success exits 0. `--json` may appear anywhere and
   prints machine-readable JSON on stdout.
@@ -237,8 +241,8 @@ empty slug leaves the key alone.
 
 ## Migrations
 
-`migrate` applies pending migrations and prints their names, or
-`already up to date`.
+`migrate` applies pending migrations and prints the comma-joined versions once,
+or `already up to date`.
 
 ## Errors and fixes
 
