@@ -342,7 +342,11 @@ async fn add_relation_route(ctx: &RequestContext<'_>, key: &str) -> AppResult<Re
 /// renders as the fixed internal 500. The relation delete reads no body.
 async fn remove_relation_route(ctx: &RequestContext<'_>, key: &str) -> AppResult<Response> {
     let auth = ctx.auth().await?;
-    let raw = ctx.segment(3).unwrap_or_default();
+    // The DELETE dispatch arm only reaches this function when segment 3
+    // (the blocked key) is present and segment 4 is absent.
+    let raw = ctx
+        .segment(3)
+        .expect("DELETE relation dispatch requires the blocked segment");
     let blocking = decode_uri_component(raw).ok_or_else(|| {
         AppError::internal(std::io::Error::new(
             std::io::ErrorKind::InvalidData,

@@ -110,13 +110,23 @@ handle @issue_actions {
 
 # B5: issue transition, comments, relations add/remove, block, release, and
 # claims. A matcher accepts one path_regexp, so the POST actions and the DELETE
-# relation are combined in a CEL expression. This keeps the ownership exact:
-# deeper segments and method mismatches stay on their earlier owner.
-@agent_flow <<CEL
-	method('POST') && path_regexp(r'^/api/issues/[^/]+/(transition|comments|relations|block|release)$')
-	|| method('DELETE') && path_regexp(r'^/api/issues/[^/]+/relations/[^/]+$')
-	CEL
+# relation get separate matchers: `@agent_flow` for POST on the action paths,
+# `@agent_flow_delete` for DELETE on a single relation, and `@claims` for
+# claims-next. This keeps the ownership exact: deeper segments and method
+# mismatches stay on their earlier owner.
+@agent_flow {
+	method POST
+	path_regexp ^/api/issues/[^/]+/(transition|comments|relations|block|release)$
+}
 handle @agent_flow {
+	reverse_proxy {$AGENT_UPSTREAM:app-rs:4747}
+}
+
+@agent_flow_delete {
+	method DELETE
+	path_regexp ^/api/issues/[^/]+/relations/[^/]+$
+}
+handle @agent_flow_delete {
 	reverse_proxy {$AGENT_UPSTREAM:app-rs:4747}
 }
 
