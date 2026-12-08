@@ -3,8 +3,9 @@
 #
 # The flow is: bring the database up, take a pre-deploy backup of Postgres and
 # (when Caddy runs) its volumes, build the image for the current HEAD, apply
-# migrations through a one-shot container, recreate only the app, reload Caddy,
-# then prove the public HTTPS API answers with the configured UI token. Only a
+# migrations once through a one-shot container, recreate both app services,
+# start and explicitly reload Caddy, prove each app process is healthy, then
+# prove the public HTTPS API answers with the configured UI token. Only a
 # release that passes (or one whose probe was explicitly or first-time skipped)
 # moves curved:latest and records the release state.
 #
@@ -78,11 +79,12 @@ Rollback options:
 
 Deploy runs, in order: database up and healthy, a pre-deploy backup of Postgres
 and (when Caddy runs) its volumes, build curved:<short>, one-shot migrations,
-app recreation and health, Caddy reload, public probe, then the curved:latest
-tag and the state file. A failed backup stops before the build; a failed
-migration stops immediately and leaves the previous app serving. Rollback takes
-no backup, never runs migrations, and warns that a non-backward-compatible
-migration needs a database restore instead.
+recreation of both app services (app and app-rs) and their health, Caddy start
+plus an explicit reload, the internal healthcheck of each app process, the
+public probe, then the curved:latest tag and the state file. A failed backup
+stops before the build; a failed migration stops immediately and leaves the
+previous app serving. Rollback takes no backup, never runs migrations, and warns
+that a non-backward-compatible migration needs a database restore instead.
 
 With a public certificate (ACME_EMAIL set) a passing probe must also see a
 Strict-Transport-Security header, and CURVED_HSTS_MAX_AGE, when set, must match
@@ -379,19 +381,27 @@ deploy() {
 
   info "applying migrations with $image"
   if ! CURVED_IMAGE="$image" "${COMPOSE[@]}" run --rm --no-deps -T app \
-    node src/composition/migrate.ts; then
+    /curved migrate; then
     printf '%srelease: error: migrations failed; the previous app is still serving, and no container was recreated%s\n' \
       "$RED" "$RESET" >&2
     exit 1
   fi
 
-  info "recreating the app with $image"
-  CURVED_IMAGE="$image" "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout 600 app \
-    || fail "the app container did not become healthy"
+  info "recreating the app services with $image"
+  CURVED_IMAGE="$image" "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout 600 app app-rs \
+    || fail "the app containers did not become healthy"
 
   info "reloading caddy"
   "${COMPOSE[@]}" up -d --no-deps caddy \
     || fail "the caddy container did not start"
+  "${COMPOSE[@]}" exec -T caddy caddy reload --config /etc/caddy/Caddyfile \
+    || fail "caddy did not reload its configuration"
+
+  info "probing the internal health of both app processes"
+  "${COMPOSE[@]}" exec -T app /curved healthcheck \
+    || fail "the app healthcheck failed; no image tag or state change happened"
+  "${COMPOSE[@]}" exec -T app-rs /curved healthcheck \
+    || fail "the app-rs healthcheck failed; no image tag or state change happened"
 
   probe_gate
 
@@ -418,11 +428,13 @@ rollback() {
   warn "a rollback only swaps the image; if the newer release applied a migration that is not backward compatible, restore the database instead"
   info "rolling back to $image"
 
-  CURVED_IMAGE="$image" "${COMPOSE[@]}" up -d --no-deps --wait app \
-    || fail "the app container did not become healthy"
+  CURVED_IMAGE="$image" "${COMPOSE[@]}" up -d --no-deps --wait app app-rs \
+    || fail "the app containers did not become healthy"
 
   "${COMPOSE[@]}" up -d --no-deps caddy \
     || fail "the caddy container did not start"
+  "${COMPOSE[@]}" exec -T caddy caddy reload --config /etc/caddy/Caddyfile \
+    || fail "caddy did not reload its configuration"
 
   probe_gate
 

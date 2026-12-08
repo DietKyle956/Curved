@@ -266,6 +266,23 @@ export function runCli(
 }
 
 /**
+ * Applies every migration through the Rust binary's `migrate` subcommand
+ * (`CURVED_CLI_BIN`, default `target/release/curved`). The Node runner was
+ * retired in CRV-39; only the exit status is contract, never stdout.
+ */
+export async function migrateDatabase(databaseUrl: string): Promise<void> {
+  const result = await runCli(["migrate"], {
+    env: { DATABASE_URL: databaseUrl },
+    timeoutMs: 120_000,
+  });
+  if (result.code !== 0) {
+    throw new Error(
+      `curved migrate failed with exit ${String(result.code)}\n${result.stderr.trimEnd()}`,
+    );
+  }
+}
+
+/**
  * Runs MCP over stdio, writes each input line plus a newline, ends stdin, and
  * splits stdout into lines without trailing empties. Exit 0 is required unless
  * `expectExit` is false.

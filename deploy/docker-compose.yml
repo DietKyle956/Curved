@@ -3,6 +3,10 @@ name: curved-prod
 # Production stack: Postgres, the app image built from the repository root, and
 # Caddy terminating TLS. The development stack in ../docker-compose.yml is
 # independent; run this one with `--env-file deploy/.env -f deploy/docker-compose.yml`.
+#
+# During the Rust transition one image carries both entrypoints: `app` runs the
+# Node server (the default route owner at B0) and `app-rs` runs `/curved serve`
+# beside it. Route ownership lives in deploy/routes.caddy.
 
 services:
   db:
@@ -39,12 +43,10 @@ services:
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?GITHUB_WEBHOOK_SECRET is required}
       COOKIE_SECURE: ${COOKIE_SECURE:-1}
       CURVED_DOMAIN: ${CURVED_DOMAIN:-localhost}
-    # Migrations are idempotent and must finish before the server accepts
-    # traffic, otherwise requests can hit an unmigrated schema.
-    command:
-      - sh
-      - -c
-      - "node src/composition/migrate.ts && exec node src/composition/server.ts"
+      CURVED_REQUEST_LOG: "1"
+    # `serve` never migrates: releases run one-shot `/curved migrate` before
+    # either app starts (deploy/release.sh).
+    command: ["node", "src/composition/server.ts"]
     expose:
       - "4747"
     # Authenticated in-container probe: only an ok response from the token-gated
@@ -60,11 +62,41 @@ services:
       retries: 30
       start_period: 10s
 
+  # The Rust service from the same image, on the compose network only. It has no
+  # public route at B0; deploy/routes.caddy decides ownership.
+  app-rs:
+    image: ${CURVED_IMAGE:-curved:latest}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "postgres://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:?POSTGRES_DB is required}"
+      PORT: "4747"
+      CURVED_UI_TOKEN: ${CURVED_UI_TOKEN:?CURVED_UI_TOKEN is required}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?GITHUB_WEBHOOK_SECRET is required}
+      COOKIE_SECURE: ${COOKIE_SECURE:-1}
+      CURVED_DOMAIN: ${CURVED_DOMAIN:-localhost}
+      CURVED_REQUEST_LOG: "1"
+      RUST_LOG: info
+    command: ["/curved", "serve"]
+    expose:
+      - "4747"
+    # Database ping plus a listener check; it needs no UI token.
+    healthcheck:
+      test: ["CMD", "/curved", "healthcheck"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
   caddy:
     image: caddy:2.10-alpine
     restart: unless-stopped
     depends_on:
       app:
+        condition: service_healthy
+      app-rs:
         condition: service_healthy
     environment:
       CURVED_DOMAIN: ${CURVED_DOMAIN:-localhost}
@@ -73,12 +105,16 @@ services:
       ACME_EMAIL: ${ACME_EMAIL:-internal}
       # Empty sends no HSTS header; a number of seconds enables it.
       CURVED_HSTS_MAX_AGE: ${CURVED_HSTS_MAX_AGE:-}
+      # Upstreams named by deploy/routes.caddy and deploy/Caddyfile.
+      APP_UPSTREAM: app:4747
+      APP_RS_UPSTREAM: app-rs:4747
     ports:
       - "${CURVED_HTTP_PORT:-80}:80"
       - "${CURVED_HTTPS_PORT:-443}:443"
       - "${CURVED_HTTPS_PORT:-443}:443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./routes.caddy:/etc/caddy/routes.caddy:ro
       - curved-caddy-data:/data
       - curved-caddy-config:/config
 

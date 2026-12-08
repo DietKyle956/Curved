@@ -205,6 +205,21 @@ impl PgPorts {
         let pool = db::connect_lazy(database_url)?;
         Ok(Self::new(pool, tokens, hub, webauthn))
     }
+
+    /// Proves the database is reachable with a trivial query, keeping the
+    /// driver error inside this crate.
+    pub async fn ping(&self) -> Result<(), PortError> {
+        sqlx::query("SELECT 1")
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(db::backend)
+    }
+
+    /// Closes every pooled connection and refuses new ones.
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
 }
 
 #[async_trait]

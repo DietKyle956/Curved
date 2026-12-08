@@ -11,8 +11,10 @@ RUST_BUILD_CMD="cargo build --workspace --release --locked"
 DATABASE_CMD="bash scripts/db.sh"
 CHECK_CMD="npm run check"
 BUILD_CMD="npm run build"
-# The HTTP server requires CURVED_UI_TOKEN; without it startup exits with an error.
-START_CMD="npm start"
+# The mixed stack is the Node app plus the Rust `app-rs` behind a plain-HTTP
+# Caddy; the acceptance gate starts all three and exercises them end to end.
+# `npm start` alone starts only the Node HTTP server and needs CURVED_UI_TOKEN.
+START_CMD="npm run acceptance -- --skip-browser"
 
 BASH_BIN="${BASH:-bash}"
 
@@ -39,13 +41,19 @@ Usage:
                                           run checks, then build.
   ./scripts/init.sh --no-install          Skip the dependency install; still set up the
                                           database, run checks, then build.
-  RUN_START_COMMAND=1 ./scripts/init.sh   Launch the start command after a green baseline.
+  RUN_START_COMMAND=1 ./scripts/init.sh   Launch the start command after a green
+                                          baseline: the mixed Node + Rust +
+                                          Caddy acceptance stack, which starts
+                                          both app processes behind Caddy and
+                                          runs every non-browser leg.
 
 Before the steps, it points core.hooksPath at .githooks. Steps run in order:
 install, rust build, database, check, build. The rust build and database steps
 run even with --no-install, since only dependency installation is skipped. The
 database step migrates through the Rust CLI at target/release/curved, which the
-rust build step produces.
+rust build step produces. The start command boots the mixed stack: the Node app
+and the Rust `app-rs` process behind a plain-HTTP Caddy that imports
+deploy/routes.caddy; `npm start` alone starts only the Node HTTP server.
 
 Options:
   --no-install   Skip dependency installation (used by scripts/clean-state.sh).

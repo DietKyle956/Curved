@@ -3,7 +3,7 @@ import { createPorts } from "../../src/adapters/postgres/ports.ts";
 import type { Ports } from "../../src/application/ports.ts";
 import { loadConfig } from "../../src/composition/config.ts";
 import { createDatabase, type Database } from "../../src/adapters/postgres/pool.ts";
-import { runMigrations } from "../../src/adapters/postgres/migrate.ts";
+import { migrateDatabase } from "../parity/lib/command.ts";
 
 export interface TestDatabase {
   db: Database;
@@ -100,7 +100,7 @@ export async function openTestDatabase(): Promise<TestDatabase> {
   );
 
   const databaseUrl = await createTestDatabase(name);
-  await runMigrations({ databaseUrl });
+  await migrateDatabase(databaseUrl);
 
   const db = createDatabase(databaseUrl);
   const ports = createPorts(db);

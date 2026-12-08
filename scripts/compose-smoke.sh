@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Production compose stack gate: build the app image through deploy/, boot the
-# full stack (Postgres, app, Caddy) as an isolated compose project, and assert
-# the deployment contract end to end over TLS. The gate then takes a nightly
-# backup set through deploy/backup.sh and restores it through deploy/restore.sh
-# (Postgres into a drill database, Caddy in place). The stack and its volumes
-# are always removed; the smoke image is removed unless `--keep` is given.
+# full stack (Postgres, the Node app, the Rust app-rs service beside it, Caddy)
+# as an isolated compose project, and assert the deployment contract end to end
+# over TLS. Migrations run once through `/curved migrate` before either app
+# starts, and route ownership is read from the two services' request logs. The
+# gate then takes a nightly backup set through deploy/backup.sh and restores it
+# through deploy/restore.sh (Postgres into a drill database, Caddy in place).
+# The stack and its volumes are always removed; the smoke image is removed
+# unless `--keep` is given.
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -175,12 +178,36 @@ tls_status() {
 
 printf 'compose-smoke: starting %s (db %s, http %s, https %s)\n' \
   "$PROJECT_NAME" "$DB_PORT" "$HTTP_PORT" "$HTTPS_PORT"
-if ! "${COMPOSE[@]}" up -d --build --wait; then
+if ! "${COMPOSE[@]}" build app; then
+  fail "could not build $SMOKE_IMAGE"
+fi
+printf 'compose-smoke: starting db\n'
+if ! "${COMPOSE[@]}" up -d --wait --wait-timeout 300 db; then
+  fail "db did not report healthy"
+fi
+# `serve` never migrates, and neither app should start against an unmigrated
+# schema, so apply the schema once through the image's Rust runner.
+printf 'compose-smoke: applying migrations with /curved migrate\n'
+if ! migrate_output="$("${COMPOSE[@]}" run --rm --no-deps -T app /curved migrate 2>&1)"; then
+  printf '%s\n' "$migrate_output" >&2
+  fail "/curved migrate failed"
+fi
+printf 'compose-smoke: PASS migrations applied through /curved migrate\n'
+if ! "${COMPOSE[@]}" up -d --wait; then
   printf 'compose-smoke: stack did not report healthy; recent logs follow\n' >&2
   "${COMPOSE[@]}" logs --tail=100 >&2 || true
   fail "docker compose up did not report a healthy stack"
 fi
 printf 'compose-smoke: PASS stack is up and healthy\n'
+
+for service in app app-rs; do
+  cid="$("${COMPOSE[@]}" ps -q "$service" 2>/dev/null || true)"
+  [ -n "$cid" ] || fail "$service has no container"
+  health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' \
+    "$cid" 2>/dev/null || true)"
+  [ "$health" = "healthy" ] || fail "$service health is '${health:-unknown}' (expected healthy)"
+done
+printf 'compose-smoke: PASS app and app-rs are healthy\n'
 
 # Caddy's internal CA only exists after it provisions the localhost site, so
 # poke the TLS listener until the root certificate shows up in /data.
@@ -415,6 +442,52 @@ status="$(tls_status -X POST -H 'content-type: application/json' \
 [ "$status" = "401" ] || fail "unsigned POST /webhooks/github returned ${status:-nothing} (expected 401)"
 printf 'compose-smoke: PASS unsigned POST /webhooks/github is 401 through Caddy\n'
 
+# Both services log every served request as `<METHOD> <path> <status>` when
+# CURVED_REQUEST_LOG=1, so the log lines prove which process owns a route: the
+# fallback request above must show up only in app, and a direct request to the
+# Rust service must show up only in app-rs.
+printf 'compose-smoke: checking request ownership between app and app-rs\n'
+app_logged=0
+for _ in $(seq 1 10); do
+  if "${COMPOSE[@]}" logs --no-log-prefix app 2>/dev/null \
+    | grep -Fq 'POST /webhooks/github 401'; then
+    app_logged=1
+    break
+  fi
+  sleep 1
+done
+if [ "$app_logged" -ne 1 ]; then
+  printf 'compose-smoke: app log tail follows\n' >&2
+  "${COMPOSE[@]}" logs --tail=40 app >&2 || true
+  fail "app did not log the fallback request as 'POST /webhooks/github 401'"
+fi
+if "${COMPOSE[@]}" logs --no-log-prefix app-rs 2>/dev/null \
+  | grep -Fq 'POST /webhooks/github 401'; then
+  fail "app-rs logged /webhooks/github, which the fallback routes to app"
+fi
+owner_probe="/__compose_smoke_owner_probe__"
+"${COMPOSE[@]}" exec -T caddy wget -q -O /dev/null \
+  "http://app-rs:4747$owner_probe" >/dev/null 2>&1 || true
+owner_logged=0
+for _ in $(seq 1 10); do
+  if "${COMPOSE[@]}" logs --no-log-prefix app-rs 2>/dev/null \
+    | grep -Fq "GET $owner_probe 404"; then
+    owner_logged=1
+    break
+  fi
+  sleep 1
+done
+if [ "$owner_logged" -ne 1 ]; then
+  printf 'compose-smoke: app-rs log tail follows\n' >&2
+  "${COMPOSE[@]}" logs --tail=40 app-rs >&2 || true
+  fail "app-rs did not log a direct request as 'GET $owner_probe 404'"
+fi
+if "${COMPOSE[@]}" logs --no-log-prefix app 2>/dev/null \
+  | grep -Fq "GET $owner_probe 404"; then
+  fail "app logged a request sent directly to app-rs"
+fi
+printf 'compose-smoke: PASS the fallback is served by app and app-rs logs only its own requests\n'
+
 db_binding="$("${COMPOSE[@]}" port db 5432 2>/dev/null || true)"
 db_binding="${db_binding//[[:space:]]/}"
 [ "$db_binding" = "127.0.0.1:$DB_PORT" ] \
@@ -430,6 +503,14 @@ case "$app_binding" in
   *) fail "app publishes host port '${app_binding}' (expected compose-network only)" ;;
 esac
 printf 'compose-smoke: PASS app is not published on the host\n'
+
+app_rs_binding="$("${COMPOSE[@]}" port app-rs 4747 2>/dev/null || true)"
+app_rs_binding="${app_rs_binding//[[:space:]]/}"
+case "$app_rs_binding" in
+  ""|":0") ;;
+  *) fail "app-rs publishes host port '${app_rs_binding}' (expected compose-network only)" ;;
+esac
+printf 'compose-smoke: PASS app-rs is not published on the host\n'
 
 if ! sed -i 's/^CURVED_HSTS_MAX_AGE=.*/CURVED_HSTS_MAX_AGE=31536000/' "$ENV_FILE"; then
   fail "could not enable CURVED_HSTS_MAX_AGE in the smoke env file"
@@ -451,6 +532,17 @@ if [ "$hsts_ready" -ne 1 ]; then
   fail "GET / did not send 'Strict-Transport-Security: max-age=31536000' within 20s of enabling CURVED_HSTS_MAX_AGE"
 fi
 printf 'compose-smoke: PASS HSTS max-age=31536000 served after enabling CURVED_HSTS_MAX_AGE\n'
+
+# The route snippet is a bind-mounted file, so a container recreate is not
+# guaranteed to reload it; the deployment reloads explicitly and must keep
+# serving through the fallback.
+printf 'compose-smoke: reloading the Caddy config and re-probing the fallback\n'
+if ! "${COMPOSE[@]}" exec -T caddy caddy reload --config /etc/caddy/Caddyfile; then
+  fail "caddy reload --config /etc/caddy/Caddyfile failed"
+fi
+status="$(tls_status "$base_url/" || true)"
+[ "$status" = "200" ] || fail "GET / returned ${status:-nothing} after caddy reload (expected 200)"
+printf 'compose-smoke: PASS caddy reload kept the fallback serving 200\n'
 
 # Backup and restore leg. deploy/backup.sh nightly archives Postgres and the
 # Caddy volumes; the published set must verify on its own. The Postgres restore
@@ -510,6 +602,13 @@ restored_key="$("${COMPOSE[@]}" exec -T db psql -U "$POSTGRES_USER" -d "$restore
 [ "$restored_key" = "SMK-1" ] \
   || fail "the restored $restore_db database does not contain SMK-1 (got '${restored_key:-nothing}')"
 printf 'compose-smoke: PASS Postgres restore drill into %s contains SMK-1\n' "$restore_db"
+
+running_services="$("${COMPOSE[@]}" ps --status running --services 2>/dev/null || true)"
+for service in app app-rs; do
+  printf '%s\n' "$running_services" | grep -Fxq "$service" \
+    || fail "the Postgres drill stopped $service"
+done
+printf 'compose-smoke: PASS Postgres drill left app and app-rs running\n'
 
 if ! ./deploy/restore.sh caddy "$backup_set" --yes \
   --env-file "$ENV_FILE" --compose-file "$COMPOSE_FILE" --project "$PROJECT_NAME"; then

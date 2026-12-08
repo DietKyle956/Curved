@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import pg from "pg";
-import { runMigrations } from "../../../src/adapters/postgres/migrate.ts";
+import { migrateDatabase } from "./command.ts";
 
 /** A throwaway database owned by one parity case. */
 export interface ParityDatabase {
@@ -123,7 +123,7 @@ async function createParityDatabaseNamed(
   }
 
   try {
-    await runMigrations({ databaseUrl });
+    await migrateDatabase(database.url);
   } catch (error) {
     await dropParityDatabase(database).catch(() => undefined);
     throw error;
