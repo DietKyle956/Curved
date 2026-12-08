@@ -2,7 +2,9 @@
 
 `node src/composition/server.ts` (or `npm start`) serves the JSON API under
 `/api`, the GitHub webhook at `/webhooks/github`, and the SPA for every other
-path. One process owns all of it.
+path. In the production stack Caddy splits the API between this Node process and
+the Rust `app-rs` service by slice (see `docs/operations.md`); the request and
+response contract below is the same on both sides.
 
 ## Prerequisites
 

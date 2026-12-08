@@ -4,10 +4,12 @@
 // one check table. Every HTTP leg enters through Caddy, so the gate exercises
 // the deployed routing; deploy/routes.caddy hands the GET read paths, the
 // POST/DELETE session routes, the POST/PATCH/DELETE project and feature
-// writes, and the issue create/patch/label/unblock writes to the Rust service
-// by default, and `--reads-node` (or READS_UPSTREAM), `--session-node` (or
-// SESSION_UPSTREAM), `--writes-node` (or WRITES_UPSTREAM), and `--issues-node`
-// (or ISSUES_UPSTREAM) prove the same gate with Node owning any slice, so each
+// writes, the issue create/patch/label/unblock writes, and the B5 agent flow
+// (issue transition/comments/relations/block/release and claim-next) to the
+// Rust service by default, and `--reads-node` (or READS_UPSTREAM),
+// `--session-node` (or SESSION_UPSTREAM), `--writes-node` (or
+// WRITES_UPSTREAM), `--issues-node` (or ISSUES_UPSTREAM), and `--agent-node`
+// (or AGENT_UPSTREAM) prove the same gate with Node owning any slice, so each
 // rollback direction stays verifiable independently.
 //
 // The gate never touches the default `curved` database's rows: it captures a
@@ -89,7 +91,7 @@ const OWNER_PROBE_PATH = "/__acceptance_owner_probe__";
  */
 const PALETTE_FILLER_ISSUES = 24;
 
-const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node] [--writes-node] [--issues-node]
+const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node] [--writes-node] [--issues-node] [--agent-node]
 
   --skip-browser   Skip the browser leg (scripts/acceptance-browser.mjs).
   --keep           Keep the throwaway database and print its name.
@@ -107,14 +109,19 @@ const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--r
                    are owned by the Node app rather than the Rust app-rs, the
                    same gate for an issue writes rollback.
                    ISSUES_UPSTREAM=app:4747 has the same effect.
+  --agent-node     Assert the agent flow (issue transition, comments, relation
+                   add/remove, block, release, and claim-next) is owned by the
+                   Node app rather than the Rust app-rs, the same gate for an
+                   agent-flow rollback. AGENT_UPSTREAM=app:4747 has the same
+                   effect.
 
-scripts/acceptance.sh runs this file five times by default: the caller's flags
+scripts/acceptance.sh runs this file six times by default: the caller's flags
 (default route table), then --session-node --skip-browser, then
 --writes-node --skip-browser, then --issues-node --skip-browser, then
---reads-node --skip-browser, so each matcher direction is gated on its own.
-Passing --reads-node, --session-node, --writes-node, --issues-node,
-READS_UPSTREAM, SESSION_UPSTREAM, WRITES_UPSTREAM, or ISSUES_UPSTREAM selects
-a single direction.
+--agent-node --skip-browser, then --reads-node --skip-browser, so each matcher
+direction is gated on its own. Passing --reads-node, --session-node,
+--writes-node, --issues-node, --agent-node, READS_UPSTREAM, SESSION_UPSTREAM,
+WRITES_UPSTREAM, ISSUES_UPSTREAM, or AGENT_UPSTREAM selects a single direction.
 
 Legs: database, cli, mcp, server, http+sse, webhook, palette-seed, browser.
 `;
@@ -247,6 +254,7 @@ function parseArgs(argv) {
     sessionNode: false,
     writesNode: false,
     issuesNode: false,
+    agentNode: false,
   };
   for (const arg of argv) {
     if (arg === "--skip-browser") {
@@ -271,6 +279,10 @@ function parseArgs(argv) {
     }
     if (arg === "--issues-node") {
       options.issuesNode = true;
+      continue;
+    }
+    if (arg === "--agent-node") {
+      options.agentNode = true;
       continue;
     }
     if (arg === "--help" || arg === "-h") {
@@ -353,6 +365,18 @@ function resolveWritesOwner(options) {
  */
 function resolveIssuesOwner(options) {
   return resolveOwner(options, "issuesNode", "ISSUES_UPSTREAM");
+}
+
+/**
+ * The app that owns the B5 agent-flow routes for this run. deploy/routes.caddy
+ * sends POST on `/api/issues/:key/transition`, `/comments`, `/relations`,
+ * `/block`, and `/release`, DELETE on `/api/issues/:key/relations/:blocking`,
+ * and POST on exactly `/api/claims/next` to `{$AGENT_UPSTREAM}`, which defaults
+ * to the Rust service; `--agent-node` or `AGENT_UPSTREAM=app[:port]` proves the
+ * agent-flow slice's rollback independently of every other matcher.
+ */
+function resolveAgentOwner(options) {
+  return resolveOwner(options, "agentNode", "AGENT_UPSTREAM");
 }
 
 /** Reads a single key out of the repo `.env`, mimicking `loadConfig`. */
@@ -2237,10 +2261,10 @@ function removeCaddyContainer(name) {
  * and the pinned Caddy image in front, all sharing one throwaway database, one
  * UI token, and one WebAuthn origin (the Caddy port). Every HTTP leg enters
  * through Caddy, so the gate exercises the deployed routing; `readsOwner`,
- * `sessionOwner`, `writesOwner`, and `issuesOwner` select which app
- * deploy/routes.caddy hands the read paths, the POST/DELETE session routes, the
- * project/feature writes, and the issue create/patch/label/unblock writes to,
- * independently of each other.
+ * `sessionOwner`, `writesOwner`, `issuesOwner`, and `agentOwner` select which
+ * app deploy/routes.caddy hands the read paths, the POST/DELETE session
+ * routes, the project/feature writes, the issue create/patch/label/unblock
+ * writes, and the B5 agent-flow routes to, independently of each other.
  */
 async function startStack(
   databaseUrl,
@@ -2248,6 +2272,7 @@ async function startStack(
   sessionOwner,
   writesOwner,
   issuesOwner,
+  agentOwner,
 ) {
   const leg = "server";
   if (!existsSync(ROUTES_SNIPPET)) {
@@ -2262,6 +2287,8 @@ async function startStack(
     writesOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const issuesUpstream =
     issuesOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
+  const agentUpstream =
+    agentOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const uiToken = `ui_${randomBytes(18).toString("base64url")}`;
   const webhookSecret = `whsec_${randomBytes(18).toString("base64url")}`;
   const sharedEnv = {
@@ -2345,6 +2372,8 @@ async function startStack(
       `WRITES_UPSTREAM=${writesUpstream}`,
       "--env",
       `ISSUES_UPSTREAM=${issuesUpstream}`,
+      "--env",
+      `AGENT_UPSTREAM=${agentUpstream}`,
       CADDY_IMAGE,
     ],
     env: sharedEnv,
@@ -2380,6 +2409,7 @@ async function startStack(
     sessionOwner,
     writesOwner,
     issuesOwner,
+    agentOwner,
     // Chromium treats `localhost` as a secure context, which WebAuthn requires.
     browserBaseUrl: `http://localhost:${caddyPort}`,
     logs: {
@@ -2517,6 +2547,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     sessionOwner,
     writesOwner,
     issuesOwner,
+    agentOwner,
   } = server;
   const bearer = { authorization: `Bearer ${uiToken}` };
 
@@ -2612,6 +2643,28 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       issuesOwnerName,
       issuesOtherLog,
       issuesOtherName,
+    );
+
+  // The B5 agent flow follows the same rule: POST on the issue transition,
+  // comments, relations, block, and release actions, DELETE on
+  // /api/issues/*/relations/*, and POST on /api/claims/next are owned by
+  // `agentOwner` (app-rs unless `--agent-node` or AGENT_UPSTREAM points it at
+  // app). The matchers mirror deploy/routes.caddy exactly: deeper segments and
+  // methods outside `@agent_flow`, `@agent_flow_delete`, and `@claims` never
+  // enter this slice.
+  const agentNode = agentOwner === "app";
+  const agentOwnerLog = agentNode ? logs.node : logs.rs;
+  const agentOwnerName = agentNode ? "app" : "app-rs";
+  const agentOtherLog = agentNode ? logs.rs : logs.node;
+  const agentOtherName = agentNode ? "app-rs" : "app";
+  const assertAgentOwner = (expected) =>
+    assertOwner(
+      leg,
+      expected,
+      agentOwnerLog,
+      agentOwnerName,
+      agentOtherLog,
+      agentOtherName,
     );
 
   await assertReadsOwner("GET /api/me 200");
@@ -3247,15 +3300,9 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       blockProbe.body?.issue?.blockedReason === "acceptance block",
     `POST /api/issues/${unblockKey}/block returned ${blockProbe.status}: ${truncate(blockProbe.raw)}`,
   );
-  // Block is not part of the issue write slice; the fallback always serves it.
-  await assertOwner(
-    leg,
-    `POST /api/issues/${unblockKey}/block 200`,
-    logs.node,
-    "app",
-    logs.rs,
-    "app-rs",
-  );
+  // Block is a B5 agent-flow action, so it follows the agent owner rather than
+  // the issue-write slice.
+  await assertAgentOwner(`POST /api/issues/${unblockKey}/block 200`);
 
   const unblockedProbe = await issueWrite(
     "POST",
@@ -3283,6 +3330,115 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     `POST /api/issues/${unblockKey}/unblock again returned ${reUnblockedProbe.status}: ${truncate(reUnblockedProbe.raw)}`,
   );
   await assertIssuesOwner(`POST /api/issues/${unblockKey}/unblock 400`);
+
+  // B5: the agent flow (transition, comments, relations add/remove, block,
+  // release, and claim-next) re-enters through Caddy. Each family below gets
+  // its own line for assertAgentOwner, and the B4 write interleaved at the end
+  // stays on assertIssuesOwner, so the two slices' rollbacks are proven
+  // independently. Block was already covered above; its assertion moved to the
+  // agent owner.
+  const issueTransition = await issueWrite(
+    "POST",
+    `/api/issues/${httpChildKey}/transition`,
+    { to: "todo", body: "acceptance agent-flow transition" },
+  );
+  assert(
+    leg,
+    issueTransition.status === 200 &&
+      issueTransition.body?.issue?.key === httpChildKey &&
+      issueTransition.body?.issue?.status === "todo",
+    `POST /api/issues/${httpChildKey}/transition returned ${issueTransition.status}: ${truncate(issueTransition.raw)}`,
+  );
+  await assertAgentOwner(`POST /api/issues/${httpChildKey}/transition 200`);
+
+  const issueComment = await issueWrite(
+    "POST",
+    `/api/issues/${httpParentKey}/comments`,
+    { body: "acceptance agent-flow comment" },
+  );
+  assert(
+    leg,
+    issueComment.status === 201 &&
+      issueComment.body?.event?.kind === "comment" &&
+      issueComment.body?.event?.body === "acceptance agent-flow comment",
+    `POST /api/issues/${httpParentKey}/comments returned ${issueComment.status}: ${truncate(issueComment.raw)}`,
+  );
+  await assertAgentOwner(`POST /api/issues/${httpParentKey}/comments 201`);
+
+  const relationAdd = await issueWrite(
+    "POST",
+    `/api/issues/${httpParentKey}/relations`,
+    { blocking: httpChildKey },
+  );
+  assert(
+    leg,
+    relationAdd.status === 200 &&
+      relationAdd.body?.issue?.key === httpParentKey,
+    `POST /api/issues/${httpParentKey}/relations returned ${relationAdd.status}: ${truncate(relationAdd.raw)}`,
+  );
+  await assertAgentOwner(`POST /api/issues/${httpParentKey}/relations 200`);
+
+  const relationRemove = await issueWrite(
+    "DELETE",
+    `/api/issues/${httpParentKey}/relations/${httpChildKey}`,
+  );
+  assert(
+    leg,
+    relationRemove.status === 200 &&
+      relationRemove.body?.issue?.key === httpParentKey,
+    `DELETE /api/issues/${httpParentKey}/relations/${httpChildKey} returned ${relationRemove.status}: ${truncate(relationRemove.raw)}`,
+  );
+  await assertAgentOwner(
+    `DELETE /api/issues/${httpParentKey}/relations/${httpChildKey} 200`,
+  );
+
+  // Block cleared the agent's earlier claim, so claim-next now takes a ready
+  // HIE issue over the agent lane; releasing that same issue proves both ends
+  // of the queue routes on the agent owner.
+  const agentClaim = await issueWrite(
+    "POST",
+    `/api/claims/next?project=${hierarchyProject}`,
+    undefined,
+    { authorization: `Bearer ${alphaToken}` },
+  );
+  assert(
+    leg,
+    agentClaim.status === 201 &&
+      typeof agentClaim.body?.issue?.key === "string" &&
+      agentClaim.body.issue.key.startsWith(`${hierarchyProject}-`),
+    `POST /api/claims/next (${hierarchyProject}) returned ${agentClaim.status}: ${truncate(agentClaim.raw)}`,
+  );
+  await assertAgentOwner("POST /api/claims/next 201");
+  const agentClaimKey = agentClaim.body.issue.key;
+
+  const agentRelease = await issueWrite(
+    "POST",
+    `/api/issues/${agentClaimKey}/release`,
+    undefined,
+    { authorization: `Bearer ${alphaToken}` },
+  );
+  assert(
+    leg,
+    agentRelease.status === 200 &&
+      agentRelease.body?.issue?.key === agentClaimKey &&
+      agentRelease.body?.issue?.status === "todo" &&
+      agentRelease.body?.issue?.claimedBy === null,
+    `POST /api/issues/${agentClaimKey}/release returned ${agentRelease.status}: ${truncate(agentRelease.raw)}`,
+  );
+  await assertAgentOwner(`POST /api/issues/${agentClaimKey}/release 200`);
+
+  const issuePatchAfterAgentFlow = await issueWrite(
+    "PATCH",
+    `/api/issues/${httpChildKey}`,
+    { priority: 2 },
+  );
+  assert(
+    leg,
+    issuePatchAfterAgentFlow.status === 200 &&
+      issuePatchAfterAgentFlow.body?.issue?.priority === 2,
+    `PATCH /api/issues/${httpChildKey} after the agent flow returned ${issuePatchAfterAgentFlow.status}: ${truncate(issuePatchAfterAgentFlow.raw)}`,
+  );
+  await assertIssuesOwner(`PATCH /api/issues/${httpChildKey} 200`);
 
   const commentStartedAt = performance.now();
   const comment = await runCli(databaseUrl, [
@@ -4228,6 +4384,7 @@ async function main() {
   const sessionOwner = resolveSessionOwner(options);
   const writesOwner = resolveWritesOwner(options);
   const issuesOwner = resolveIssuesOwner(options);
+  const agentOwner = resolveAgentOwner(options);
   const defaultUrl = defaultDatabaseUrl();
   const databaseName = `${ACCEPTANCE_PREFIX}${process.pid}_${Math.floor(Date.now() / 1000)}`;
   if (!databaseName.startsWith(ACCEPTANCE_PREFIX)) {
@@ -4299,10 +4456,11 @@ async function main() {
       sessionOwner,
       writesOwner,
       issuesOwner,
+      agentOwner,
     );
     pass(
       "server",
-      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}, writes on ${server.writesOwner}, issues on ${server.issuesOwner}`,
+      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}, writes on ${server.writesOwner}, issues on ${server.issuesOwner}, agent on ${server.agentOwner}`,
     );
 
     gate.currentLeg = "http+sse";
@@ -4310,7 +4468,7 @@ async function main() {
     await httpLeg(server, acceptanceUrl, alphaToken);
     pass(
       "http+sse",
-      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, issue create/PATCH/labels/unblock, read-route ownership for every @reads family, session ownership, write-route ownership for every project/feature write, issue write-route ownership, and logout revocation`,
+      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, issue create/PATCH/labels/unblock, agent transition/comment/relation/block/release/claim-next, read-route ownership for every @reads family, session ownership, write-route ownership for every project/feature write, issue write-route ownership, agent-flow ownership for every @agent_flow, @agent_flow_delete, and @claims route, and logout revocation`,
     );
 
     gate.currentLeg = "webhook";

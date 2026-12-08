@@ -27,6 +27,10 @@ const WEBHOOK_SECRET = "parity-webhook-secret";
 /** Golden step ids for the four B4 issue writes, by action family. */
 const ISSUE_WRITE_STEP = /^issues\.(?:create|patch|labels|unblock)\./;
 
+/** Golden step ids for the B5 agent flow: issue actions and claims. */
+const AGENT_FLOW_STEP =
+  /^(?:issues\.(?:transition|comments|relations|block|release)|claims\.next)\./;
+
 type AuthLane = "agent" | "human-bearer" | "human-cookie" | "none";
 
 interface Step extends CapturedResponse {
@@ -95,13 +99,62 @@ function isIssueWriteRequest(method: string, target: string): boolean {
 }
 
 /**
+ * The B5 agent flow: POST on `/api/issues/<one segment>/transition`,
+ * `comments`, `relations`, `block`, or `release`, DELETE on
+ * `/api/issues/<one segment>/relations/<one segment>`, and POST on exactly
+ * `/api/claims/next`. This is the exact segment mirror of the `@agent_flow`,
+ * `@agent_flow_delete`, and `@claims` matchers in `deploy/routes.caddy`: a
+ * deeper path, any other action (`labels` and `unblock` belong to the B4 issue
+ * writes), and any other method under `/api/issues` stay with their earlier
+ * owner, so deeper segments Node happens to ignore never reach Rust.
+ */
+function isAgentFlowRequest(method: string, target: string): boolean {
+  const path = target.split("?", 1)[0] ?? target;
+  // ["", "api", "issues"|"claims", <key?>, <action?>] for a rooted path.
+  const segments = path.split("/");
+  if (segments[0] !== "" || segments[1] !== "api") {
+    return false;
+  }
+  if (segments.length === 4 && segments[2] === "claims") {
+    return method === "POST" && segments[3] === "next";
+  }
+  if (segments[2] !== "issues") {
+    return false;
+  }
+  const key = segments[3];
+  if (key === undefined || key === "") {
+    return false;
+  }
+  if (segments.length === 5) {
+    return (
+      method === "POST" &&
+      (segments[4] === "transition" ||
+        segments[4] === "comments" ||
+        segments[4] === "relations" ||
+        segments[4] === "block" ||
+        segments[4] === "release")
+    );
+  }
+  if (segments.length === 6) {
+    return (
+      method === "DELETE" &&
+      segments[4] === "relations" &&
+      segments[5] !== undefined &&
+      segments[5] !== ""
+    );
+  }
+  return false;
+}
+
+/**
  * A request owned by the native Rust service behind Caddy: a GET whose path is
  * in the read cluster (B1), POST/DELETE on exactly `/api/session` (B2), a
  * POST/PATCH/DELETE on exactly `/api/projects` or under `/api/projects/` (B3),
- * or one of the four issue writes (B4). Everything else in the frozen dialogue
- * still goes to Node. Keep this list in sync with the `@reads`, `@session`,
- * `@writes`, `@issue_create`, `@issue_patch`, and `@issue_actions` matchers in
- * `deploy/routes.caddy`.
+ * one of the four issue writes (B4), or an agent-flow issue action or claim
+ * (B5). Everything else in the frozen dialogue still goes to Node. Keep this
+ * list in sync with the `@reads`, `@session`, `@writes`, `@issue_create`,
+ * `@issue_patch`, `@issue_actions`, `@agent_flow`, `@agent_flow_delete`, and
+ * `@claims` matchers in `deploy/routes.caddy`.
  */
 function isRustRequest(method: string, target: string): boolean {
   const path = target.split("?", 1)[0] ?? target;
@@ -122,6 +175,9 @@ function isRustRequest(method: string, target: string): boolean {
   if (isIssueWriteRequest(method, target)) {
     return true;
   }
+  if (isAgentFlowRequest(method, target)) {
+    return true;
+  }
   return (
     (method === "POST" || method === "PATCH" || method === "DELETE") &&
     (path === "/api/projects" || path.startsWith("/api/projects/"))
@@ -129,7 +185,10 @@ function isRustRequest(method: string, target: string): boolean {
 }
 
 interface ScenarioOptions {
-  /** Routes all native slices (reads, session, project and issue writes) to Rust. */
+  /**
+   * Routes all native slices (reads, session, project, issue writes, and the
+   * agent flow) to Rust.
+   */
   rustOwned: boolean;
 }
 
@@ -144,10 +203,10 @@ function projectKeys(captured: CapturedResponse): string[] {
  * database. Every request's status, allowlisted headers, and normalized body
  * are recorded in order so the golden freezes the whole dialogue. In
  * mixed-owner mode the same dialogue runs with its GET read cluster, the
- * POST/DELETE `/api/session` ids, the project and feature write ids, and the
- * four B4 issue write ids served by the Rust binary while both processes share
- * one throwaway database, so the writes that precede a read are visible to the
- * native service.
+ * POST/DELETE `/api/session` ids, the project and feature write ids, the four
+ * B4 issue write ids, and the B5 agent-flow ids served by the Rust binary while
+ * both processes share one throwaway database, so the writes that precede a
+ * read are visible to the native service.
  */
 async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
   await withParityDatabase(async (database) => {
@@ -203,6 +262,7 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
       let cookiePair = "";
       let rustRequests = 0;
       let issueWriteRequests = 0;
+      let agentFlowRequests = 0;
 
       function authHeaders(lane: AuthLane): Record<string, string> {
         switch (lane) {
@@ -240,6 +300,9 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
           rustRequests += 1;
           if (ISSUE_WRITE_STEP.test(id)) {
             issueWriteRequests += 1;
+          }
+          if (AGENT_FLOW_STEP.test(id)) {
+            agentFlowRequests += 1;
           }
         }
         const response = await fetch(`${target.baseUrl}${path}`, {
@@ -1197,6 +1260,18 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
           issueWriteRequests,
           issueWriteSteps.length,
           "every B4 issue write in the dialogue must be served by Rust",
+        );
+        const agentFlowSteps = steps.filter((step) =>
+          AGENT_FLOW_STEP.test(step.id),
+        );
+        assert.ok(
+          agentFlowSteps.length > 0,
+          "the dialogue must record at least one agent-flow request",
+        );
+        assert.equal(
+          agentFlowRequests,
+          agentFlowSteps.length,
+          "every B5 agent-flow request in the dialogue must be served by Rust",
         );
       }
       await checkJsonGolden("http-api.json", { requests: steps });

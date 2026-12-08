@@ -5,26 +5,30 @@
 # Node app and the Rust `app-rs` beside it, both behind a plain-HTTP Caddy
 # imported from deploy/routes.caddy. Every HTTP leg enters through Caddy, so the
 # gate exercises the deployed routing: the GET read paths, the POST/DELETE
-# session routes, the POST/PATCH/DELETE project and feature writes, and the
-# issue create/patch/label/unblock writes default to the Rust service, and each
-# reverted matcher direction is checked too. With no `--reads-node`, no
-# `--session-node`, no `--writes-node`, no `--issues-node`, and none of
-# `READS_UPSTREAM`, `SESSION_UPSTREAM`, `WRITES_UPSTREAM`, `ISSUES_UPSTREAM`
-# set, this script runs orchestrator five times: the default run (browser leg
-# included), then `--session-node --skip-browser` (session matcher reverted,
-# reads, writes, and issues native), then `--writes-node --skip-browser`
-# (writes matcher reverted, reads, session, and issues native), then
-# `--issues-node --skip-browser` (issues matcher reverted, reads, session, and
-# writes native), then `--reads-node --skip-browser` (reads matcher reverted,
-# session, writes, and issues native). Any explicit selection (`--reads-node`,
-# `--session-node`, `--writes-node`, `--issues-node`, `READS_UPSTREAM`,
-# `SESSION_UPSTREAM`, `WRITES_UPSTREAM`, or `ISSUES_UPSTREAM`) runs the gate
-# once. Every leg runs against a throwaway database, so the local `curved`
-# database rows are never touched: Postgres is started without applying
-# migrations to it (`db.sh --no-migrate`), because the orchestrator migrates the
-# throwaway database itself and captures its safety digests of the database
-# before any schema write. The CLI legs drive the Rust binary; the orchestrator
-# itself stays on Node for now.
+# session routes, the POST/PATCH/DELETE project and feature writes, the issue
+# create/patch/label/unblock writes, and the B5 agent flow (issue
+# transition/comments/relations/block/release and claim-next) default to the
+# Rust service, and each reverted matcher direction is checked too. With no
+# `--reads-node`, no `--session-node`, no `--writes-node`, no `--issues-node`,
+# no `--agent-node`, and none of `READS_UPSTREAM`, `SESSION_UPSTREAM`,
+# `WRITES_UPSTREAM`, `ISSUES_UPSTREAM`, `AGENT_UPSTREAM` set, this script runs
+# the orchestrator six times: the default run (browser leg included), then
+# `--session-node --skip-browser` (session matcher reverted, reads, writes,
+# issues, and agent native), then `--writes-node --skip-browser` (writes
+# matcher reverted, reads, session, issues, and agent native), then
+# `--issues-node --skip-browser` (issues matcher reverted, reads, session,
+# writes, and agent native), then `--agent-node --skip-browser` (agent matcher
+# reverted, reads, session, writes, and issues native), then `--reads-node
+# --skip-browser` (reads matcher reverted, session, writes, issues, and agent
+# native). Any explicit selection (`--reads-node`, `--session-node`,
+# `--writes-node`, `--issues-node`, `--agent-node`, `READS_UPSTREAM`,
+# `SESSION_UPSTREAM`, `WRITES_UPSTREAM`, `ISSUES_UPSTREAM`, or
+# `AGENT_UPSTREAM`) runs the gate once. Every leg runs against a throwaway
+# database, so the local `curved` database rows are never touched: Postgres is
+# started without applying migrations to it (`db.sh --no-migrate`), because the
+# orchestrator migrates the throwaway database itself and captures its safety
+# digests of the database before any schema write. The CLI legs drive the Rust
+# binary; the orchestrator itself stays on Node for now.
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -72,23 +76,26 @@ done
 explicit_direction=0
 for arg in "$@"; do
   case "$arg" in
-    --reads-node|--session-node|--writes-node|--issues-node) explicit_direction=1 ;;
+    --reads-node|--session-node|--writes-node|--issues-node|--agent-node) explicit_direction=1 ;;
   esac
 done
 if [ -n "${READS_UPSTREAM:-}" ] || [ -n "${SESSION_UPSTREAM:-}" ] \
-  || [ -n "${WRITES_UPSTREAM:-}" ] || [ -n "${ISSUES_UPSTREAM:-}" ]; then
+  || [ -n "${WRITES_UPSTREAM:-}" ] || [ -n "${ISSUES_UPSTREAM:-}" ] \
+  || [ -n "${AGENT_UPSTREAM:-}" ]; then
   explicit_direction=1
 fi
 
 node scripts/acceptance.mjs "$@"
 
 if [ "$explicit_direction" -eq 0 ]; then
-  printf 'acceptance: re-running the gate with --session-node --skip-browser (session matcher reverted, reads, writes, and issues native)\n'
+  printf 'acceptance: re-running the gate with --session-node --skip-browser (session matcher reverted, reads, writes, issues, and agent native)\n'
   node scripts/acceptance.mjs --session-node --skip-browser
-  printf 'acceptance: re-running the gate with --writes-node --skip-browser (writes matcher reverted, reads, session, and issues native)\n'
+  printf 'acceptance: re-running the gate with --writes-node --skip-browser (writes matcher reverted, reads, session, issues, and agent native)\n'
   node scripts/acceptance.mjs --writes-node --skip-browser
-  printf 'acceptance: re-running the gate with --issues-node --skip-browser (issues matcher reverted, reads, session, and writes native)\n'
+  printf 'acceptance: re-running the gate with --issues-node --skip-browser (issues matcher reverted, reads, session, writes, and agent native)\n'
   node scripts/acceptance.mjs --issues-node --skip-browser
-  printf 'acceptance: re-running the gate with --reads-node --skip-browser (reads matcher reverted, session, writes, and issues native)\n'
+  printf 'acceptance: re-running the gate with --agent-node --skip-browser (agent matcher reverted, reads, session, writes, and issues native)\n'
+  node scripts/acceptance.mjs --agent-node --skip-browser
+  printf 'acceptance: re-running the gate with --reads-node --skip-browser (reads matcher reverted, session, writes, issues, and agent native)\n'
   node scripts/acceptance.mjs --reads-node --skip-browser
 fi
