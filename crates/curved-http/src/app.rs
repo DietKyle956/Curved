@@ -8,6 +8,7 @@
 //! falling through to the same 404 until their slices land.
 
 use axum::Router;
+use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::request::Parts;
 use axum::middleware::{self, Next};
@@ -32,6 +33,8 @@ pub struct AppState {
     /// Lowercase RP ID from configuration; legacy and other-domain passkeys
     /// are counted, not treated as usable.
     pub rp_id: String,
+    /// `COOKIE_SECURE`: whether session cookies carry the `Secure` attribute.
+    pub cookie_secure: bool,
 }
 
 /// Builds the router. `log_requests` mirrors `CURVED_REQUEST_LOG=1`.
@@ -55,18 +58,19 @@ pub async fn serve(listener: TcpListener, app: Router) -> std::io::Result<()> {
 /// everything else is the constant route 404 in this slice.
 async fn fallback(State(state): State<AppState>, request: Request) -> Response {
     // `Request<Body>` is not `Sync`, so a shared reference cannot be held
-    // across an await. `Parts` is, and it also drops the unread body here.
-    let (parts, _body) = request.into_parts();
+    // across an await. `Parts` is; the body moves into the request context,
+    // where only a route that parses JSON takes it.
+    let (parts, body) = request.into_parts();
     let path = parts.uri.path();
     if path == "/api" || path.starts_with(API_PREFIX) {
-        handle_api(state, &parts).await
+        handle_api(state, &parts, body).await
     } else {
         route_not_found()
     }
 }
 
 /// Reproduces `handleApi`'s path split and module order.
-async fn handle_api(state: AppState, parts: &Parts) -> Response {
+async fn handle_api(state: AppState, parts: &Parts, body: Body) -> Response {
     let path = parts.uri.path();
     // JavaScript clamps an out-of-range slice start, so `/api` yields the same
     // single empty segment as `/api/`.
@@ -79,11 +83,15 @@ async fn handle_api(state: AppState, parts: &Parts) -> Response {
         &segments,
         parts.uri.query().unwrap_or(""),
         &parts.headers,
+        body,
     );
 
     // Node checks events, session, passkeys, me, projects (features nested),
     // issues, ready, then claims. Modules not in this slice return `None`, so
     // their paths keep the constant 404 without an auth lookup.
+    if let Some(result) = routes::session::handle(&context).await {
+        return finish(result);
+    }
     if let Some(result) = routes::passkeys::handle(&context).await {
         return finish(result);
     }

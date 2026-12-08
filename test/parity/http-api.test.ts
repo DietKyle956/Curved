@@ -51,15 +51,19 @@ interface RawCall {
 }
 
 /**
- * A read-cluster request: a GET whose path is owned by the native Rust service
- * in the B1 slice. Everything else in the frozen dialogue still goes to Node.
- * Keep this list in sync with the `@reads` matcher in `deploy/routes.caddy`.
+ * A request owned by the native Rust service behind Caddy: a GET whose path is
+ * in the read cluster (B1), or POST/DELETE on exactly `/api/session` (B2).
+ * Everything else in the frozen dialogue still goes to Node. Keep this list in
+ * sync with the `@reads` and `@session` matchers in `deploy/routes.caddy`.
  */
-function isReadRequest(method: string, target: string): boolean {
+function isRustRequest(method: string, target: string): boolean {
+  const path = target.split("?", 1)[0] ?? target;
+  if (path === "/api/session") {
+    return method === "POST" || method === "DELETE";
+  }
   if (method !== "GET") {
     return false;
   }
-  const path = target.split("?", 1)[0] ?? target;
   return (
     path === "/api/me" ||
     path === "/api/ready" ||
@@ -72,7 +76,7 @@ function isReadRequest(method: string, target: string): boolean {
 }
 
 interface ScenarioOptions {
-  /** Routes the read cluster to the Rust server; writes stay on Node. */
+  /** Routes the Rust-owned slices to the Rust server; other writes stay on Node. */
   rustReads: boolean;
 }
 
@@ -86,9 +90,10 @@ function projectKeys(captured: CapturedResponse): string[] {
  * One deterministic HTTP scenario against the real server and a parity
  * database. Every request's status, allowlisted headers, and normalized body
  * are recorded in order so the golden freezes the whole dialogue. In
- * read-slice mode the same dialogue runs with its GET read cluster served by
- * the Rust binary while both processes share one throwaway database, so the
- * writes that precede a read are visible to the native service.
+ * mixed-owner mode the same dialogue runs with its GET read cluster and the
+ * POST/DELETE `/api/session` ids served by the Rust binary while both
+ * processes share one throwaway database, so the writes that precede a read
+ * are visible to the native service.
  */
 async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
   await withParityDatabase(async (database) => {
@@ -173,7 +178,7 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
           payload = JSON.stringify(body);
         }
         const target =
-          rustServer !== undefined && isReadRequest(method, path)
+          rustServer !== undefined && isRustRequest(method, path)
             ? rustServer
             : server;
         if (target === rustServer) {
@@ -295,7 +300,22 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
       await call("me.agent", "GET", "/api/me", "agent", undefined, 200);
       await call("me.unauthenticated", "GET", "/api/me", "none", undefined, 401, "not_authenticated");
 
-      // Sign in to obtain the human session cookie used by cookie lanes.
+      // Sign in to obtain the human session cookie used by cookie lanes. A
+      // rejected token must not set a cookie.
+      const rejected = await rawCall(
+        "session.login.wrong-token",
+        "POST",
+        "/api/session",
+        "none",
+        { token: "wrong-token" },
+        401,
+        "not_authenticated",
+      );
+      assert.equal(
+        rejected.setCookie,
+        null,
+        "a rejected login must not set a cookie",
+      );
       const login = await rawCall(
         "session.login",
         "POST",
@@ -922,10 +942,37 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
           !projectKeys(defaultView).includes("ARC"),
           "the default project list must omit the archived project",
         );
+      }
 
+      // Session teardown: logout clears the cookie and revokes the row, so the
+      // same cookie is rejected afterwards.
+      const logout = await rawCall(
+        "session.delete",
+        "DELETE",
+        "/api/session",
+        "human-cookie",
+        undefined,
+        204,
+      );
+      assert.equal(
+        logout.setCookie,
+        "curved_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
+        "logout must clear the session cookie",
+      );
+      await call(
+        "session.delete.revoked-cookie",
+        "GET",
+        "/api/me",
+        "human-cookie",
+        undefined,
+        401,
+        "not_authenticated",
+      );
+
+      if (options.rustReads) {
         assert.ok(
           rustRequests > 0,
-          "read slice replay must send at least one request to the Rust server",
+          "the replay must send at least one request to the Rust server",
         );
       }
       await checkJsonGolden("http-api.json", { requests: steps });

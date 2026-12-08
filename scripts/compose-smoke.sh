@@ -3,9 +3,10 @@
 # full stack (Postgres, the Node app, the Rust app-rs service beside it, Caddy)
 # as an isolated compose project, and assert the deployment contract end to end
 # over TLS. Migrations run once through `/curved migrate` before either app
-# starts, and route ownership is read from the two services' request logs. The
-# gate then takes a nightly backup set through deploy/backup.sh and restores it
-# through deploy/restore.sh (Postgres into a drill database, Caddy in place).
+# starts, and route ownership (the read paths and POST/DELETE /api/session) is
+# read from the two services' request logs. The gate then takes a nightly backup
+# set through deploy/backup.sh and restores it through deploy/restore.sh
+# (Postgres into a drill database, Caddy in place).
 # The stack and its volumes are always removed; the smoke image is removed
 # unless `--keep` is given.
 set -euo pipefail
@@ -155,6 +156,16 @@ case "$READS_UPSTREAM" in
   *) fail "READS_UPSTREAM=${READS_UPSTREAM} names neither app nor app-rs" ;;
 esac
 
+# Session create/logout is a second route-table slice: SESSION_UPSTREAM names
+# the app that serves POST and DELETE /api/session. It defaults to the Rust
+# service and reverts independently of READS_UPSTREAM.
+SESSION_UPSTREAM="${SESSION_UPSTREAM:-app-rs:4747}"
+case "$SESSION_UPSTREAM" in
+  app|app:*) SESSION_OWNER="app"; SESSION_OTHER="app-rs" ;;
+  app-rs|app-rs:*) SESSION_OWNER="app-rs"; SESSION_OTHER="app" ;;
+  *) fail "SESSION_UPSTREAM=${SESSION_UPSTREAM} names neither app nor app-rs" ;;
+esac
+
 cat > "$ENV_FILE" <<EOF
 POSTGRES_USER=$POSTGRES_USER
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
@@ -170,6 +181,7 @@ CURVED_HTTP_PORT=$HTTP_PORT
 CURVED_HTTPS_PORT=$HTTPS_PORT
 CURVED_IMAGE=$SMOKE_IMAGE
 READS_UPSTREAM=$READS_UPSTREAM
+SESSION_UPSTREAM=$SESSION_UPSTREAM
 EOF
 chmod 600 "$ENV_FILE"
 
@@ -456,18 +468,20 @@ printf 'compose-smoke: PASS unsigned POST /webhooks/github is 401 through Caddy\
 
 # Both services log every served request as `<METHOD> <path> <status>` when
 # CURVED_REQUEST_LOG=1, so the log lines prove which process owns a route: the
-# read paths belong to READS_UPSTREAM's app, the fallback request above must
-# show up only in app, and a direct request to the Rust service must show up
-# only in app-rs.
+# read paths belong to READS_UPSTREAM's app, POST and DELETE /api/session
+# belong to SESSION_UPSTREAM's app, the fallback request above must show up only
+# in app, and a direct request to the Rust service must show up only in app-rs.
 printf 'compose-smoke: checking request ownership between app and app-rs\n'
 
 # Prints the owning service's log tail and fails when `expected` is missing
 # from it, then fails when the other service logged the same line.
-assert_read_owner() {
-  local expected="$1"
+assert_owner() {
+  local owner="$1"
+  local other="$2"
+  local expected="$3"
   local logged=0
   for _ in $(seq 1 10); do
-    if "${COMPOSE[@]}" logs --no-log-prefix "$READS_OWNER" 2>/dev/null \
+    if "${COMPOSE[@]}" logs --no-log-prefix "$owner" 2>/dev/null \
       | grep -Fq "$expected"; then
       logged=1
       break
@@ -475,14 +489,22 @@ assert_read_owner() {
     sleep 1
   done
   if [ "$logged" -ne 1 ]; then
-    printf 'compose-smoke: %s log tail follows\n' "$READS_OWNER" >&2
-    "${COMPOSE[@]}" logs --tail=40 "$READS_OWNER" >&2 || true
-    fail "$READS_OWNER did not log the read request as '$expected'"
+    printf 'compose-smoke: %s log tail follows\n' "$owner" >&2
+    "${COMPOSE[@]}" logs --tail=40 "$owner" >&2 || true
+    fail "$owner did not log the request as '$expected'"
   fi
-  if "${COMPOSE[@]}" logs --no-log-prefix "$READS_OTHER" 2>/dev/null \
+  if "${COMPOSE[@]}" logs --no-log-prefix "$other" 2>/dev/null \
     | grep -Fq "$expected"; then
-    fail "$READS_OTHER logged '$expected', which $READS_OWNER should own"
+    fail "$other logged '$expected', which $owner should own"
   fi
+}
+
+assert_read_owner() {
+  assert_owner "$READS_OWNER" "$READS_OTHER" "$1"
+}
+
+assert_session_owner() {
+  assert_owner "$SESSION_OWNER" "$SESSION_OTHER" "$1"
 }
 
 # /api/me rather than /api/projects: app's own healthcheck polls /api/projects,
@@ -504,6 +526,12 @@ assert_read_owner 'GET /api/ready 200'
 assert_read_owner 'GET /api/issues/SMK-1 200'
 printf 'compose-smoke: PASS GET /api/me, /api/projects/SMK, /api/ready, and /api/issues/SMK-1 are served only by %s (READS_UPSTREAM)\n' \
   "$READS_OWNER"
+
+# The POST at the session check above is the only session create; its log line
+# proves the session matcher's owner in either direction.
+assert_session_owner 'POST /api/session 200'
+printf 'compose-smoke: PASS POST /api/session is served only by %s (SESSION_UPSTREAM)\n' \
+  "$SESSION_OWNER"
 app_logged=0
 for _ in $(seq 1 10); do
   if "${COMPOSE[@]}" logs --no-log-prefix app 2>/dev/null \
@@ -544,6 +572,25 @@ if "${COMPOSE[@]}" logs --no-log-prefix app 2>/dev/null \
   fail "app logged a request sent directly to app-rs"
 fi
 printf 'compose-smoke: PASS the fallback is served by app and app-rs logs only its own requests\n'
+
+# Logout is the DELETE half of the session matcher; this is the last request in
+# the script that needs the login cookie.
+logout_headers="$TMP_DIR/logout.headers"
+status="$(tls_curl -D "$logout_headers" -o "$TMP_DIR/logout.body" \
+  -w '%{http_code}' -X DELETE -H "Cookie: $cookie_pair" \
+  "$base_url/api/session" || true)"
+[ "$status" = "204" ] || fail "DELETE /api/session returned ${status:-nothing} (expected 204)"
+if [ -s "$TMP_DIR/logout.body" ]; then
+  fail "DELETE /api/session returned a body (expected empty)"
+fi
+expected_cleared_cookie='curved_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure'
+cleared_cookie="$(tr -d '\r' < "$logout_headers" | grep -i '^set-cookie:' \
+  | sed 's/^[^:]*:[[:space:]]*//' | head -n 1 || true)"
+[ "$cleared_cookie" = "$expected_cleared_cookie" ] \
+  || fail "DELETE /api/session set-cookie is '${cleared_cookie:-none}' (expected '$expected_cleared_cookie')"
+assert_session_owner 'DELETE /api/session 204'
+printf 'compose-smoke: PASS DELETE /api/session clears the cookie and is served only by %s (SESSION_UPSTREAM)\n' \
+  "$SESSION_OWNER"
 
 db_binding="$("${COMPOSE[@]}" port db 5432 2>/dev/null || true)"
 db_binding="${db_binding//[[:space:]]/}"

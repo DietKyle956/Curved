@@ -49,7 +49,7 @@ xtask/                  arch + contract checks; publish = false
 | `curved-webauthn` | `WebAuthnEngine` implementation, option/state JSON | application | `async-trait`, `base64`, `serde_json`, `webauthn-rs` |
 | `curved-github` | signature verify, raw body, JSON parse | domain, crypto | `hmac`, `sha2`, `hex`, `serde_json` |
 | `curved-postgres` | `PgPool`, `Db`, transaction factory, repositories, migrator, `PgEventHub` | application, domain | `async-trait`, `chrono`, `sqlx`, `tokio`, `thiserror` |
-| `curved-http` | dispatcher, auth/cookies, errors, webhook, SSE, static | application, domain, crypto, github | `axum`, `serde`, `serde_json`, `tokio`, `tokio-util`, `tower`, `tower-http`, `tracing`, `percent-encoding` |
+| `curved-http` | dispatcher, auth/cookies, errors, webhook, SSE, static | application, domain, crypto, github | `axum`, `http-body-util`, `serde`, `serde_json`, `tokio`, `tokio-util`, `tower`, `tower-http`, `tracing`, `percent-encoding` |
 | `curved-mcp` | `rmcp` server, raw schema literals, 12 tools | application, domain | `rmcp`, `serde`, `serde_json`, `tokio`, `tracing` |
 | `curved-cli` | parser, static help, output | application, domain | `serde`, `serde_json`, `tokio` |
 | `curved-composition` | `Config`, wiring, shutdown, entrypoints | all adapters | `dotenvy`, `tokio`, `tracing-subscriber`, `thiserror` |

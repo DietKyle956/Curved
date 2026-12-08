@@ -6,8 +6,8 @@ name: curved-prod
 #
 # During the Rust transition one image carries both entrypoints: `app` runs the
 # Node server (the fallback route owner) and `app-rs` runs `/curved serve`,
-# which owns the GET read routes by default. Route ownership lives in
-# deploy/routes.caddy.
+# which owns the GET read routes and the POST/DELETE session routes by default.
+# Route ownership lives in deploy/routes.caddy.
 
 services:
   db:
@@ -64,7 +64,8 @@ services:
       start_period: 10s
 
   # The Rust service from the same image, on the compose network only. It
-  # serves the read routes by default; deploy/routes.caddy decides ownership.
+  # serves the read routes and the session routes by default;
+  # deploy/routes.caddy decides ownership.
   app-rs:
     image: ${CURVED_IMAGE:-curved:latest}
     restart: unless-stopped
@@ -106,12 +107,14 @@ services:
       ACME_EMAIL: ${ACME_EMAIL:-internal}
       # Empty sends no HSTS header; a number of seconds enables it.
       CURVED_HSTS_MAX_AGE: ${CURVED_HSTS_MAX_AGE:-}
-      # Upstreams named by deploy/routes.caddy and deploy/Caddyfile. Reads are
-      # the B1 slice: `READS_UPSTREAM=app:4747` in the environment (or
-      # deploy/.env) hands them back to Node without touching the snippet.
+      # Upstreams named by deploy/routes.caddy and deploy/Caddyfile. Reads (B1)
+      # and POST/DELETE /api/session (B2) each revert to Node with their own
+      # variable, from the environment or deploy/.env, without touching the
+      # snippet.
       APP_UPSTREAM: app:4747
       APP_RS_UPSTREAM: app-rs:4747
       READS_UPSTREAM: ${READS_UPSTREAM:-app-rs:4747}
+      SESSION_UPSTREAM: ${SESSION_UPSTREAM:-app-rs:4747}
     ports:
       - "${CURVED_HTTP_PORT:-80}:80"
       - "${CURVED_HTTPS_PORT:-443}:443"

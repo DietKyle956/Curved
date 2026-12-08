@@ -35,6 +35,8 @@ pub struct Config {
     pub request_log: bool,
     /// Lowercase WebAuthn RP ID resolved from the origins and its override.
     pub webauthn_rp_id: String,
+    /// `COOKIE_SECURE`: whether session cookies carry `Secure`.
+    pub cookie_secure: bool,
 }
 
 impl Config {
@@ -51,6 +53,7 @@ impl Config {
                 .map(|value| value.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             request_log: env::var_os("CURVED_REQUEST_LOG").as_deref() == Some(OsStr::new("1")),
+            cookie_secure: read_cookie_secure()?,
             webauthn_rp_id: read_webauthn_rp_id()?,
         })
     }
@@ -80,6 +83,22 @@ fn read_port() -> Result<u16, String> {
         .ok()
         .filter(|port| *port != 0)
         .ok_or_else(|| format!("PORT must be an integer between 1 and 65535, got \"{raw}\""))
+}
+
+/// `COOKIE_SECURE`: absent or empty disables the attribute; `1`/`true` and
+/// `0`/`false` are accepted case-insensitively, and anything else is an error.
+fn read_cookie_secure() -> Result<bool, String> {
+    let raw = env_string("COOKIE_SECURE");
+    if raw.is_empty() {
+        return Ok(false);
+    }
+    match raw.to_lowercase().as_str() {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        _ => Err(format!(
+            "COOKIE_SECURE must be \"1\", \"true\", \"0\", or \"false\", got \"{raw}\""
+        )),
+    }
 }
 
 /// One parsed origin: the canonical `scheme://host[:port]` string and the

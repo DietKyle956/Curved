@@ -2,9 +2,11 @@
 // End-to-end acceptance gate for every non-browser entry point (LAS-155).
 // Plain Node ESM: one throwaway database, one mixed Node + Rust + Caddy stack,
 // one check table. Every HTTP leg enters through Caddy, so the gate exercises
-// the deployed routing; deploy/routes.caddy hands the GET read paths to the
-// Rust service by default and `--reads-node` (or READS_UPSTREAM) proves the
-// same gate with Node owning them.
+// the deployed routing; deploy/routes.caddy hands the GET read paths and the
+// POST/DELETE session routes to the Rust service by default, and
+// `--reads-node` (or READS_UPSTREAM) plus `--session-node` (or
+// SESSION_UPSTREAM) prove the same gate with Node owning either slice, so each
+// rollback direction stays verifiable independently.
 //
 // The gate never touches the default `curved` database's rows: it captures a
 // per-table digest of them up front, runs every leg against
@@ -85,17 +87,22 @@ const OWNER_PROBE_PATH = "/__acceptance_owner_probe__";
  */
 const PALETTE_FILLER_ISSUES = 24;
 
-const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node]
+const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node]
 
-  --skip-browser  Skip the browser leg (scripts/acceptance-browser.mjs).
-  --keep          Keep the throwaway database and print its name.
-  --reads-node    Assert the HTTP read routes are owned by the Node app rather
-                  than the Rust app-rs, the same gate for a reads rollback.
-                  READS_UPSTREAM=app:4747 has the same effect.
+  --skip-browser   Skip the browser leg (scripts/acceptance-browser.mjs).
+  --keep           Keep the throwaway database and print its name.
+  --reads-node     Assert the HTTP read routes are owned by the Node app rather
+                   than the Rust app-rs, the same gate for a reads rollback.
+                   READS_UPSTREAM=app:4747 has the same effect.
+  --session-node   Assert POST and DELETE /api/session are owned by the Node app
+                   rather than the Rust app-rs, the same gate for a session
+                   rollback. SESSION_UPSTREAM=app:4747 has the same effect.
 
-scripts/acceptance.sh runs this file twice by default: once with the caller's
-flags, then with --reads-node --skip-browser, so both matcher directions are
-gated. Passing --reads-node or READS_UPSTREAM selects a single direction.
+scripts/acceptance.sh runs this file three times by default: the caller's flags
+(default route table), then --session-node --skip-browser, then
+--reads-node --skip-browser, so each matcher direction is gated on its own.
+Passing --reads-node, --session-node, READS_UPSTREAM, or SESSION_UPSTREAM
+selects a single direction.
 
 Legs: database, cli, mcp, server, http+sse, webhook, palette-seed, browser.
 `;
@@ -221,7 +228,7 @@ function withTimeout(promise, timeoutMs, leg, label) {
 }
 
 function parseArgs(argv) {
-  const options = { skipBrowser: false, keep: false, readsNode: false };
+  const options = { skipBrowser: false, keep: false, readsNode: false, sessionNode: false };
   for (const arg of argv) {
     if (arg === "--skip-browser") {
       options.skipBrowser = true;
@@ -233,6 +240,10 @@ function parseArgs(argv) {
     }
     if (arg === "--reads-node") {
       options.readsNode = true;
+      continue;
+    }
+    if (arg === "--session-node") {
+      options.sessionNode = true;
       continue;
     }
     if (arg === "--help" || arg === "-h") {
@@ -248,16 +259,16 @@ function parseArgs(argv) {
 }
 
 /**
- * The app that owns the HTTP read routes for this run. deploy/routes.caddy
- * sends the GET read paths to `{$READS_UPSTREAM}`, which defaults to the Rust
- * service; `--reads-node` or `READS_UPSTREAM=app[:port]` proves the same gate
- * with Node owning reads, so a rollback stays verifiable end to end.
+ * Resolves which app owns a slice's route from `--<flag>` or `<envName>`:
+ * `--<flag>` selects Node, an unset env defaults to the Rust service, and
+ * `app[:port]` / `app-rs[:port]` select either side. Anything else is a usage
+ * error.
  */
-function resolveReadsOwner(options) {
-  if (options.readsNode) {
+function resolveOwner(options, flag, envName) {
+  if (options[flag]) {
     return "app";
   }
-  const override = process.env.READS_UPSTREAM?.trim() ?? "";
+  const override = process.env[envName]?.trim() ?? "";
   if (override === "") {
     return "app-rs";
   }
@@ -268,9 +279,30 @@ function resolveReadsOwner(options) {
     return "app-rs";
   }
   process.stderr.write(
-    `acceptance: READS_UPSTREAM=${JSON.stringify(override)} names neither app nor app-rs\n\n${USAGE}`,
+    `acceptance: ${envName}=${JSON.stringify(override)} names neither app nor app-rs\n\n${USAGE}`,
   );
   process.exit(2);
+}
+
+/**
+ * The app that owns the HTTP read routes for this run. deploy/routes.caddy
+ * sends the GET read paths to `{$READS_UPSTREAM}`, which defaults to the Rust
+ * service; `--reads-node` or `READS_UPSTREAM=app[:port]` proves the same gate
+ * with Node owning reads, so a rollback stays verifiable end to end.
+ */
+function resolveReadsOwner(options) {
+  return resolveOwner(options, "readsNode", "READS_UPSTREAM");
+}
+
+/**
+ * The app that owns POST and DELETE /api/session for this run.
+ * deploy/routes.caddy sends exactly those methods on `/api/session` to
+ * `{$SESSION_UPSTREAM}`, which defaults to the Rust service; `--session-node`
+ * or `SESSION_UPSTREAM=app[:port]` proves the session slice's rollback
+ * independently of the read routes.
+ */
+function resolveSessionOwner(options) {
+  return resolveOwner(options, "sessionNode", "SESSION_UPSTREAM");
 }
 
 /** Reads a single key out of the repo `.env`, mimicking `loadConfig`. */
@@ -2154,10 +2186,11 @@ function removeCaddyContainer(name) {
  * Starts the mixed acceptance stack: the Node app, the Rust `app-rs` beside it,
  * and the pinned Caddy image in front, all sharing one throwaway database, one
  * UI token, and one WebAuthn origin (the Caddy port). Every HTTP leg enters
- * through Caddy, so the gate exercises the deployed routing; `readsOwner`
- * selects which app deploy/routes.caddy hands the read paths to.
+ * through Caddy, so the gate exercises the deployed routing; `readsOwner` and
+ * `sessionOwner` select which app deploy/routes.caddy hands the read paths and
+ * the POST/DELETE session routes to, independently of each other.
  */
-async function startStack(databaseUrl, readsOwner) {
+async function startStack(databaseUrl, readsOwner, sessionOwner) {
   const leg = "server";
   if (!existsSync(ROUTES_SNIPPET)) {
     throw new AcceptanceFailure(leg, `${ROUTES_SNIPPET} is missing`);
@@ -2165,6 +2198,8 @@ async function startStack(databaseUrl, readsOwner) {
   const [nodePort, rsPort, caddyPort] = await findFreePorts(3);
   const readsUpstream =
     readsOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
+  const sessionUpstream =
+    sessionOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const uiToken = `ui_${randomBytes(18).toString("base64url")}`;
   const webhookSecret = `whsec_${randomBytes(18).toString("base64url")}`;
   const sharedEnv = {
@@ -2242,6 +2277,8 @@ async function startStack(databaseUrl, readsOwner) {
       `APP_RS_UPSTREAM=127.0.0.1:${rsPort}`,
       "--env",
       `READS_UPSTREAM=${readsUpstream}`,
+      "--env",
+      `SESSION_UPSTREAM=${sessionUpstream}`,
       CADDY_IMAGE,
     ],
     env: sharedEnv,
@@ -2274,6 +2311,7 @@ async function startStack(databaseUrl, readsOwner) {
     caddyPort,
     baseUrl,
     readsOwner,
+    sessionOwner,
     // Chromium treats `localhost` as a secure context, which WebAuthn requires.
     browserBaseUrl: `http://localhost:${caddyPort}`,
     logs: {
@@ -2402,7 +2440,7 @@ async function closeSseStream(state) {
 
 async function httpLeg(server, databaseUrl, alphaToken) {
   const leg = "http+sse";
-  const { baseUrl, uiToken, rsPort, logs, readsOwner } = server;
+  const { baseUrl, uiToken, rsPort, logs, readsOwner, sessionOwner } = server;
   const bearer = { authorization: `Bearer ${uiToken}` };
 
   const me = await fetch(`${baseUrl}/api/me`, {
@@ -2439,6 +2477,25 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       readsOwnerName,
       readsOtherLog,
       readsOtherName,
+    );
+
+  // The session slice follows the same rule: POST and DELETE /api/session are
+  // owned by `sessionOwner` (app-rs unless `--session-node` or
+  // SESSION_UPSTREAM points it at app), and the /api/session/passkey* routes
+  // stay with Node.
+  const sessionNode = sessionOwner === "app";
+  const sessionOwnerLog = sessionNode ? logs.node : logs.rs;
+  const sessionOwnerName = sessionNode ? "app" : "app-rs";
+  const sessionOtherLog = sessionNode ? logs.rs : logs.node;
+  const sessionOtherName = sessionNode ? "app-rs" : "app";
+  const assertSessionOwner = (expected) =>
+    assertOwner(
+      leg,
+      expected,
+      sessionOwnerLog,
+      sessionOwnerName,
+      sessionOtherLog,
+      sessionOtherName,
     );
 
   await assertReadsOwner("GET /api/me 200");
@@ -2503,6 +2560,9 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     /^curved_session=[A-Za-z0-9_-]{32}$/.test(cookiePair),
     `session cookie was ${cookiePair}, expected an opaque curved_session nonce`,
   );
+  // Only the session owner may have logged the create; the other app never
+  // sees a request for a path outside its matcher.
+  await assertSessionOwner("POST /api/session 200");
 
   const stream = await openSseStream(`${baseUrl}/api/events`, { cookie: cookiePair }, leg);
   assert(leg, stream.response.status === 200, `GET /api/events returned ${stream.response.status}`);
@@ -3255,7 +3315,52 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     `DELETE /api/projects/TMP again returned ${tempReDeleteResponse.status}`,
   );
 
+  // The SSE stream opened with `cookiePair` stays live through logout, so its
+  // state is captured first and the cleanup below is still asserted.
   const streamFailure = stream.failure;
+
+  // CRV-41: logout revokes the session server-side and clears the cookie. It
+  // runs after every cookie-dependent assertion above (the feature reads still
+  // authenticate with `cookiePair`), so the revocation cannot strand a later
+  // leg, and the SSE stream opened with that cookie is only closed below.
+  const logout = await fetch(`${baseUrl}/api/session`, {
+    method: "DELETE",
+    headers: { cookie: cookiePair },
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(leg, logout.status === 204, `DELETE /api/session returned ${logout.status}`);
+  const logoutBody = await logout.text();
+  assert(
+    leg,
+    logoutBody === "",
+    `DELETE /api/session body was ${JSON.stringify(truncate(logoutBody))}`,
+  );
+  const clearedCookie = logout.headers.get("set-cookie");
+  assert(
+    leg,
+    clearedCookie === "curved_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
+    `DELETE /api/session set-cookie was ${JSON.stringify(clearedCookie)}`,
+  );
+  await assertSessionOwner("DELETE /api/session 204");
+
+  // The revoked cookie must no longer authenticate. Reads may be served by
+  // either app depending on the run, so only the rejection shape is asserted.
+  const revoked = await fetch(`${baseUrl}/api/me`, {
+    headers: { cookie: cookiePair },
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    revoked.status === 401,
+    `GET /api/me with the revoked cookie returned ${revoked.status}`,
+  );
+  const revokedBody = await revoked.json();
+  assert(
+    leg,
+    revokedBody?.error?.code === "not_authenticated",
+    `GET /api/me with the revoked cookie returned ${JSON.stringify(truncate(JSON.stringify(revokedBody)))}`,
+  );
+
   await closeSseStream(stream);
   assert(
     leg,
@@ -3788,6 +3893,7 @@ process.once("SIGTERM", () => {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const readsOwner = resolveReadsOwner(options);
+  const sessionOwner = resolveSessionOwner(options);
   const defaultUrl = defaultDatabaseUrl();
   const databaseName = `${ACCEPTANCE_PREFIX}${process.pid}_${Math.floor(Date.now() / 1000)}`;
   if (!databaseName.startsWith(ACCEPTANCE_PREFIX)) {
@@ -3853,10 +3959,10 @@ async function main() {
 
     gate.currentLeg = "server";
     legChecks = checks;
-    const server = await startStack(acceptanceUrl, readsOwner);
+    const server = await startStack(acceptanceUrl, readsOwner, sessionOwner);
     pass(
       "server",
-      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}`,
+      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}`,
     );
 
     gate.currentLeg = "http+sse";
@@ -3864,7 +3970,7 @@ async function main() {
     await httpLeg(server, acceptanceUrl, alphaToken);
     pass(
       "http+sse",
-      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, read-route ownership for every @reads family`,
+      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, read-route ownership for every @reads family, session ownership and logout revocation`,
     );
 
     gate.currentLeg = "webhook";

@@ -377,6 +377,7 @@ dependencies = [
  "curved-crypto",
  "curved-domain",
  "curved-github",
+ "http-body-util",
  "percent-encoding",
  "serde",
  "serde_json",

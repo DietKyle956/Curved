@@ -1,5 +1,4 @@
-//! Read-route modules and the request context the manual dispatcher hands
-//! them.
+//! Route modules and the request context the manual dispatcher hands them.
 //!
 //! The dispatcher owns Node's path splitting: `segments` is exactly
 //! `pathname.slice("/api/".length).split("/")`, so a missing segment is
@@ -14,17 +13,20 @@ pub mod me;
 pub mod passkeys;
 pub mod projects;
 pub mod ready;
+pub mod session;
 
+use axum::body::Body;
 use axum::http::{HeaderMap, Method};
 use curved_application::AppResult;
 use curved_application::ports::Store;
 use percent_encoding::percent_decode_str;
+use std::sync::Mutex;
 use tokio::sync::OnceCell;
 
 use crate::app::AppState;
 use crate::auth::{self, AuthContext};
 
-/// Everything a read route needs from one request. The dispatcher builds it
+/// Everything a route needs from one request. The dispatcher builds it
 /// after splitting the raw path; it borrows the request parts for the branch
 /// only and never resolves auth before a module asks.
 pub struct RequestContext<'a> {
@@ -33,6 +35,10 @@ pub struct RequestContext<'a> {
     segments: &'a [&'a str],
     query: &'a str,
     headers: &'a HeaderMap,
+    /// The unread request body, handed to the one route that parses it.
+    /// `Body` is not `Sync`, so a standard `Mutex` keeps the context `Sync`
+    /// across awaits; the guard is never held across one.
+    body: Mutex<Option<Body>>,
     auth: OnceCell<AuthContext>,
 }
 
@@ -46,6 +52,7 @@ impl<'a> RequestContext<'a> {
         segments: &'a [&'a str],
         query: &'a str,
         headers: &'a HeaderMap,
+        body: Body,
     ) -> Self {
         RequestContext {
             state,
@@ -53,6 +60,7 @@ impl<'a> RequestContext<'a> {
             segments,
             query,
             headers,
+            body: Mutex::new(Some(body)),
             auth: OnceCell::new(),
         }
     }
@@ -63,6 +71,35 @@ impl<'a> RequestContext<'a> {
 
     pub fn method(&self) -> &Method {
         self.method
+    }
+
+    /// The combined request headers, decoded the way Node does.
+    pub(crate) fn headers(&self) -> &HeaderMap {
+        self.headers
+    }
+
+    /// Takes the request body for the one route that reads it. A second call
+    /// returns `None`, so a body is never parsed twice.
+    pub fn take_body(&self) -> Option<Body> {
+        self.body
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    /// The configured UI token, compared against a login body's `token`.
+    pub fn ui_token(&self) -> &str {
+        self.state.ui_token.as_str()
+    }
+
+    /// Whether the session cookie carries `Secure`.
+    pub fn cookie_secure(&self) -> bool {
+        self.state.cookie_secure
+    }
+
+    /// The raw `curved_session` cookie on this request, already decoded.
+    pub fn session_cookie(&self) -> Option<String> {
+        auth::session_cookie_from_headers(self.headers)
     }
 
     /// The read store every route queries. Hides the ports navigation so a
