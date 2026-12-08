@@ -158,6 +158,7 @@ fn rule_for(crate_name: &str) -> Option<Rule> {
             internal: &["curved-application", "curved-domain", "curved-crypto", "curved-github"],
             external: &[
                 "axum",
+                "http-body-util",
                 "serde",
                 "serde_json",
                 "tokio",

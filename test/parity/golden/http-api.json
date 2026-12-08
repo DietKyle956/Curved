@@ -35,6 +35,17 @@
     },
     {
       "auth": "none",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_authenticated\",\n    \"message\": \"token is not valid\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "session.login.wrong-token",
+      "method": "POST",
+      "path": "/api/session",
+      "status": 401
+    },
+    {
+      "auth": "none",
       "body": "{\n  \"actor\": {\n    \"type\": \"human\",\n    \"name\": null\n  }\n}\n",
       "headers": {
         "content-type": "application/json; charset=utf-8",
@@ -759,6 +770,30 @@
       "method": "POST",
       "path": "/api/issues/TAC-4/transition",
       "status": 409
+    },
+    {
+      "auth": "human-cookie",
+      "body": "",
+      "headers": {
+        "set-cookie": [
+          "curved_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
+        ]
+      },
+      "id": "session.delete",
+      "method": "DELETE",
+      "path": "/api/session",
+      "status": 204
+    },
+    {
+      "auth": "human-cookie",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_authenticated\",\n    \"message\": \"authentication required\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "session.delete.revoked-cookie",
+      "method": "GET",
+      "path": "/api/me",
+      "status": 401
     }
   ]
 }

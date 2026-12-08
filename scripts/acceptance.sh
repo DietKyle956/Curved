@@ -4,14 +4,16 @@
 # then hands off to the Node orchestrator, which starts the mixed stack: the
 # Node app and the Rust `app-rs` beside it, both behind a plain-HTTP Caddy
 # imported from deploy/routes.caddy. Every HTTP leg enters through Caddy, so the
-# gate exercises the deployed routing: the GET read paths default to the Rust
-# service, and the reverted matcher direction is checked too. With no
-# `--reads-node` and no explicit `READS_UPSTREAM`, this script runs the
-# orchestrator twice: the default run (browser leg included), then
-# `--reads-node --skip-browser` so the Node-owned read direction is a checked-in
-# gate as well. `READS_UPSTREAM=app:4747` or `--reads-node` selects one
-# direction explicitly and skips the second run. Every leg runs against a
-# throwaway database, so the local `curved` database rows are never touched:
+# gate exercises the deployed routing: the GET read paths and the POST/DELETE
+# session routes default to the Rust service, and each reverted matcher
+# direction is checked too. With no `--reads-node`, no `--session-node`, and
+# neither `READS_UPSTREAM` nor `SESSION_UPSTREAM` set, this script runs the
+# orchestrator three times: the default run (browser leg included), then
+# `--session-node --skip-browser` (session matcher reverted, reads native), then
+# `--reads-node --skip-browser` (reads matcher reverted, session native). Any
+# explicit selection (`--reads-node`, `--session-node`, `READS_UPSTREAM`, or
+# `SESSION_UPSTREAM`) runs the gate once. Every leg runs against a throwaway
+# database, so the local `curved` database rows are never touched:
 # Postgres is started without applying migrations to it (`db.sh --no-migrate`),
 # because the orchestrator migrates the throwaway database itself and captures
 # its safety digests of the database before any schema write. The CLI legs drive
@@ -50,29 +52,31 @@ printf 'acceptance: building the web app into web/dist\n'
 npm run build:web
 
 # --help and -h only print the orchestrator's usage; run it once and stop so
-# the second direction cannot turn a help request into a gate run.
+# the extra directions cannot turn a help request into a gate run.
 for arg in "$@"; do
   case "$arg" in
     --help|-h) exec node scripts/acceptance.mjs "$@" ;;
   esac
 done
 
-# The default invocation proves the checked-in matcher direction (Rust owns
-# reads) and the reverted one (Node owns reads). An explicit --reads-node or
-# READS_UPSTREAM picks one direction, so the second run is skipped.
-run_reads_node=1
+# The default invocation proves the checked-in matcher directions (Rust owns
+# reads and the session routes) plus each reverted one. Any explicit selection
+# picks a single direction, so the extra runs are skipped.
+explicit_direction=0
 for arg in "$@"; do
   case "$arg" in
-    --reads-node) run_reads_node=0 ;;
+    --reads-node|--session-node) explicit_direction=1 ;;
   esac
 done
-if [ -n "${READS_UPSTREAM:-}" ]; then
-  run_reads_node=0
+if [ -n "${READS_UPSTREAM:-}" ] || [ -n "${SESSION_UPSTREAM:-}" ]; then
+  explicit_direction=1
 fi
 
 node scripts/acceptance.mjs "$@"
 
-if [ "$run_reads_node" -eq 1 ]; then
-  printf 'acceptance: re-running the gate with --reads-node --skip-browser (reverted matcher direction)\n'
+if [ "$explicit_direction" -eq 0 ]; then
+  printf 'acceptance: re-running the gate with --session-node --skip-browser (session matcher reverted, reads native)\n'
+  node scripts/acceptance.mjs --session-node --skip-browser
+  printf 'acceptance: re-running the gate with --reads-node --skip-browser (reads matcher reverted, session native)\n'
   node scripts/acceptance.mjs --reads-node --skip-browser
 fi

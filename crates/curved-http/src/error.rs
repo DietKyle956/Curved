@@ -84,6 +84,23 @@ pub fn json_text(status: StatusCode, body: &str) -> Response {
     json_body(status, body.to_owned(), &[])
 }
 
+/// Sends an empty body with only the supplied headers, like Node's
+/// `new Response(null, { status, headers })`; no content type is added.
+pub fn empty_response(status: StatusCode, headers: &[(&str, &str)]) -> Response {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = status;
+    let response_headers = response.headers_mut();
+    for &(name, value) in headers {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) {
+            response_headers.append(name, value);
+        }
+    }
+    response
+}
+
 fn json_body(status: StatusCode, body: String, headers: &[(&str, &str)]) -> Response {
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;

@@ -131,7 +131,7 @@ pub async fn resolve_actor(
 /// `café` become `cafÃ©`). `to_str` would instead fail and make the header look
 /// absent, which would wrongly fall back to the session cookie; presence alone
 /// must commit the request to the bearer lane.
-fn combined_header(headers: &HeaderMap, name: HeaderName) -> Option<String> {
+pub(crate) fn combined_header(headers: &HeaderMap, name: HeaderName) -> Option<String> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     let mut combined = latin1(first);
@@ -203,6 +203,34 @@ pub fn first_cookie(header: Option<&str>, name: &str) -> Option<String> {
         .map(|(_, value)| value)
 }
 
+/// The `set-cookie` value for a fresh login, attribute order matching Node's.
+pub fn serialize_session_cookie(value: &str, secure: bool) -> String {
+    let mut cookie = format!(
+        "{SESSION_COOKIE_NAME}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
+        sessions::SESSION_MAX_AGE_SECONDS
+    );
+    if secure {
+        cookie.push_str("; Secure");
+    }
+    cookie
+}
+
+/// The `set-cookie` value that clears the browser session.
+pub fn serialize_cleared_session_cookie(secure: bool) -> String {
+    let mut cookie = format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
+    if secure {
+        cookie.push_str("; Secure");
+    }
+    cookie
+}
+
+/// The request's `curved_session` cookie, or `None` when absent. Re-parsed
+/// from the raw header, independent of the authentication lane.
+pub fn session_cookie_from_headers(headers: &HeaderMap) -> Option<String> {
+    let header = combined_header(headers, COOKIE);
+    first_cookie(header.as_deref(), SESSION_COOKIE_NAME)
+}
+
 /// `decodeURIComponent` semantics: percent-decode as UTF-8, but fall back to
 /// the raw value when the input has a malformed escape or invalid UTF-8.
 fn decode_cookie_value(raw: &str) -> String {
@@ -259,7 +287,34 @@ fn agents_only() -> AppError {
 
 #[cfg(test)]
 mod tests {
-    use super::{bearer_token, first_cookie, parse_cookies};
+    use super::{
+        bearer_token, first_cookie, parse_cookies, serialize_cleared_session_cookie,
+        serialize_session_cookie,
+    };
+
+    #[test]
+    fn session_cookie_matches_node_attributes() {
+        assert_eq!(
+            serialize_session_cookie("abc", false),
+            "curved_session=abc; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000"
+        );
+        assert_eq!(
+            serialize_session_cookie("abc", true),
+            "curved_session=abc; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000; Secure"
+        );
+    }
+
+    #[test]
+    fn cleared_session_cookie_matches_node_attributes() {
+        assert_eq!(
+            serialize_cleared_session_cookie(false),
+            "curved_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
+        );
+        assert_eq!(
+            serialize_cleared_session_cookie(true),
+            "curved_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure"
+        );
+    }
 
     #[test]
     fn bearer_scheme_is_case_insensitive_and_needs_a_separator() {

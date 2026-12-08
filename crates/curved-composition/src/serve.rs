@@ -65,6 +65,7 @@ async fn serve(config: Config) -> Result<(), String> {
         ports: http_ports,
         ui_token: config.ui_token.clone(),
         rp_id: config.webauthn_rp_id.clone(),
+        cookie_secure: config.cookie_secure,
     };
     let app = curved_http::create_app(state, config.request_log);
     println!("curved listening on http://127.0.0.1:{}", config.port);

@@ -17,18 +17,22 @@ The product constraints themselves (status machine, one active claim per agent
 per project, append-only history) are in `AGENTS.md` and `initial_idea.md`. This file is about
 where their implementation lives.
 
-B1 transition state: the production stack runs two backend processes from one
-image while route ownership moves to Rust. Route ownership lives in the single
-checked-in `deploy/routes.caddy` snippet imported by `deploy/Caddyfile`. At B1
-one named matcher (`@reads`) sends GET `/api/me`, `/api/ready`,
-`/api/passkeys/available`, `/api/projects`, `/api/projects/*`, `/api/issues`,
-and `/api/issues/*` to `{$READS_UPSTREAM:app-rs:4747}`, and the bare fallback
-sends every other request to `{$APP_UPSTREAM:app:4747}`: Node still owns
-writes, `POST`/`DELETE /api/session`, the agent flow, the webhook,
-`GET /api/events` (handled by `deploy/Caddyfile`), static assets, and the
-passkey routes other than availability. A read rollback is an upstream change,
-not a snippet edit: `READS_UPSTREAM=app:4747` in the environment or
-`deploy/.env`, then recreate Caddy. Schema setup belongs to the Rust workspace:
+B1/B2 transition state: the production stack runs two backend processes from
+one image while route ownership moves to Rust. Route ownership lives in the
+single checked-in `deploy/routes.caddy` snippet imported by
+`deploy/Caddyfile`. The B1 matcher (`@reads`) sends GET `/api/me`,
+`/api/ready`, `/api/passkeys/available`, `/api/projects`, `/api/projects/*`,
+`/api/issues`, and `/api/issues/*` to `{$READS_UPSTREAM:app-rs:4747}`. B2 adds
+the `@session` matcher, which sends `POST /api/session` and
+`DELETE /api/session` to `{$SESSION_UPSTREAM:app-rs:4747}`. The bare fallback
+sends everything else to `{$APP_UPSTREAM:app:4747}`: Node still owns the
+remaining writes, the agent flow, the webhook, `/api/events` (handled by
+`deploy/Caddyfile`), static assets, and the passkey routes other than
+availability, including `/api/session/passkey*`. A slice rollback is an
+upstream change plus a Caddy recreate, independently per slice:
+`READS_UPSTREAM=app:4747` reverts reads and `SESSION_UPSTREAM=app:4747` reverts
+session create and logout, each in the environment or `deploy/.env`.
+Schema setup belongs to the Rust workspace:
 `crates/curved-postgres/src/migrate.rs` owns the embedded runner, the
 `schema_migrations` ledger SQL, and `MIGRATION_LOCK_KEY`, and
 `crates/curved-composition/src/migrate.rs` is the `curved migrate` entrypoint.

@@ -67,10 +67,13 @@ Startup is health-gated in order: `db` healthy, then `app` and `app-rs`
 healthy, then `caddy`. At B1 the route snippet has a `@reads` GET matcher for
 `/api/me`, `/api/ready`, `/api/passkeys/available`, `/api/projects`,
 `/api/projects/*`, `/api/issues`, and `/api/issues/*`, proxied to
-`READS_UPSTREAM` (default `app-rs:4747`), and a bare fallback proxied to
-`APP_UPSTREAM` (Node), so writes, session, the agent flow, the webhook,
-`/api/events`, static assets, and the passkey routes other than availability
-stay on `app`. Only Caddy faces the network, and Postgres is reachable only from
+`READS_UPSTREAM` (default `app-rs:4747`); B2 adds a `@session` matcher for
+`POST` and `DELETE /api/session`, proxied to `SESSION_UPSTREAM` (default
+`app-rs:4747`); and a bare fallback is proxied to
+`APP_UPSTREAM` (Node), so writes, the agent flow, the webhook,
+`/api/events`, static assets, and the passkey routes other than availability,
+including the `/api/session/passkey*` routes until B10, stay on `app`. Only
+Caddy faces the network, and Postgres is reachable only from
 loopback on the host. The development `docker-compose.yml` at the repository
 root is unchanged.
 
@@ -139,13 +142,15 @@ docker compose -f deploy/docker-compose.yml down
 `CURVED_UI_TOKEN` against `/api/projects`, so `healthy` means the API answers
 real requests, not merely that the port is open. `app-rs` reports healthy when
 `curved healthcheck` completes its Postgres ping and loopback listener check; at
-B1 it serves the Caddy read matcher. `logs -f app` follows the Node server and
-`logs -f app-rs` the Rust one; swap in `db` or `caddy` for the others. Compose
-sets `CURVED_REQUEST_LOG=1` on both app services, so each request logs one plain
-line, `<METHOD> <path-without-query> <status>`, which the gates use to prove
-route ownership. `READS_UPSTREAM` names the app that serves the read matcher
-(default `app-rs:4747`); `READS_UPSTREAM=app:4747 scripts/compose-smoke.sh`
-proves the rollback direction with the same assertions. Postgres
+B1/B2 it serves the Caddy read and session matchers. `logs -f app` follows the
+Node server and `logs -f app-rs` the Rust one; swap in `db` or `caddy` for the
+others. Compose sets `CURVED_REQUEST_LOG=1` on both app services, so each
+request logs one plain line, `<METHOD> <path-without-query> <status>`, which the
+gates use to prove route ownership. `READS_UPSTREAM` names the app that serves
+the read matcher (default `app-rs:4747`) and `SESSION_UPSTREAM` the one that
+serves the session matcher (default `app-rs:4747`);
+`READS_UPSTREAM=app:4747 scripts/compose-smoke.sh`
+proves the read rollback direction with the same assertions. Postgres
 binds only to
 `127.0.0.1:55432` on the host, so an agent on another machine reaches it through
 `deploy/agent-tunnel.sh`, which forwards local `127.0.0.1:55433` to that host
@@ -456,11 +461,25 @@ READS_UPSTREAM=app:4747 docker compose -p curved-prod \
 
 Putting `READS_UPSTREAM=app:4747` in `deploy/.env` and rerunning the same `up`
 makes the rollback persist across later releases. Recreating `caddy` re-reads the
-upstream environment; `caddy reload` alone does not. It takes no backup of its own. It also
-prints that a migration which is not backward compatible needs a database
-restore instead of an image rollback: the newer schema stays in place when the
-older image returns. In that case restore the pre-deploy set the failed release
-wrote, then roll back the image:
+upstream environment; `caddy reload` alone does not. The rollback takes no backup
+of its own.
+
+The B2 session slice flips the same way:
+
+```sh
+SESSION_UPSTREAM=app:4747 docker compose -p curved-prod \
+  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+```
+
+Putting `SESSION_UPSTREAM=app:4747` in `deploy/.env` and rerunning the same `up`
+persists that rollback too, with the same re-read rule for `caddy`. Only `POST`
+and `DELETE /api/session` move with this knob; the passkey session routes
+(`/api/session/passkey*`) stay on Node until B10.
+
+A rollback also prints that a migration which is not backward compatible needs a
+database restore instead of an image rollback: the newer schema stays in place
+when the older image returns. In that case restore the pre-deploy set the failed
+release wrote, then roll back the image:
 
 ```sh
 ./deploy/restore.sh postgres /srv/curved/backups/pre-deploy/latest --yes
