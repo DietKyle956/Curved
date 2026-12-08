@@ -19,7 +19,7 @@
       ],
       "output": [
         "{\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"curved\",\"version\":\"0.0.0\"}},\"jsonrpc\":\"2.0\",\"id\":1}",
-        "{\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"not_authenticated: no agent token: set CURVED_AGENT_TOKEN to a token created with \\\"node src/composition/cli.ts agent add <name>\\\"\"}],\"isError\":true},\"jsonrpc\":\"2.0\",\"id\":2}"
+        "{\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"not_authenticated: no agent token: set CURVED_AGENT_TOKEN to a token created with \\\"curved agent add <name>\\\"\"}],\"isError\":true},\"jsonrpc\":\"2.0\",\"id\":2}"
       ],
       "stderr": ""
     },
