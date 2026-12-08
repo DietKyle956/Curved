@@ -124,6 +124,11 @@ impl<'a> RequestContext<'a> {
         self.segments.get(2).copied()
     }
 
+    /// `segments[index]`; the feature detail route reads its fourth segment.
+    pub fn segment(&self, index: usize) -> Option<&str> {
+        self.segments.get(index).copied()
+    }
+
     pub fn segment_count(&self) -> usize {
         self.segments.len()
     }

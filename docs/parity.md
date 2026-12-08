@@ -10,9 +10,9 @@ directly.
 The CLI corpus was recorded from the Node CLI before the Phase A cutover retired
 it, and is now frozen reference data replayed against the Rust `curved` binary.
 The MCP and HTTP corpora are still generated from Node while those seams remain
-Node, but the HTTP corpus is also replayed with the B1 read cluster and the B2
-session slice served by Rust (see
-[Read and session slice replay](#read-and-session-slice-replay)). Goldens are
+Node, but the HTTP corpus is also replayed with the B1 read cluster, the B2
+session slice, and the B3 project and feature write slice served by Rust (see
+[Mixed-owner replay](#mixed-owner-replay)). Goldens are
 reviewed like code and never hand-written.
 
 ## Evidence classes
@@ -77,8 +77,8 @@ escapes the golden root.
 
 - `npm run parity` replays every case against the current implementation: the
   CLI corpus through the Rust binary, the MCP and HTTP corpora through Node, and
-  the HTTP read and session slices through the mixed-owner replay. This is the
-  gate; it never rewrites a file.
+  the HTTP read, session, and project/feature write slices through the
+  mixed-owner replay. This is the gate; it never rewrites a file.
 - `npm run parity:generate` sets `PARITY_UPDATE=1` for the same run and
   regenerates the MCP and HTTP goldens from the Node oracle; the mixed-owner
   replay is skipped in that mode because the goldens are recorded from Node
@@ -89,30 +89,44 @@ escapes the golden root.
 Both scripts run `node --test --test-concurrency=1 test/parity/*.test.ts`, so
 parity cases share one process order and one database server.
 
-## Read and session slice replay
+## Mixed-owner replay
 
 The HTTP corpus has a second scenario in the same file,
-`http-api.test.ts` (`http api read slice parity`, label `http_api_reads`), that
-replays the same frozen `http-api.json` dialogue against a mixed-owner stack. It
-is on by default in `npm run parity`; only `PARITY_UPDATE=1` skips it, because
-the goldens are recorded from the Node oracle alone.
+`http-api.test.ts` (`http api mixed-owner parity`, label
+`http_api_mixed_owner`), that replays the same frozen `http-api.json` dialogue
+against a mixed-owner stack. It is on by default in `npm run parity`; only
+`PARITY_UPDATE=1` skips it, because the goldens are recorded from the Node
+oracle alone.
 
 - One throwaway database. The Node server owns every write the Caddy matchers do
   not claim, the agent flow, and the rest of the dialogue; the Rust server,
   started with `rustServerCommand()` (the `curved serve` argv), owns the
   corpus's ids for the `@reads` paths (`/api/me`, `/api/ready`,
   `/api/passkeys/available`, `/api/projects`, `/api/projects/*`, `/api/issues`,
-  and `/api/issues/*`) and for the `@session` matcher, which is `POST` and
+  and `/api/issues/*`), for the `@session` matcher, which is `POST` and
   `DELETE` on exactly `/api/session` with no prefix match, so
-  `/api/session/passkey*` stays on Node. Rust ids go to Rust and every other id
-  to Node, so a write in the dialogue is immediately visible to the native
-  reads through the shared database.
+  `/api/session/passkey*` stays on Node, and for the `@writes` matcher, which is
+  `POST` on exactly `/api/projects` plus `POST`, `PATCH`, and `DELETE` under
+  `/api/projects/*`; GET on those paths still matches `@reads`, so the project
+  and feature reads keep the B1 owner. Rust ids go to Rust and every other id to
+  Node, so a write in the dialogue is immediately visible to the native reads
+  through the shared database.
 - The dialogue records the session slice end to end: a wrong-token
   `POST /api/session` that returns 401 and sets no cookie, the successful login,
   and at the very end the logout that clears the cookie plus a post-logout
   `GET /api/me` that is rejected, proving the session row is gone. The
   mixed-owner run sends the corpus's POST and DELETE `/api/session` ids to Rust
   and the post-logout read id to Rust with them.
+- The write cluster covers the project and feature dialogue: project create
+  including the duplicate-key conflict, the empty and key-rejecting patches, an
+  explicit null field versus an absent one, archive followed by restore, delete
+  with the wrong confirmKey and the second delete, feature create numbering per
+  project with the planned default, the human-only move with its agent
+  rejection, the closed-graph legal and illegal moves, and the 404 path edges
+  for an extra segment and a non-numeric or zero feature number. Each request
+  goes through the same `call`/`rawCall` helpers and auth lanes as the Node-only
+  recording, so a project or feature write takes the Rust path and the
+  responses still compare against the Node golden.
 - Each response is captured exactly as in the all-Node scenario, and the whole
   ordered dialogue is compared against the one frozen `http-api.json`. The
   replay adds no golden and no divergence entry; a response that differs from
@@ -120,25 +134,29 @@ the goldens are recorded from the Node oracle alone.
   one request took the Rust path, so a mis-selected corpus cannot pass
   vacuously.
 
-The B1 and B2 edges themselves are proven outside the parity harness, because
-the goldens describe responses, not which process answered. The mixed-owner
-acceptance stack (`scripts/acceptance.mjs`) starts Node, `app-rs`, and the
-pinned Caddy image with `deploy/routes.caddy` and sends every HTTP leg through
-Caddy, with the read paths and the POST/DELETE session routes on `app-rs` by
-default. `scripts/acceptance.sh` runs the gate three times by default: the
-caller's flags (the default route table), then `--session-node --skip-browser`,
-then `--reads-node --skip-browser`, so each matcher's rollback direction is
-checked in on its own; passing `--reads-node`, `--session-node`,
-`READS_UPSTREAM`, or `SESSION_UPSTREAM` selects a single direction.
+The B1, B2, and B3 edges themselves are proven outside the parity harness,
+because the goldens describe responses, not which process answered. The
+mixed-owner acceptance stack (`scripts/acceptance.mjs`) starts Node, `app-rs`,
+and the pinned Caddy image with `deploy/routes.caddy` and sends every HTTP leg
+through Caddy, with the read paths, the POST/DELETE session routes, and the
+project and feature writes on `app-rs` by default. `scripts/acceptance.sh` runs
+the gate once per matcher direction by default: the caller's flags (the default
+route table), then `--session-node --skip-browser`, then
+`--reads-node --skip-browser`, then `--writes-node --skip-browser`, so each
+matcher's rollback direction is checked in on its own; passing
+`--reads-node`, `--session-node`, `--writes-node`, `READS_UPSTREAM`,
+`SESSION_UPSTREAM`, or `WRITES_UPSTREAM` selects a single direction.
 Ownership is asserted from the per-process request log, not from a header: with
 `CURVED_REQUEST_LOG=1` each app prints `<METHOD> <path> <status>`, and for every
 read family in the matcher (`/api/me`, project detail, features, issue list,
-issue detail, `/api/ready`, `/api/passkeys/available`) plus the session route's
-`POST /api/session` and `DELETE /api/session` lines, the gate requires the exact
-line in the owning app's log within 5s and never in the other's, plus a direct
-probe to the Rust port that appears only in `app-rs`'s log. The project list is
-excluded because the Node healthcheck polls it. `npm run smoke:compose` makes
-the same assertions from the deployed compose logs for `/api/me`, project
+issue detail, `/api/ready`, `/api/passkeys/available`), the session route's
+`POST /api/session` and `DELETE /api/session` lines, and the write cluster's
+project create/patch/archive/delete and feature create/move families (including
+the agent 403, the illegal 409, and the malformed-number 404), the gate requires
+the exact line in the owning app's log within 5s and never in the other's, plus
+a direct probe to the Rust port that appears only in `app-rs`'s log. The project
+list is excluded because the Node healthcheck polls it. `npm run smoke:compose`
+makes the same assertions from the deployed compose logs for `/api/me`, project
 detail, `/api/ready`, and issue detail, plus the session route's
 `POST /api/session 200` and `DELETE /api/session 204` lines (the logout probe is
 also checked for a 204, an empty body, and the cleared `curved_session` cookie),

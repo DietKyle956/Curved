@@ -3,10 +3,10 @@
 # full stack (Postgres, the Node app, the Rust app-rs service beside it, Caddy)
 # as an isolated compose project, and assert the deployment contract end to end
 # over TLS. Migrations run once through `/curved migrate` before either app
-# starts, and route ownership (the read paths and POST/DELETE /api/session) is
-# read from the two services' request logs. The gate then takes a nightly backup
-# set through deploy/backup.sh and restores it through deploy/restore.sh
-# (Postgres into a drill database, Caddy in place).
+# starts, and route ownership (the read paths, POST/DELETE /api/session, and the
+# project/feature writes) is read from the two services' request logs. The gate
+# then takes a nightly backup set through deploy/backup.sh and restores it
+# through deploy/restore.sh (Postgres into a drill database, Caddy in place).
 # The stack and its volumes are always removed; the smoke image is removed
 # unless `--keep` is given.
 set -euo pipefail
@@ -166,6 +166,17 @@ case "$SESSION_UPSTREAM" in
   *) fail "SESSION_UPSTREAM=${SESSION_UPSTREAM} names neither app nor app-rs" ;;
 esac
 
+# Project and feature writes are a third route-table slice: WRITES_UPSTREAM
+# names the app that serves POST, PATCH, and DELETE on /api/projects and
+# /api/projects/*. It defaults to the Rust service and reverts independently of
+# the read and session routes.
+WRITES_UPSTREAM="${WRITES_UPSTREAM:-app-rs:4747}"
+case "$WRITES_UPSTREAM" in
+  app|app:*) WRITES_OWNER="app"; WRITES_OTHER="app-rs" ;;
+  app-rs|app-rs:*) WRITES_OWNER="app-rs"; WRITES_OTHER="app" ;;
+  *) fail "WRITES_UPSTREAM=${WRITES_UPSTREAM} names neither app nor app-rs" ;;
+esac
+
 cat > "$ENV_FILE" <<EOF
 POSTGRES_USER=$POSTGRES_USER
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
@@ -182,6 +193,7 @@ CURVED_HTTPS_PORT=$HTTPS_PORT
 CURVED_IMAGE=$SMOKE_IMAGE
 READS_UPSTREAM=$READS_UPSTREAM
 SESSION_UPSTREAM=$SESSION_UPSTREAM
+WRITES_UPSTREAM=$WRITES_UPSTREAM
 EOF
 chmod 600 "$ENV_FILE"
 
@@ -359,6 +371,41 @@ if ! printf '%s' "$body" | grep -q 'SMK-1'; then
 fi
 printf 'compose-smoke: PASS created issue SMK-1 through Caddy\n'
 
+# Project and feature writes are the third route-table slice. A throwaway
+# project carries one real request per @writes family - create, edit, feature
+# create, feature move, and delete - so the ownership block below can prove the
+# lines land in WRITES_UPSTREAM's app and never the other.
+status="$(tls_curl -o "$TMP_DIR/write-project.json" -w '%{http_code}' -X POST \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"key":"WRK","name":"Writes"}' \
+  "$base_url/api/projects" || true)"
+[ "$status" = "201" ] || fail "POST /api/projects WRK returned ${status:-nothing} (expected 201)"
+
+status="$(tls_curl -o "$TMP_DIR/write-project-patch.json" -w '%{http_code}' -X PATCH \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"summary":"Smoke summary","status":"planned"}' \
+  "$base_url/api/projects/WRK" || true)"
+[ "$status" = "200" ] || fail "PATCH /api/projects/WRK returned ${status:-nothing} (expected 200)"
+
+status="$(tls_curl -o "$TMP_DIR/write-feature.json" -w '%{http_code}' -X POST \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"title":"Smoke feature"}' \
+  "$base_url/api/projects/WRK/features" || true)"
+[ "$status" = "201" ] || fail "POST /api/projects/WRK/features returned ${status:-nothing} (expected 201)"
+
+status="$(tls_curl -o "$TMP_DIR/write-feature-patch.json" -w '%{http_code}' -X PATCH \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"status":"in_progress"}' \
+  "$base_url/api/projects/WRK/features/1" || true)"
+[ "$status" = "200" ] || fail "PATCH /api/projects/WRK/features/1 returned ${status:-nothing} (expected 200)"
+
+status="$(tls_curl -o "$TMP_DIR/write-project-delete.json" -w '%{http_code}' -X DELETE \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"confirmKey":"WRK"}' \
+  "$base_url/api/projects/WRK" || true)"
+[ "$status" = "204" ] || fail "DELETE /api/projects/WRK returned ${status:-nothing} (expected 204)"
+printf 'compose-smoke: PASS project/feature writes (create, edit, feature create/move, delete) through Caddy\n'
+
 body="$(tls_curl -H "Cookie: $cookie_pair" "$base_url/api/ready?project=SMK" || true)"
 if ! printf '%s' "$body" | grep -q 'SMK-1'; then
   fail "GET /api/ready?project=SMK does not list SMK-1: $body"
@@ -469,8 +516,9 @@ printf 'compose-smoke: PASS unsigned POST /webhooks/github is 401 through Caddy\
 # Both services log every served request as `<METHOD> <path> <status>` when
 # CURVED_REQUEST_LOG=1, so the log lines prove which process owns a route: the
 # read paths belong to READS_UPSTREAM's app, POST and DELETE /api/session
-# belong to SESSION_UPSTREAM's app, the fallback request above must show up only
-# in app, and a direct request to the Rust service must show up only in app-rs.
+# belong to SESSION_UPSTREAM's app, the project/feature writes belong to
+# WRITES_UPSTREAM's app, the fallback request above must show up only in app,
+# and a direct request to the Rust service must show up only in app-rs.
 printf 'compose-smoke: checking request ownership between app and app-rs\n'
 
 # Prints the owning service's log tail and fails when `expected` is missing
@@ -507,6 +555,10 @@ assert_session_owner() {
   assert_owner "$SESSION_OWNER" "$SESSION_OTHER" "$1"
 }
 
+assert_writes_owner() {
+  assert_owner "$WRITES_OWNER" "$WRITES_OTHER" "$1"
+}
+
 # /api/me rather than /api/projects: app's own healthcheck polls /api/projects,
 # so that line would appear in app's log even when reads are app-rs's. The
 # bearer is the one credential both services share at B1.
@@ -532,6 +584,16 @@ printf 'compose-smoke: PASS GET /api/me, /api/projects/SMK, /api/ready, and /api
 assert_session_owner 'POST /api/session 200'
 printf 'compose-smoke: PASS POST /api/session is served only by %s (SESSION_UPSTREAM)\n' \
   "$SESSION_OWNER"
+
+# Every @writes family has one real request line from the project/feature write
+# block above: project create and edit, feature create and move, project delete.
+assert_writes_owner 'POST /api/projects 201'
+assert_writes_owner 'PATCH /api/projects/WRK 200'
+assert_writes_owner 'POST /api/projects/WRK/features 201'
+assert_writes_owner 'PATCH /api/projects/WRK/features/1 200'
+assert_writes_owner 'DELETE /api/projects/WRK 204'
+printf 'compose-smoke: PASS project/feature writes are served only by %s (WRITES_UPSTREAM)\n' \
+  "$WRITES_OWNER"
 app_logged=0
 for _ in $(seq 1 10); do
   if "${COMPOSE[@]}" logs --no-log-prefix app 2>/dev/null \

@@ -192,11 +192,33 @@
     },
     {
       "auth": "human-bearer",
-      "body": "{\n  \"project\": {\n    \"id\": 1,\n    \"key\": \"TAC\",\n    \"name\": \"Tactics Updated\",\n    \"summary\": \"\",\n    \"description\": \"\",\n    \"status\": \"planned\",\n    \"priority\": null,\n    \"startDate\": null,\n    \"targetDate\": null,\n    \"archivedAt\": null,\n    \"nextNumber\": 4,\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\",\n    \"progress\": {\n      \"total\": 3,\n      \"done\": 0,\n      \"byStatus\": {\n        \"backlog\": 0,\n        \"todo\": 3,\n        \"in_progress\": 0,\n        \"in_review\": 0,\n        \"done\": 0\n      }\n    }\n  }\n}\n",
+      "body": "{\n  \"project\": {\n    \"id\": 1,\n    \"key\": \"TAC\",\n    \"name\": \"Tactics\",\n    \"summary\": \"\",\n    \"description\": \"\",\n    \"status\": \"planned\",\n    \"priority\": 2,\n    \"startDate\": null,\n    \"targetDate\": null,\n    \"archivedAt\": null,\n    \"nextNumber\": 4,\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\",\n    \"progress\": {\n      \"total\": 3,\n      \"done\": 0,\n      \"byStatus\": {\n        \"backlog\": 0,\n        \"todo\": 3,\n        \"in_progress\": 0,\n        \"in_review\": 0,\n        \"done\": 0\n      }\n    }\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.patch.priority",
+      "method": "PATCH",
+      "path": "/api/projects/TAC",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"project\": {\n    \"id\": 1,\n    \"key\": \"TAC\",\n    \"name\": \"Tactics Updated\",\n    \"summary\": \"\",\n    \"description\": \"\",\n    \"status\": \"planned\",\n    \"priority\": 2,\n    \"startDate\": null,\n    \"targetDate\": null,\n    \"archivedAt\": null,\n    \"nextNumber\": 4,\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\",\n    \"progress\": {\n      \"total\": 3,\n      \"done\": 0,\n      \"byStatus\": {\n        \"backlog\": 0,\n        \"todo\": 3,\n        \"in_progress\": 0,\n        \"in_review\": 0,\n        \"done\": 0\n      }\n    }\n  }\n}\n",
       "headers": {
         "content-type": "application/json; charset=utf-8"
       },
       "id": "projects.patch.human",
+      "method": "PATCH",
+      "path": "/api/projects/TAC",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"project\": {\n    \"id\": 1,\n    \"key\": \"TAC\",\n    \"name\": \"Tactics Updated\",\n    \"summary\": \"\",\n    \"description\": \"\",\n    \"status\": \"planned\",\n    \"priority\": null,\n    \"startDate\": null,\n    \"targetDate\": null,\n    \"archivedAt\": null,\n    \"nextNumber\": 4,\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\",\n    \"progress\": {\n      \"total\": 3,\n      \"done\": 0,\n      \"byStatus\": {\n        \"backlog\": 0,\n        \"todo\": 3,\n        \"in_progress\": 0,\n        \"in_review\": 0,\n        \"done\": 0\n      }\n    }\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.patch.priority-null",
       "method": "PATCH",
       "path": "/api/projects/TAC",
       "status": 200
@@ -256,6 +278,28 @@
     },
     {
       "auth": "human-bearer",
+      "body": "{\n  \"project\": {\n    \"id\": 3,\n    \"key\": \"OPS\",\n    \"name\": \"Operations\",\n    \"summary\": \"\",\n    \"description\": \"\",\n    \"status\": \"planned\",\n    \"priority\": null,\n    \"startDate\": null,\n    \"targetDate\": null,\n    \"archivedAt\": \"<timestamp>\",\n    \"nextNumber\": 1,\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\",\n    \"progress\": {\n      \"total\": 0,\n      \"done\": 0,\n      \"byStatus\": {\n        \"backlog\": 0,\n        \"todo\": 0,\n        \"in_progress\": 0,\n        \"in_review\": 0,\n        \"done\": 0\n      }\n    }\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.archive.human",
+      "method": "PATCH",
+      "path": "/api/projects/OPS",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"project\": {\n    \"id\": 3,\n    \"key\": \"OPS\",\n    \"name\": \"Operations\",\n    \"summary\": \"\",\n    \"description\": \"\",\n    \"status\": \"planned\",\n    \"priority\": null,\n    \"startDate\": null,\n    \"targetDate\": null,\n    \"archivedAt\": null,\n    \"nextNumber\": 1,\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\",\n    \"progress\": {\n      \"total\": 0,\n      \"done\": 0,\n      \"byStatus\": {\n        \"backlog\": 0,\n        \"todo\": 0,\n        \"in_progress\": 0,\n        \"in_review\": 0,\n        \"done\": 0\n      }\n    }\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "projects.restore.human",
+      "method": "PATCH",
+      "path": "/api/projects/OPS",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
       "body": "{\n  \"features\": []\n}\n",
       "headers": {
         "content-type": "application/json; charset=utf-8"
@@ -274,6 +318,28 @@
       "id": "features.create.human",
       "method": "POST",
       "path": "/api/projects/TAC/features",
+      "status": 201
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"feature\": {\n    \"id\": 2,\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 2,\n    \"title\": \"Second plan\",\n    \"description\": \"\",\n    \"status\": \"planned\",\n    \"allowedTransitions\": [\n      \"in_progress\"\n    ],\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "features.create.second",
+      "method": "POST",
+      "path": "/api/projects/TAC/features",
+      "status": 201
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"feature\": {\n    \"id\": 3,\n    \"projectId\": 3,\n    \"projectKey\": \"OPS\",\n    \"number\": 1,\n    \"title\": \"Ops plan\",\n    \"description\": \"\",\n    \"status\": \"planned\",\n    \"allowedTransitions\": [\n      \"in_progress\"\n    ],\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "features.create.other-project",
+      "method": "POST",
+      "path": "/api/projects/OPS/features",
       "status": 201
     },
     {
@@ -329,6 +395,39 @@
       "id": "features.move.unknown",
       "method": "PATCH",
       "path": "/api/projects/TAC/features/99",
+      "status": 404
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_found\",\n    \"message\": \"route not found\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "features.path.extra-segment",
+      "method": "PATCH",
+      "path": "/api/projects/TAC/features/1/preview",
+      "status": 404
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_found\",\n    \"message\": \"route not found\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "features.path.non-numeric",
+      "method": "PATCH",
+      "path": "/api/projects/TAC/features/one",
+      "status": 404
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_found\",\n    \"message\": \"route not found\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "features.path.zero",
+      "method": "PATCH",
+      "path": "/api/projects/TAC/features/0",
       "status": 404
     },
     {

@@ -85,6 +85,15 @@ pub async fn read_json_body(ctx: &RequestContext<'_>) -> AppResult<Map<String, V
     }
 }
 
+/// `stringField`: a missing value and any non-string (including `null`) are
+/// the same validation failure, because Node tests `typeof value !== "string"`.
+pub fn string_field(map: &Map<String, Value>, name: &str) -> AppResult<String> {
+    match map.get(name) {
+        Some(Value::String(text)) => Ok(text.clone()),
+        _ => Err(validation(&format!("\"{name}\" must be a string"))),
+    }
+}
+
 /// `optionalStringField`: absent is `None`, any present non-string (including
 /// `null`) is a validation failure.
 pub fn optional_string_field(map: &Map<String, Value>, name: &str) -> AppResult<Option<String>> {
@@ -97,6 +106,75 @@ pub fn optional_string_field(map: &Map<String, Value>, name: &str) -> AppResult<
     }
 }
 
-fn validation(message: &str) -> AppError {
+/// `nullableStringField`: absent is `None`, `null` is `Some(None)`, a string is
+/// `Some(Some(_))`, and every other type is the string type error.
+pub fn nullable_string_field(
+    map: &Map<String, Value>,
+    name: &str,
+) -> AppResult<Option<Option<String>>> {
+    match map.get(name) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(text)) => Ok(Some(Some(text.clone()))),
+        Some(_) => Err(validation(&format!("\"{name}\" must be a string"))),
+    }
+}
+
+/// `nullableNumberField`: absent is `None`, `null` is `Some(None)`, and an
+/// integer (or an integral float, which JavaScript also calls an integer) is
+/// `Some(Some(_))`. Every other type is the integer type error.
+pub fn nullable_integer_field(
+    map: &Map<String, Value>,
+    name: &str,
+) -> AppResult<Option<Option<i64>>> {
+    match map.get(name) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(value) => match integer_value(value) {
+            Some(integer) => Ok(Some(Some(integer))),
+            None => Err(validation(&format!("\"{name}\" must be an integer"))),
+        },
+    }
+}
+
+/// `optionalBooleanField`: absent is `None`; any present non-boolean is the
+/// boolean type error.
+pub fn optional_boolean_field(map: &Map<String, Value>, name: &str) -> AppResult<Option<bool>> {
+    match map.get(name) {
+        None => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(validation(&format!("\"{name}\" must be a boolean"))),
+    }
+}
+
+/// The value of a JSON number that `Number.isInteger` would accept, narrowed
+/// to the `i64` the use cases carry. `serde_json` keeps `1.0` as a float, so a
+/// zero-fraction float inside the `i64` range counts as an integer too.
+fn integer_value(value: &Value) -> Option<i64> {
+    if let Some(integer) = value.as_i64() {
+        return Some(integer);
+    }
+    if let Some(integer) = value.as_u64() {
+        return i64::try_from(integer).ok();
+    }
+    let float = value.as_f64()?;
+    if !float.is_finite() || float.fract() != 0.0 {
+        return None;
+    }
+    // `i64::MAX as f64` rounds up to 2^63, which is already out of range.
+    let limit = i64::MAX as f64;
+    if !(-limit..limit).contains(&float) {
+        return None;
+    }
+    Some(float as i64)
+}
+
+/// A `validation` service failure with an arbitrary message, for route checks
+/// that live in the adapter rather than a use case.
+pub fn validation_error(message: impl Into<String>) -> AppError {
     ServiceError::new(ErrorCode::Validation, message).into()
+}
+
+fn validation(message: &str) -> AppError {
+    validation_error(message)
 }
