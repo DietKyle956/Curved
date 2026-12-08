@@ -14,46 +14,6 @@ mod http_support;
 use http_support::*;
 use serde_json::{Value, json};
 
-/// Sends one JSON request; the body (and content type) is omitted when absent.
-fn send(
-    server: &Server,
-    method: &str,
-    path: &str,
-    authorization: Option<&str>,
-    body: Option<&str>,
-) -> HttpResponse {
-    let mut headers = Vec::new();
-    if let Some(value) = authorization {
-        headers.push(("Authorization", value));
-    }
-    if body.is_some() {
-        headers.push(("Content-Type", "application/json"));
-    }
-    server.request(method, path, &headers, body.map(str::as_bytes))
-}
-
-fn human_call(server: &Server, method: &str, path: &str, body: &str) -> HttpResponse {
-    let authorization = bearer(UI_TOKEN);
-    send(server, method, path, Some(&authorization), Some(body))
-}
-
-fn agent_call(server: &Server, token: &str, method: &str, path: &str, body: &str) -> HttpResponse {
-    let authorization = bearer(token);
-    send(server, method, path, Some(&authorization), Some(body))
-}
-
-fn forbidden(message: &str) -> Value {
-    json!({"error": {"code": "forbidden_transition", "message": message}})
-}
-
-fn validation(message: &str) -> Value {
-    json!({"error": {"code": "validation", "message": message}})
-}
-
-fn not_found(message: &str) -> Value {
-    json!({"error": {"code": "not_found", "message": message}})
-}
-
 #[allow(clippy::too_many_arguments)]
 fn project_json(
     id: i32,

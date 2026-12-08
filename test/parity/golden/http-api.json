@@ -432,6 +432,28 @@
     },
     {
       "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"validation\",\n    \"message\": \"feature number must be a positive integer, got \\\"1e+23\\\"\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "features.move.number.unsafe",
+      "method": "PATCH",
+      "path": "/api/projects/TAC/features/99999999999999999999999",
+      "status": 400
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"internal\",\n    \"message\": \"Internal server error\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "features.move.number.overflow",
+      "method": "PATCH",
+      "path": "/api/projects/TAC/features/3000000000",
+      "status": 500
+    },
+    {
+      "auth": "human-bearer",
       "body": "{\n  \"issue\": {\n    \"id\": 4,\n    \"key\": \"TAC-4\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 4,\n    \"title\": \"First issue\",\n    \"description\": \"A first issue\",\n    \"status\": \"backlog\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"todo\"\n    ],\n    \"priority\": 2,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  }\n}\n",
       "headers": {
         "content-type": "application/json; charset=utf-8"

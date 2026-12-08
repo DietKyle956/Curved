@@ -11,45 +11,6 @@ mod http_support;
 use http_support::*;
 use serde_json::{Value, json};
 
-fn send(
-    server: &Server,
-    method: &str,
-    path: &str,
-    authorization: Option<&str>,
-    body: Option<&str>,
-) -> HttpResponse {
-    let mut headers = Vec::new();
-    if let Some(value) = authorization {
-        headers.push(("Authorization", value));
-    }
-    if body.is_some() {
-        headers.push(("Content-Type", "application/json"));
-    }
-    server.request(method, path, &headers, body.map(str::as_bytes))
-}
-
-fn human_call(server: &Server, method: &str, path: &str, body: &str) -> HttpResponse {
-    let authorization = bearer(UI_TOKEN);
-    send(server, method, path, Some(&authorization), Some(body))
-}
-
-fn agent_call(server: &Server, token: &str, method: &str, path: &str, body: &str) -> HttpResponse {
-    let authorization = bearer(token);
-    send(server, method, path, Some(&authorization), Some(body))
-}
-
-fn forbidden(message: &str) -> Value {
-    json!({"error": {"code": "forbidden_transition", "message": message}})
-}
-
-fn validation(message: &str) -> Value {
-    json!({"error": {"code": "validation", "message": message}})
-}
-
-fn not_found(message: &str) -> Value {
-    json!({"error": {"code": "not_found", "message": message}})
-}
-
 fn illegal_transition(message: &str) -> Value {
     json!({"error": {"code": "illegal_transition", "message": message}})
 }
@@ -414,6 +375,108 @@ async fn move_is_human_only_and_follows_the_closed_graph() {
         ),
         404,
         &not_found("feature F99 not found in project \"AAA\""),
+    );
+
+    drop(server);
+    db.drop().await.expect("drop test database");
+}
+
+/// The feature number goes through `Number(segment)` and
+/// `validateFeatureNumber` exactly like Node (`app.ts:522-543`,
+/// `validation.ts:311-318`): an unsafe integer is a validation error whose
+/// message interpolates the JavaScript number string, while a safe integer
+/// above int4 still reaches the column and overflows into the constant 500.
+#[tokio::test]
+async fn move_numbers_follow_the_node_number_oracle() {
+    let db = fresh_db("http_feature_writes_numbers").await;
+    db.execute(
+        "insert into projects (id, key, name, next_number)\n\
+         overriding system value values (1, 'AAA', 'Alpha', 1);",
+    )
+    .await
+    .expect("seed the project");
+
+    let server = Server::start(&db);
+
+    // The route gate accepts any positive decimal, so an unsafe number reaches
+    // auth before the use case rejects it.
+    assert_json(
+        &send(
+            &server,
+            "PATCH",
+            "/api/projects/AAA/features/99999999999999999999999",
+            None,
+            Some(r#"{"status":"done"}"#),
+        ),
+        401,
+        &not_authenticated("authentication required"),
+    );
+
+    // `Number("99999999999999999999999")` is 1e23, which is not a safe
+    // integer; the message carries the JavaScript number string, not the raw
+    // segment.
+    assert_json(
+        &human_call(
+            &server,
+            "PATCH",
+            "/api/projects/AAA/features/99999999999999999999999",
+            r#"{"status":"done"}"#,
+        ),
+        400,
+        &validation("feature number must be a positive integer, got \"1e+23\""),
+    );
+
+    // 2^53 is finite but past `Number.MAX_SAFE_INTEGER`, so it is still the
+    // validation error, formatted as the shortest decimal.
+    assert_json(
+        &human_call(
+            &server,
+            "PATCH",
+            "/api/projects/AAA/features/9007199254740992",
+            r#"{"status":"done"}"#,
+        ),
+        400,
+        &validation("feature number must be a positive integer, got \"9007199254740992\""),
+    );
+
+    // An arbitrarily long digit string overflows to `Infinity`, and
+    // `String(Infinity)` is "Infinity".
+    let overflow = "9".repeat(400);
+    assert_json(
+        &human_call(
+            &server,
+            "PATCH",
+            &format!("/api/projects/AAA/features/{overflow}"),
+            r#"{"status":"done"}"#,
+        ),
+        400,
+        &validation("feature number must be a positive integer, got \"Infinity\""),
+    );
+
+    // 3_000_000_000 is a safe integer, so validation passes and the int4 bind
+    // overflows into the constant internal body.
+    assert_json(
+        &human_call(
+            &server,
+            "PATCH",
+            "/api/projects/AAA/features/3000000000",
+            r#"{"status":"done"}"#,
+        ),
+        500,
+        &json!({"error": {"code": "internal", "message": "Internal server error"}}),
+    );
+
+    // The largest int4 number passes through to the lookup and is a plain
+    // feature not-found in the known project.
+    assert_json(
+        &human_call(
+            &server,
+            "PATCH",
+            "/api/projects/AAA/features/2147483647",
+            r#"{"status":"done"}"#,
+        ),
+        404,
+        &not_found("feature F2147483647 not found in project \"AAA\""),
     );
 
     drop(server);

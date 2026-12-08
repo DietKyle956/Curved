@@ -668,6 +668,27 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
         404,
         "not_found",
       );
+      // `Number(segment)` is not a safe integer, so the use case rejects it
+      // with the JavaScript number string in the message.
+      await call(
+        "features.move.number.unsafe",
+        "PATCH",
+        "/api/projects/TAC/features/99999999999999999999999",
+        "human-bearer",
+        { status: "in_progress" },
+        400,
+        "validation",
+      );
+      // A safe integer above int4 passes validation and overflows the column.
+      await call(
+        "features.move.number.overflow",
+        "PATCH",
+        "/api/projects/TAC/features/3000000000",
+        "human-bearer",
+        { status: "in_progress" },
+        500,
+        "internal",
+      );
 
       // Issue creation and read/patch lanes.
       const firstIssue = await call(

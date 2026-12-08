@@ -35,7 +35,7 @@ pub async fn read_json_body(ctx: &RequestContext<'_>) -> AppResult<Map<String, V
         && length.is_finite()
         && length > JSON_BODY_LIMIT_BYTES as f64
     {
-        return Err(validation(TOO_LARGE));
+        return Err(validation_error(TOO_LARGE));
     }
 
     let bytes = match ctx.take_body() {
@@ -50,7 +50,7 @@ pub async fn read_json_body(ctx: &RequestContext<'_>) -> AppResult<Map<String, V
                 if std::error::Error::source(&error)
                     .is_some_and(|source| source.is::<http_body_util::LengthLimitError>())
                 {
-                    return Err(validation(TOO_LARGE));
+                    return Err(validation_error(TOO_LARGE));
                 }
                 return Err(AppError::internal(error));
             }
@@ -63,7 +63,7 @@ pub async fn read_json_body(ctx: &RequestContext<'_>) -> AppResult<Map<String, V
         return Ok(Map::new());
     }
     if text.encode_utf16().count() > JSON_BODY_LIMIT_BYTES {
-        return Err(validation(TOO_LARGE));
+        return Err(validation_error(TOO_LARGE));
     }
 
     let media_type = combined_header(ctx.headers(), CONTENT_TYPE)
@@ -75,13 +75,13 @@ pub async fn read_json_body(ctx: &RequestContext<'_>) -> AppResult<Map<String, V
         })
         .unwrap_or_default();
     if media_type != "application/json" {
-        return Err(validation(WRONG_MEDIA_TYPE));
+        return Err(validation_error(WRONG_MEDIA_TYPE));
     }
 
-    let parsed: Value = serde_json::from_str(&text).map_err(|_| validation(INVALID_JSON))?;
+    let parsed: Value = serde_json::from_str(&text).map_err(|_| validation_error(INVALID_JSON))?;
     match parsed {
         Value::Object(map) => Ok(map),
-        _ => Err(validation(NOT_AN_OBJECT)),
+        _ => Err(validation_error(NOT_AN_OBJECT)),
     }
 }
 
@@ -90,7 +90,7 @@ pub async fn read_json_body(ctx: &RequestContext<'_>) -> AppResult<Map<String, V
 pub fn string_field(map: &Map<String, Value>, name: &str) -> AppResult<String> {
     match map.get(name) {
         Some(Value::String(text)) => Ok(text.clone()),
-        _ => Err(validation(&format!("\"{name}\" must be a string"))),
+        _ => Err(validation_error(format!("\"{name}\" must be a string"))),
     }
 }
 
@@ -102,7 +102,7 @@ pub fn optional_string_field(map: &Map<String, Value>, name: &str) -> AppResult<
     };
     match value {
         Value::String(text) => Ok(Some(text.clone())),
-        _ => Err(validation(&format!("\"{name}\" must be a string"))),
+        _ => Err(validation_error(format!("\"{name}\" must be a string"))),
     }
 }
 
@@ -116,7 +116,7 @@ pub fn nullable_string_field(
         None => Ok(None),
         Some(Value::Null) => Ok(Some(None)),
         Some(Value::String(text)) => Ok(Some(Some(text.clone()))),
-        Some(_) => Err(validation(&format!("\"{name}\" must be a string"))),
+        Some(_) => Err(validation_error(format!("\"{name}\" must be a string"))),
     }
 }
 
@@ -132,7 +132,7 @@ pub fn nullable_integer_field(
         Some(Value::Null) => Ok(Some(None)),
         Some(value) => match integer_value(value) {
             Some(integer) => Ok(Some(Some(integer))),
-            None => Err(validation(&format!("\"{name}\" must be an integer"))),
+            None => Err(validation_error(format!("\"{name}\" must be an integer"))),
         },
     }
 }
@@ -143,7 +143,7 @@ pub fn optional_boolean_field(map: &Map<String, Value>, name: &str) -> AppResult
     match map.get(name) {
         None => Ok(None),
         Some(Value::Bool(value)) => Ok(Some(*value)),
-        Some(_) => Err(validation(&format!("\"{name}\" must be a boolean"))),
+        Some(_) => Err(validation_error(format!("\"{name}\" must be a boolean"))),
     }
 }
 
@@ -173,8 +173,4 @@ fn integer_value(value: &Value) -> Option<i64> {
 /// that live in the adapter rather than a use case.
 pub fn validation_error(message: impl Into<String>) -> AppError {
     ServiceError::new(ErrorCode::Validation, message).into()
-}
-
-fn validation(message: &str) -> AppError {
-    validation_error(message)
 }

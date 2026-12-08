@@ -11,11 +11,11 @@
 
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
-use curved_application::AppResult;
 use curved_application::use_cases::features::{
     CreateFeatureInput, ListFeaturesInput, MoveFeatureInput, create_feature, list_features,
     move_feature,
 };
+use curved_application::{AppError, AppResult};
 use curved_domain::Feature;
 use serde::Serialize;
 
@@ -126,16 +126,23 @@ async fn move_one(ctx: &RequestContext<'_>) -> AppResult<Response> {
 
     let body = read_json_body(ctx).await?;
     let status = string_field(&body, "status")?;
-    // A positive decimal too large for the use case is not a route miss; Node
-    // reaches `validateFeatureNumber` and rejects it as validation.
-    let number = match i32::try_from(segment_number) {
-        Ok(number) => number,
-        Err(_) => {
-            return Err(validation_error(format!(
-                "feature number must be a positive integer, got \"{raw_number}\""
-            )));
-        }
-    };
+    // Node oracle: `Number(segment)` reaches `validateFeatureNumber`
+    // (`src/domain/validation.ts:311-318`), whose message interpolates the
+    // JavaScript number string. A safe integer above the int4 column still
+    // passes that check, so its bind overflow surfaces as the internal 500
+    // (`src/adapters/http/app.ts:522-543`).
+    if !segment_number.is_finite() || segment_number > MAX_SAFE_INTEGER {
+        return Err(validation_error(format!(
+            "feature number must be a positive integer, got \"{}\"",
+            js_number_string(segment_number)
+        )));
+    }
+    if segment_number > i32::MAX as f64 {
+        return Err(AppError::internal(
+            "feature number exceeds the int4 feature-number column",
+        ));
+    }
+    let number = segment_number as i32;
 
     let feature = move_feature(
         ctx.state().ports.as_ref(),
@@ -152,17 +159,45 @@ async fn move_one(ctx: &RequestContext<'_>) -> AppResult<Response> {
     Ok(json_response(StatusCode::OK, &FeatureBody { feature }, &[]))
 }
 
-/// Node's `/^\d+$/.test(segment)` and `Number(segment) > 0` gate. Leading
-/// zeros are stripped before parsing so an arbitrarily long zero-padded
-/// decimal still narrows correctly. A positive decimal beyond `u64` counts as
-/// positive here and is rejected by the move itself.
-fn positive_number(segment: &str) -> Option<u64> {
+/// Node's `/^\d+$/.test(segment)` and `Number(segment) > 0` gate. `f64` parsing
+/// is JavaScript's `Number` for a digit string, including `Infinity` when the
+/// magnitude overflows.
+fn positive_number(segment: &str) -> Option<f64> {
     if segment.is_empty() || !segment.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let digits = segment.trim_start_matches('0');
-    if digits.is_empty() {
-        return None;
+    let value = segment.parse::<f64>().ok()?;
+    (value > 0.0).then_some(value)
+}
+
+/// `Number.MAX_SAFE_INTEGER`, the largest integer JavaScript's
+/// `Number.isSafeInteger` accepts.
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// JavaScript switches `String(number)` to exponent form at 1e21.
+const JS_EXPONENT_THRESHOLD: f64 = 1e21;
+
+/// JavaScript's `String(value)` for the positive number a digit segment parses
+/// to. Rust's `Display` already emits the shortest round-trip decimal below
+/// the exponent threshold; above it JavaScript uses a signed exponent.
+fn js_number_string(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".to_owned();
     }
-    Some(digits.parse::<u64>().unwrap_or(u64::MAX))
+    if value == f64::INFINITY {
+        return "Infinity".to_owned();
+    }
+    if value == f64::NEG_INFINITY {
+        return "-Infinity".to_owned();
+    }
+    if value < JS_EXPONENT_THRESHOLD {
+        return value.to_string();
+    }
+    let exponential = format!("{value:e}");
+    match exponential.split_once('e') {
+        Some((mantissa, exponent)) if !exponent.starts_with('-') => {
+            format!("{mantissa}e+{exponent}")
+        }
+        _ => exponential,
+    }
 }

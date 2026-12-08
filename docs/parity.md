@@ -142,7 +142,7 @@ through Caddy, with the read paths, the POST/DELETE session routes, and the
 project and feature writes on `app-rs` by default. `scripts/acceptance.sh` runs
 the gate once per matcher direction by default: the caller's flags (the default
 route table), then `--session-node --skip-browser`, then
-`--reads-node --skip-browser`, then `--writes-node --skip-browser`, so each
+`--writes-node --skip-browser`, then `--reads-node --skip-browser`, so each
 matcher's rollback direction is checked in on its own; passing
 `--reads-node`, `--session-node`, `--writes-node`, `READS_UPSTREAM`,
 `SESSION_UPSTREAM`, or `WRITES_UPSTREAM` selects a single direction.
