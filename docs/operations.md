@@ -58,16 +58,21 @@ Compose project `curved-prod`, with four services:
   default upstream, and publishes no host port at all.
 - `app-rs` runs the same image with its default `CMD ["/curved","serve"]` and
   the same environment as `app`, publishes no host port, and probes
-  `curved healthcheck` (B0: a Postgres ping plus a loopback listener check).
+  `curved healthcheck` (B1: a Postgres ping plus a loopback listener check).
 - `caddy` is `caddy:2.10-alpine`, depends on both app services being healthy,
   imports `deploy/routes.caddy`, and publishes `${CURVED_HTTP_PORT:-80}:80`,
   `${CURVED_HTTPS_PORT:-443}:443`, and 443/udp.
 
 Startup is health-gated in order: `db` healthy, then `app` and `app-rs`
-healthy, then `caddy`. At B0 the route snippet has only the fallback handle, so
-every public route stays on `app`. Only Caddy faces the network, and Postgres is
-reachable only from loopback on the host. The development `docker-compose.yml`
-at the repository root is unchanged.
+healthy, then `caddy`. At B1 the route snippet has a `@reads` GET matcher for
+`/api/me`, `/api/ready`, `/api/passkeys/available`, `/api/projects`,
+`/api/projects/*`, `/api/issues`, and `/api/issues/*`, proxied to
+`READS_UPSTREAM` (default `app-rs:4747`), and a bare fallback proxied to
+`APP_UPSTREAM` (Node), so writes, session, the agent flow, the webhook,
+`/api/events`, static assets, and the passkey routes other than availability
+stay on `app`. Only Caddy faces the network, and Postgres is reachable only from
+loopback on the host. The development `docker-compose.yml` at the repository
+root is unchanged.
 
 Setup:
 
@@ -134,11 +139,13 @@ docker compose -f deploy/docker-compose.yml down
 `CURVED_UI_TOKEN` against `/api/projects`, so `healthy` means the API answers
 real requests, not merely that the port is open. `app-rs` reports healthy when
 `curved healthcheck` completes its Postgres ping and loopback listener check; at
-B0 it serves no public route. `logs -f app` follows the Node server and
+B1 it serves the Caddy read matcher. `logs -f app` follows the Node server and
 `logs -f app-rs` the Rust one; swap in `db` or `caddy` for the others. Compose
 sets `CURVED_REQUEST_LOG=1` on both app services, so each request logs one plain
 line, `<METHOD> <path-without-query> <status>`, which the gates use to prove
-route ownership. Postgres
+route ownership. `READS_UPSTREAM` names the app that serves the read matcher
+(default `app-rs:4747`); `READS_UPSTREAM=app:4747 scripts/compose-smoke.sh`
+proves the rollback direction with the same assertions. Postgres
 binds only to
 `127.0.0.1:55432` on the host, so an agent on another machine reaches it through
 `deploy/agent-tunnel.sh`, which forwards local `127.0.0.1:55433` to that host
@@ -163,9 +170,11 @@ after enabling it, a gzip-compressed JS asset, `401` then `200` on
 `/api/ready`, issue detail, `/api/issues`, an SSE `ready` frame plus an
 `issues_changed` frame for the project within 5s, `401` for an unsigned
 `POST /webhooks/github`, the loopback-only Postgres bind, both `app` and
-`app-rs` healthy, and that neither app service publishes a host port. At B0 the
-route snippet leaves every public route on `app`. `npm run smoke:compose --
---keep` keeps the smoke image for inspection.
+`app-rs` healthy, and that neither app service publishes a host port. It also
+proves ownership from the request logs: `GET /api/me 200` appears only in the
+`READS_UPSTREAM` app's log (app-rs by default), `POST /webhooks/github 401` only
+in `app`'s, and the direct owner probe only in `app-rs`'s. `npm run smoke:compose
+-- --keep` keeps the smoke image for inspection.
 
 ## Provisioning the Oracle host
 
@@ -384,7 +393,7 @@ seven-character HEAD commit, and follows a fixed order:
    `exec -T caddy caddy reload --config /etc/caddy/Caddyfile`; a bind-mounted
    file change is not a container-config change.
 7. Run the internal pre-flip gate `exec -T app /curved healthcheck` and
-   `exec -T app-rs /curved healthcheck`. At B0 this checks a Postgres ping plus
+   `exec -T app-rs /curved healthcheck`. At B1 this checks a Postgres ping plus
    the loopback listener; a failure exits before the public probe and before
    anything is tagged.
 8. Probe `https://$CURVED_DOMAIN/api/projects` with the UI bearer token, a
@@ -436,7 +445,17 @@ To roll back, name the tag to restore:
 `app-rs`, then `caddy` with the same explicit `caddy reload`, using
 `CURVED_IMAGE=curved:<tag>`, applies the same public-probe rules, and updates
 the state file on success. It does not revert `deploy/routes.caddy`, so a routing
-rollback is a commit plus a reload. It takes no backup of its own. It also
+rollback is a commit plus a reload. For the B1 read slice the flip is env-only and
+needs no revert:
+
+```sh
+READS_UPSTREAM=app:4747 docker compose -p curved-prod \
+  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+```
+
+Putting `READS_UPSTREAM=app:4747` in `deploy/.env` and rerunning the same `up`
+makes the rollback persist across later releases. Recreating `caddy` re-reads the
+upstream environment; `caddy reload` alone does not. It takes no backup of its own. It also
 prints that a migration which is not backward compatible needs a database
 restore instead of an image rollback: the newer schema stays in place when the
 older image returns. In that case restore the pre-deploy set the failed release

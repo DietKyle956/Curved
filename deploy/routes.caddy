@@ -4,10 +4,26 @@
 # most-specific first (nested prefixes before broader ones, /api/events before
 # /api/*), and keep a bare handle last as the default owner. A flip is a change
 # here plus `caddy reload`; rollback is the previous revision of this file plus
-# a reload.
+# a reload, or an upstream env change where the slice already has one.
 #
-# B0: no prefix is public on the Rust service yet, so the Node app owns every
-# request. The Rust service is reachable only on the compose network.
+# B1: the read cluster is served by the Rust service. GET requests for exactly
+# the paths below go to `READS_UPSTREAM`; every other method on those paths,
+# every other path, and the SSE endpoint (/api/events, handled by
+# deploy/Caddyfile) stay with the Node fallback.
+#
+# Reads are not tied to a file edit: READS_UPSTREAM defaults to the Rust
+# service, and pointing it back at Node reverts ownership in one command:
+#   READS_UPSTREAM=app:4747 docker compose -p curved-prod \
+#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+@reads {
+	method GET
+	path /api/me /api/ready /api/passkeys/available /api/projects /api/projects/* /api/issues /api/issues/*
+}
+handle @reads {
+	reverse_proxy {$READS_UPSTREAM:app-rs:4747}
+}
+
+# B0 default: Node owns every request the read matcher above does not claim.
 handle {
 	reverse_proxy {$APP_UPSTREAM:app:4747}
 }

@@ -4,11 +4,12 @@
 # then hands off to the Node orchestrator, which starts the mixed stack: the
 # Node app and the Rust `app-rs` beside it, both behind a plain-HTTP Caddy
 # imported from deploy/routes.caddy. Every HTTP leg enters through Caddy, so the
-# gate exercises the deployed routing while Node stays the only route owner at
-# B0. Every leg runs against a throwaway database, so the local `curved`
-# database rows are never touched: Postgres is started without applying
-# migrations to it (`db.sh --no-migrate`), because the orchestrator migrates the
-# throwaway database itself and captures its safety digests of the default
+# gate exercises the deployed routing: the GET read paths default to the Rust
+# service, and `--reads-node` (or `READS_UPSTREAM=app:4747`) proves the
+# Node-owned direction. Every leg runs against a throwaway database, so the
+# local `curved` database rows are never touched: Postgres is started without
+# applying migrations to it (`db.sh --no-migrate`), because the orchestrator
+# migrates the throwaway database itself and captures its safety digests of the
 # database before any schema write. The CLI legs drive the Rust binary; the
 # orchestrator itself stays on Node for now.
 set -euo pipefail

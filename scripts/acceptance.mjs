@@ -2,7 +2,9 @@
 // End-to-end acceptance gate for every non-browser entry point (LAS-155).
 // Plain Node ESM: one throwaway database, one mixed Node + Rust + Caddy stack,
 // one check table. Every HTTP leg enters through Caddy, so the gate exercises
-// the deployed routing while the Node app stays the only route owner at B0.
+// the deployed routing; deploy/routes.caddy hands the GET read paths to the
+// Rust service by default and `--reads-node` (or READS_UPSTREAM) proves the
+// same gate with Node owning them.
 //
 // The gate never touches the default `curved` database's rows: it captures a
 // per-table digest of them up front, runs every leg against
@@ -20,7 +22,7 @@ import pg from "pg";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** The CLI legs drive the Rust binary, never the retired Node entry point. */
 const CLI_BIN = process.env.CURVED_CLI_BIN?.trim() || resolve(ROOT, "target/release/curved");
-/** The second app process; `curved serve` answers every request with a 404 at B0. */
+/** The second app process; by default it owns the HTTP read routes. */
 const RS_BIN = process.env.CURVED_RS_BIN?.trim() || resolve(ROOT, "target/release/curved");
 /** The same edge image the deployment runs, pinned in deploy/docker-compose.yml. */
 const CADDY_IMAGE = "caddy:2.10-alpine";
@@ -83,10 +85,13 @@ const OWNER_PROBE_PATH = "/__acceptance_owner_probe__";
  */
 const PALETTE_FILLER_ISSUES = 24;
 
-const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep]
+const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node]
 
   --skip-browser  Skip the browser leg (scripts/acceptance-browser.mjs).
   --keep          Keep the throwaway database and print its name.
+  --reads-node    Assert the HTTP read routes are owned by the Node app rather
+                  than the Rust app-rs, the same gate for a reads rollback.
+                  READS_UPSTREAM=app:4747 has the same effect.
 
 Legs: database, cli, mcp, server, http+sse, webhook, palette-seed, browser.
 `;
@@ -212,7 +217,7 @@ function withTimeout(promise, timeoutMs, leg, label) {
 }
 
 function parseArgs(argv) {
-  const options = { skipBrowser: false, keep: false };
+  const options = { skipBrowser: false, keep: false, readsNode: false };
   for (const arg of argv) {
     if (arg === "--skip-browser") {
       options.skipBrowser = true;
@@ -220,6 +225,10 @@ function parseArgs(argv) {
     }
     if (arg === "--keep") {
       options.keep = true;
+      continue;
+    }
+    if (arg === "--reads-node") {
+      options.readsNode = true;
       continue;
     }
     if (arg === "--help" || arg === "-h") {
@@ -232,6 +241,32 @@ function parseArgs(argv) {
     process.exit(2);
   }
   return options;
+}
+
+/**
+ * The app that owns the HTTP read routes for this run. deploy/routes.caddy
+ * sends the GET read paths to `{$READS_UPSTREAM}`, which defaults to the Rust
+ * service; `--reads-node` or `READS_UPSTREAM=app[:port]` proves the same gate
+ * with Node owning reads, so a rollback stays verifiable end to end.
+ */
+function resolveReadsOwner(options) {
+  if (options.readsNode) {
+    return "app";
+  }
+  const override = process.env.READS_UPSTREAM?.trim() ?? "";
+  if (override === "") {
+    return "app-rs";
+  }
+  if (override === "app" || override.startsWith("app:")) {
+    return "app";
+  }
+  if (override === "app-rs" || override.startsWith("app-rs:")) {
+    return "app-rs";
+  }
+  process.stderr.write(
+    `acceptance: READS_UPSTREAM=${JSON.stringify(override)} names neither app nor app-rs\n\n${USAGE}`,
+  );
+  process.exit(2);
 }
 
 /** Reads a single key out of the repo `.env`, mimicking `loadConfig`. */
@@ -2115,15 +2150,17 @@ function removeCaddyContainer(name) {
  * Starts the mixed acceptance stack: the Node app, the Rust `app-rs` beside it,
  * and the pinned Caddy image in front, all sharing one throwaway database, one
  * UI token, and one WebAuthn origin (the Caddy port). Every HTTP leg enters
- * through Caddy, so the gate exercises the deployed routing while Node stays
- * the only route owner at B0.
+ * through Caddy, so the gate exercises the deployed routing; `readsOwner`
+ * selects which app deploy/routes.caddy hands the read paths to.
  */
-async function startStack(databaseUrl) {
+async function startStack(databaseUrl, readsOwner) {
   const leg = "server";
   if (!existsSync(ROUTES_SNIPPET)) {
     throw new AcceptanceFailure(leg, `${ROUTES_SNIPPET} is missing`);
   }
   const [nodePort, rsPort, caddyPort] = await findFreePorts(3);
+  const readsUpstream =
+    readsOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const uiToken = `ui_${randomBytes(18).toString("base64url")}`;
   const webhookSecret = `whsec_${randomBytes(18).toString("base64url")}`;
   const sharedEnv = {
@@ -2199,6 +2236,8 @@ async function startStack(databaseUrl) {
       `APP_UPSTREAM=127.0.0.1:${nodePort}`,
       "--env",
       `APP_RS_UPSTREAM=127.0.0.1:${rsPort}`,
+      "--env",
+      `READS_UPSTREAM=${readsUpstream}`,
       CADDY_IMAGE,
     ],
     env: sharedEnv,
@@ -2230,6 +2269,7 @@ async function startStack(databaseUrl) {
     rsPort,
     caddyPort,
     baseUrl,
+    readsOwner,
     // Chromium treats `localhost` as a secure context, which WebAuthn requires.
     browserBaseUrl: `http://localhost:${caddyPort}`,
     logs: {
@@ -2358,7 +2398,7 @@ async function closeSseStream(state) {
 
 async function httpLeg(server, databaseUrl, alphaToken) {
   const leg = "http+sse";
-  const { baseUrl, uiToken, rsPort, logs } = server;
+  const { baseUrl, uiToken, rsPort, logs, readsOwner } = server;
   const bearer = { authorization: `Bearer ${uiToken}` };
 
   const me = await fetch(`${baseUrl}/api/me`, {
@@ -2373,10 +2413,20 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     `GET /api/me actor was ${JSON.stringify(meBody)}`,
   );
 
-  // Route ownership from the two request logs: a request that entered through
-  // Caddy is Node's, and a request sent straight to the Rust port is app-rs's.
-  // The ports are unpublished, so neither log can borrow the other's traffic.
-  await assertOwner(leg, "GET /api/me 200", logs.node, "app", logs.rs, "app-rs");
+  // Route ownership from the two request logs: a read request that entered
+  // through Caddy belongs to whichever app owns reads for this run (app-rs by
+  // default, app with `--reads-node`), and a request sent straight to the Rust
+  // port is app-rs's. The ports are unpublished, so neither log can borrow the
+  // other's traffic.
+  const readsNode = readsOwner === "app";
+  await assertOwner(
+    leg,
+    "GET /api/me 200",
+    readsNode ? logs.node : logs.rs,
+    readsNode ? "app" : "app-rs",
+    readsNode ? logs.rs : logs.node,
+    readsNode ? "app-rs" : "app",
+  );
   const ownerProbe = await fetch(`http://127.0.0.1:${rsPort}${OWNER_PROBE_PATH}`, {
     signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
   });
@@ -3673,6 +3723,7 @@ process.once("SIGTERM", () => {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  const readsOwner = resolveReadsOwner(options);
   const defaultUrl = defaultDatabaseUrl();
   const databaseName = `${ACCEPTANCE_PREFIX}${process.pid}_${Math.floor(Date.now() / 1000)}`;
   if (!databaseName.startsWith(ACCEPTANCE_PREFIX)) {
@@ -3738,10 +3789,10 @@ async function main() {
 
     gate.currentLeg = "server";
     legChecks = checks;
-    const server = await startStack(acceptanceUrl);
+    const server = await startStack(acceptanceUrl, readsOwner);
     pass(
       "server",
-      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}`,
+      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}`,
     );
 
     gate.currentLeg = "http+sse";

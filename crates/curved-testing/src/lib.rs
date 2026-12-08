@@ -161,6 +161,17 @@ impl TestDb {
         Ok(PgConnection::connect(&self.url).await?)
     }
 
+    /// Runs one or more raw SQL statements against the throwaway database.
+    ///
+    /// For fixtures whose shape no seed helper covers; callers own the SQL and
+    /// should keep it inside `curved_test_*` like any other test data.
+    pub async fn execute(&self, sql: &str) -> Result<(), TestDbError> {
+        let mut connection = self.connect().await?;
+        sqlx::raw_sql(sql).execute(&mut connection).await?;
+        let _ = connection.close().await;
+        Ok(())
+    }
+
     /// Creates an agent through the application layer and returns its raw
     /// token, for CLI cases that must act as an agent.
     pub async fn seed_agent(&self, name: &str) -> Result<String, TestDbError> {

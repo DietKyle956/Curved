@@ -5,12 +5,16 @@ import { createPorts } from "../../src/adapters/postgres/ports.ts";
 import { createAgent } from "../../src/application/agents.ts";
 import { createIssue } from "../../src/application/issues.ts";
 import { createProject } from "../../src/application/projects.ts";
-import { startServer } from "./lib/command.ts";
+import {
+  rustServerCommand,
+  startServer,
+  type ServerHandle,
+} from "./lib/command.ts";
 import {
   resetParityDatabase,
   withParityDatabase,
 } from "./lib/db.ts";
-import { checkJsonGolden } from "./lib/golden.ts";
+import { checkJsonGolden, PARITY_UPDATE } from "./lib/golden.ts";
 import {
   captureResponse,
   type CapturedResponse,
@@ -42,11 +46,39 @@ interface RawCall {
 }
 
 /**
+ * A read-cluster request: a GET whose path is owned by the native Rust service
+ * in the B1 slice. Everything else in the frozen dialogue still goes to Node.
+ */
+function isReadRequest(method: string, target: string): boolean {
+  if (method !== "GET") {
+    return false;
+  }
+  const path = target.split("?", 1)[0] ?? target;
+  return (
+    path === "/api/me" ||
+    path === "/api/ready" ||
+    path === "/api/passkeys/available" ||
+    path === "/api/projects" ||
+    path.startsWith("/api/projects/") ||
+    path === "/api/issues" ||
+    path.startsWith("/api/issues/")
+  );
+}
+
+interface ScenarioOptions {
+  /** Routes the read cluster to the Rust server; writes stay on Node. */
+  rustReads: boolean;
+}
+
+/**
  * One deterministic HTTP scenario against the real server and a parity
  * database. Every request's status, allowlisted headers, and normalized body
- * are recorded in order so the golden freezes the whole dialogue.
+ * are recorded in order so the golden freezes the whole dialogue. In
+ * read-slice mode the same dialogue runs with its GET read cluster served by
+ * the Rust binary while both processes share one throwaway database, so the
+ * writes that precede a read are visible to the native service.
  */
-test("http api parity scenario", async () => {
+async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
   await withParityDatabase(async (database) => {
     await resetParityDatabase(database);
 
@@ -80,18 +112,25 @@ test("http api parity scenario", async () => {
       await seedDb.close();
     }
 
-    const server = await startServer({
-      env: {
-        DATABASE_URL: database.url,
-        CURVED_UI_TOKEN: UI_TOKEN,
-        GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
-        COOKIE_SECURE: "false",
-      },
-    });
+    const serverEnv = {
+      DATABASE_URL: database.url,
+      CURVED_UI_TOKEN: UI_TOKEN,
+      GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
+      COOKIE_SECURE: "false",
+    };
+    const server = await startServer({ env: serverEnv });
 
+    let rustServer: ServerHandle | undefined;
     try {
+      if (options.rustReads) {
+        rustServer = await startServer({
+          env: serverEnv,
+          command: rustServerCommand(),
+        });
+      }
       const steps: Step[] = [];
       let cookiePair = "";
+      let rustRequests = 0;
 
       function authHeaders(lane: AuthLane): Record<string, string> {
         switch (lane) {
@@ -121,7 +160,14 @@ test("http api parity scenario", async () => {
           headers["content-type"] = "application/json";
           payload = JSON.stringify(body);
         }
-        const response = await fetch(`${server.baseUrl}${path}`, {
+        const target =
+          rustServer !== undefined && isReadRequest(method, path)
+            ? rustServer
+            : server;
+        if (target === rustServer) {
+          rustRequests += 1;
+        }
+        const response = await fetch(`${target.baseUrl}${path}`, {
           method,
           headers,
           body: payload,
@@ -727,9 +773,32 @@ test("http api parity scenario", async () => {
         "illegal_transition",
       );
 
+      if (options.rustReads) {
+        assert.ok(
+          rustRequests > 0,
+          "read slice replay must send at least one request to the Rust server",
+        );
+      }
       await checkJsonGolden("http-api.json", { requests: steps });
     } finally {
+      await rustServer?.close();
       await server.close();
     }
-  }, { label: "http_api" });
+  }, { label: options.rustReads ? "http_api_reads" : "http_api" });
+}
+
+test("http api parity scenario", async () => {
+  await runHttpApiScenario({ rustReads: false });
 });
+
+test(
+  "http api read slice parity",
+  {
+    skip: PARITY_UPDATE
+      ? "the golden is recorded from the Node oracle only"
+      : false,
+  },
+  async () => {
+    await runHttpApiScenario({ rustReads: true });
+  },
+);

@@ -35,6 +35,8 @@ export interface StartServerOptions {
   env: Record<string, string | undefined>;
   cwd?: string;
   readyTimeoutMs?: number;
+  /** Overrides the server executable and argv; defaults to `serverCommand()`. */
+  command?: CommandSpec;
 }
 
 export interface ServerHandle {
@@ -141,6 +143,23 @@ export function serverCommand(): CommandSpec {
     "CURVED_SERVER_ARGS",
     SERVER_DEFAULT_ARGS,
   );
+}
+
+/**
+ * The Rust HTTP server: the parity CLI binary selected by `CURVED_CLI_BIN`
+ * (default `target/release/curved`) invoked as `curved serve`. `CURVED_RS_BIN`
+ * selects a different binary, as the acceptance harness does, and
+ * `CURVED_RS_ARGS` overrides the leading argv.
+ */
+export function rustServerCommand(): CommandSpec {
+  const rawBin = process.env.CURVED_RS_BIN;
+  return {
+    bin:
+      rawBin === undefined || rawBin === ""
+        ? cliCommand().bin
+        : rawBin,
+    args: parseArgs("CURVED_RS_ARGS", process.env.CURVED_RS_ARGS, ["serve"]),
+  };
 }
 
 /**
@@ -348,7 +367,7 @@ export async function startServer(
   options: StartServerOptions,
 ): Promise<ServerHandle> {
   const port = await freePort();
-  const spec = serverCommand();
+  const spec = options.command ?? serverCommand();
   const readyLine = `curved listening on http://127.0.0.1:${port}`;
   const commandText = [spec.bin, ...spec.args].join(" ");
   const child = spawn(spec.bin, spec.args, {

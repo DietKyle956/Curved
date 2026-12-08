@@ -10,7 +10,9 @@ directly.
 The CLI corpus was recorded from the Node CLI before the Phase A cutover retired
 it, and is now frozen reference data replayed against the Rust `curved` binary.
 The MCP and HTTP corpora are still generated from Node while those seams remain
-Node. Goldens are reviewed like code and never hand-written.
+Node, but the HTTP corpus is also replayed with the B1 read cluster served by
+Rust (see [Read-slice replay](#read-slice-replay)). Goldens are reviewed like
+code and never hand-written.
 
 ## Evidence classes
 
@@ -20,7 +22,7 @@ The harness records three kinds of evidence.
 |---|---|---|
 | CLI transcripts | `runCli` in `test/parity/lib/command.ts` spawns the Rust `curved` binary (default `target/release/curved`, selected by `CURVED_CLI_BIN`) with a fixed argv list, a throwaway `DATABASE_URL`, and a seeded agent token | argv, exit code, and normalized stdout and stderr, stored as exact strings; human output is byte-for-byte after `normalizeRawText` replaces only timestamps, tokens, and session cookies, while `--json` stdout is parsed through `normalizeJsonText` (object and array order preserved, two-space indent, trailing newline) and the resulting string is compared exactly, so field-order changes fail |
 | MCP NDJSON | `runMcp` writes JSON-RPC lines to stdio, ends stdin, and splits stdout back into lines | one session record per scenario: the exact input lines, one canonical output line per response, normalized stderr, and the exit code; dynamic values are replaced; only the `tools/list` response has its keys, including the envelope, sorted recursively because that order is not semantic, every other line keeps its order, tool result text payloads keep their order, and error text is byte-for-byte |
-| HTTP fixtures | the `http` API cases use `startServer` to run the real server on a reserved loopback port; the `http` edge cases call `createApp` in-process against a temporary `web/dist`, and `captureResponse` records each response in both | request id, method, path, and auth lane plus status, allowlisted response headers, and the normalized JSON or text body, in request order |
+| HTTP fixtures | the `http` API cases use `startServer` to run the real server on a reserved loopback port, plus a second Rust server for the read-slice replay; the `http` edge cases call `createApp` in-process against a temporary `web/dist`, and `captureResponse` records each response in both | request id, method, path, and auth lane plus status, allowlisted response headers, and the normalized JSON or text body, in request order |
 
 The golden classes are the guard. The dual-database differential retired with
 the Node CLI in Phase A, and the frozen CLI corpus replays the same contract
@@ -73,15 +75,54 @@ escapes the golden root.
 ## Commands
 
 - `npm run parity` replays every case against the current implementation: the
-  CLI corpus through the Rust binary, and the MCP and HTTP corpora through Node.
-  This is the gate; it never rewrites a file.
+  CLI corpus through the Rust binary, the MCP and HTTP corpora through Node, and
+  the HTTP read slice through the mixed-owner replay. This is the gate; it never
+  rewrites a file.
 - `npm run parity:generate` sets `PARITY_UPDATE=1` for the same run and
-  regenerates the MCP and HTTP goldens from the Node oracle. The CLI corpus is
-  frozen and the generator leaves `test/parity/golden/cli.json` untouched; the
-  generator is deleted once Node is retired.
+  regenerates the MCP and HTTP goldens from the Node oracle; the read-slice
+  replay is skipped in that mode because the goldens are recorded from Node
+  only. The CLI corpus is frozen and the generator leaves
+  `test/parity/golden/cli.json` untouched; the generator is deleted once Node is
+  retired.
 
 Both scripts run `node --test --test-concurrency=1 test/parity/*.test.ts`, so
 parity cases share one process order and one database server.
+
+## Read-slice replay
+
+The HTTP corpus has a second scenario in the same file,
+`http-api.test.ts` (`http api read slice parity`, label `http_api_reads`), that
+replays the same frozen `http-api.json` dialogue against a mixed-owner stack. It
+is on by default in `npm run parity`; only `PARITY_UPDATE=1` skips it, because
+the goldens are recorded from the Node oracle alone.
+
+- One throwaway database. The Node server owns writes, `POST /api/session`, the
+  agent flow, and everything else the read matcher does not claim; the Rust
+  server, started with `rustServerCommand()` (the `curved serve` argv), owns the
+  corpus's GET read ids for the paths the Caddy read matcher claims:
+  `/api/me`, `/api/ready`, `/api/passkeys/available`, `/api/projects`,
+  `/api/projects/*`, `/api/issues`, and `/api/issues/*`. Its read ids go to Rust
+  and every other id to Node, so a write in the dialogue is immediately visible
+  to the native reads through the shared database.
+- Each response is captured exactly as in the all-Node scenario, and the whole
+  ordered dialogue is compared against the one frozen `http-api.json`. The
+  replay adds no golden and no divergence entry; a read that differs from the
+  Node recording fails the same golden check. The scenario asserts at least one
+  request took the Rust path, so a mis-selected corpus cannot pass vacuously.
+
+The B1 edge itself is proven outside the parity harness, because the goldens
+describe responses, not which process answered. The mixed-owner acceptance stack
+(`scripts/acceptance.mjs`) starts Node, `app-rs`, and the pinned Caddy image with
+`deploy/routes.caddy` and sends every HTTP leg through Caddy, with reads on
+`app-rs` by default; `--reads-node` (or `READS_UPSTREAM=app:4747`) runs the same
+gate with reads on Node, which is the rollback direction. Ownership is asserted
+from the per-process request log, not from a header: with
+`CURVED_REQUEST_LOG=1` each app prints `<METHOD> <path> <status>`, and the gate
+requires `GET /api/me 200` in exactly the owning app's log, never the other's,
+plus a direct probe to the Rust port that appears only in `app-rs`'s log.
+`npm run smoke:compose` makes the same assertions from the deployed compose
+logs: `GET /api/me 200` only in `READS_UPSTREAM`'s app, `POST /webhooks/github
+401` only in `app`, and the direct owner probe only in `app-rs`.
 
 ## Throwaway databases
 
@@ -161,16 +202,18 @@ another build without changing test code:
 | `CURVED_CLI_BIN`, `CURVED_CLI_ARGS` | the CLI binary and its leading argv | `target/release/curved` and empty argv |
 | `CURVED_MCP_BIN`, `CURVED_MCP_ARGS` | the MCP stdio binary and its leading argv | `node` and `src/composition/mcp.ts` |
 | `CURVED_SERVER_BIN`, `CURVED_SERVER_ARGS` | the HTTP server binary and its leading argv | `node` and `src/composition/server.ts` |
+| `CURVED_RS_BIN`, `CURVED_RS_ARGS` | the Rust server used by the read-slice replay, and its leading argv | `CURVED_CLI_BIN` (default `target/release/curved`) and `serve` |
 
 The `*_ARGS` values accept a JSON array of strings or a whitespace-separated
 list; an empty value falls back to the default argv. Unset `CURVED_CLI_ARGS`
 means empty leading argv, the Rust binary's calling convention, so
 `CURVED_CLI_BIN` alone replaces the binary and appends no retired entrypoint
-argument. The MCP and server selectors stay on their Node defaults until the
-Phase B slices that port them (MCP at B6). Child processes receive a minimal
-environment (process basics plus `DATABASE_URL`, the Curved tokens and WebAuthn
-settings, and caller overrides), and `PORT` is never inherited because the
-server helper reserves its own loopback port.
+argument. The MCP and Node server selectors stay on their Node defaults until
+the Phase B slices that port them (MCP at B6); the read-slice replay always
+starts the Rust server through `CURVED_RS_BIN`/`CURVED_RS_ARGS`. Child
+processes receive a minimal environment (process basics plus `DATABASE_URL`, the
+Curved tokens and WebAuthn settings, and caller overrides), and `PORT` is never
+inherited because the server helper reserves its own loopback port.
 
 ## CI gate and regeneration policy
 

@@ -5,8 +5,9 @@ name: curved-prod
 # independent; run this one with `--env-file deploy/.env -f deploy/docker-compose.yml`.
 #
 # During the Rust transition one image carries both entrypoints: `app` runs the
-# Node server (the default route owner at B0) and `app-rs` runs `/curved serve`
-# beside it. Route ownership lives in deploy/routes.caddy.
+# Node server (the fallback route owner) and `app-rs` runs `/curved serve`,
+# which owns the GET read routes by default. Route ownership lives in
+# deploy/routes.caddy.
 
 services:
   db:
@@ -62,8 +63,8 @@ services:
       retries: 30
       start_period: 10s
 
-  # The Rust service from the same image, on the compose network only. It has no
-  # public route at B0; deploy/routes.caddy decides ownership.
+  # The Rust service from the same image, on the compose network only. It
+  # serves the read routes by default; deploy/routes.caddy decides ownership.
   app-rs:
     image: ${CURVED_IMAGE:-curved:latest}
     restart: unless-stopped
@@ -105,9 +106,12 @@ services:
       ACME_EMAIL: ${ACME_EMAIL:-internal}
       # Empty sends no HSTS header; a number of seconds enables it.
       CURVED_HSTS_MAX_AGE: ${CURVED_HSTS_MAX_AGE:-}
-      # Upstreams named by deploy/routes.caddy and deploy/Caddyfile.
+      # Upstreams named by deploy/routes.caddy and deploy/Caddyfile. Reads are
+      # the B1 slice: `READS_UPSTREAM=app:4747` in the environment (or
+      # deploy/.env) hands them back to Node without touching the snippet.
       APP_UPSTREAM: app:4747
       APP_RS_UPSTREAM: app-rs:4747
+      READS_UPSTREAM: ${READS_UPSTREAM:-app-rs:4747}
     ports:
       - "${CURVED_HTTP_PORT:-80}:80"
       - "${CURVED_HTTPS_PORT:-443}:443"

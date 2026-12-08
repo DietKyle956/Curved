@@ -6,6 +6,9 @@
 //! server, closes the pool, and exits 0.
 
 use std::process::ExitCode;
+use std::sync::Arc;
+
+use curved_application::ports::Ports;
 
 use crate::config::Config;
 use crate::connect_ports;
@@ -56,7 +59,14 @@ async fn serve(config: Config) -> Result<(), String> {
             )
         })?;
 
-    let app = curved_http::create_app(config.request_log);
+    let ports = Arc::new(ports);
+    let http_ports: Arc<dyn Ports> = ports.clone();
+    let state = curved_http::AppState {
+        ports: http_ports,
+        ui_token: config.ui_token.clone(),
+        rp_id: config.webauthn_rp_id.clone(),
+    };
+    let app = curved_http::create_app(state, config.request_log);
     println!("curved listening on http://127.0.0.1:{}", config.port);
 
     let outcome = curved_http::serve(listener, app).await;

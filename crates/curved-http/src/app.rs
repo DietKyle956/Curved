@@ -1,19 +1,42 @@
-//! The B0 axum application: every request gets a plain 404, optionally after
-//! one line of request logging on stdout.
+//! The Curved HTTP application: a manual dispatcher on axum's fallback, with
+//! Node's route tree reproduced by branch rather than by a typed router.
 //!
-//! API routes, auth, webhooks, SSE, and static assets land in later slices, so
-//! the router deliberately has no state and no routes beyond the fallback.
+//! `handleApi` splits the raw pathname after `/api/` and matches segments in
+//! order. Authentication is resolved lazily inside a matched branch, so an
+//! unknown path or method is the constant 404 rather than a 401 or a 405.
+//! Read routes live in [`crate::routes`]; the remaining Node branches keep
+//! falling through to the same 404 until their slices land.
 
 use axum::Router;
-use axum::extract::Request;
-use axum::http::StatusCode;
+use axum::extract::{Request, State};
+use axum::http::request::Parts;
 use axum::middleware::{self, Next};
 use axum::response::Response;
+use curved_application::AppResult;
+use curved_application::ports::Ports;
+use std::sync::Arc;
 use tokio::net::TcpListener;
 
+use crate::error::{error_response, route_not_found};
+use crate::routes::{self, RequestContext};
+
+const API_PREFIX: &str = "/api/";
+
+/// Process-wide HTTP state. Ports are trait objects so the adapter layer never
+/// names PostgreSQL; the UI token and the resolved WebAuthn RP ID come from
+/// composition.
+#[derive(Clone)]
+pub struct AppState {
+    pub ports: Arc<dyn Ports>,
+    pub ui_token: String,
+    /// Lowercase RP ID from configuration; legacy and other-domain passkeys
+    /// are counted, not treated as usable.
+    pub rp_id: String,
+}
+
 /// Builds the router. `log_requests` mirrors `CURVED_REQUEST_LOG=1`.
-pub fn create_app(log_requests: bool) -> Router {
-    let router = Router::new().fallback(not_found);
+pub fn create_app(state: AppState, log_requests: bool) -> Router {
+    let router = Router::new().fallback(fallback).with_state(state);
     if log_requests {
         router.layer(middleware::from_fn(log_request))
     } else {
@@ -28,9 +51,66 @@ pub async fn serve(listener: TcpListener, app: Router) -> std::io::Result<()> {
         .await
 }
 
-/// Answers every request with an empty 404.
-async fn not_found() -> StatusCode {
-    StatusCode::NOT_FOUND
+/// Entrypoint for every request: `/api` and `/api/...` use the API dispatcher;
+/// everything else is the constant route 404 in this slice.
+async fn fallback(State(state): State<AppState>, request: Request) -> Response {
+    // `Request<Body>` is not `Sync`, so a shared reference cannot be held
+    // across an await. `Parts` is, and it also drops the unread body here.
+    let (parts, _body) = request.into_parts();
+    let path = parts.uri.path();
+    if path == "/api" || path.starts_with(API_PREFIX) {
+        handle_api(state, &parts).await
+    } else {
+        route_not_found()
+    }
+}
+
+/// Reproduces `handleApi`'s path split and module order.
+async fn handle_api(state: AppState, parts: &Parts) -> Response {
+    let path = parts.uri.path();
+    // JavaScript clamps an out-of-range slice start, so `/api` yields the same
+    // single empty segment as `/api/`.
+    let tail = path.strip_prefix(API_PREFIX).unwrap_or("");
+    let segments: Vec<&str> = tail.split('/').collect();
+    let context = RequestContext::new(
+        &state,
+        &parts.method,
+        path,
+        &segments,
+        parts.uri.query().unwrap_or(""),
+        &parts.headers,
+    );
+
+    // Node checks events, session, passkeys, me, projects (features nested),
+    // issues, ready, then claims. Modules not in this slice return `None`, so
+    // their paths keep the constant 404 without an auth lookup.
+    if let Some(result) = routes::passkeys::handle(&context).await {
+        return finish(result);
+    }
+    if let Some(result) = routes::me::handle(&context).await {
+        return finish(result);
+    }
+    if let Some(result) = routes::projects::handle(&context).await {
+        return finish(result);
+    }
+    if let Some(result) = routes::features::handle(&context).await {
+        return finish(result);
+    }
+    if let Some(result) = routes::issues::handle(&context).await {
+        return finish(result);
+    }
+    if let Some(result) = routes::ready::handle(&context).await {
+        return finish(result);
+    }
+
+    route_not_found()
+}
+
+fn finish(result: AppResult<Response>) -> Response {
+    match result {
+        Ok(response) => response,
+        Err(error) => error_response(&error),
+    }
 }
 
 /// Logs `<METHOD> <path-without-query> <status>` after the response is built.

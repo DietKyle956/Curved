@@ -17,10 +17,18 @@ The product constraints themselves (status machine, one active claim per agent
 per project, append-only history) are in `AGENTS.md` and `initial_idea.md`. This file is about
 where their implementation lives.
 
-B0 transition state: the production stack runs two backend processes from one
-image while route ownership moves to Rust. `app` still runs the Node server and
-owns every public route; `app-rs` runs `curved serve`, a real listener that
-answers 404 to every request at B0. Schema setup belongs to the Rust workspace:
+B1 transition state: the production stack runs two backend processes from one
+image while route ownership moves to Rust. Route ownership lives in the single
+checked-in `deploy/routes.caddy` snippet imported by `deploy/Caddyfile`. At B1
+one named matcher (`@reads`) sends GET `/api/me`, `/api/ready`,
+`/api/passkeys/available`, `/api/projects`, `/api/projects/*`, `/api/issues`,
+and `/api/issues/*` to `{$READS_UPSTREAM:app-rs:4747}`, and the bare fallback
+sends every other request to `{$APP_UPSTREAM:app:4747}`: Node still owns
+writes, `POST`/`DELETE /api/session`, the agent flow, the webhook,
+`GET /api/events` (handled by `deploy/Caddyfile`), static assets, and the
+passkey routes other than availability. A read rollback is an upstream change,
+not a snippet edit: `READS_UPSTREAM=app:4747` in the environment or
+`deploy/.env`, then recreate Caddy. Schema setup belongs to the Rust workspace:
 `crates/curved-postgres/src/migrate.rs` owns the embedded runner, the
 `schema_migrations` ledger SQL, and `MIGRATION_LOCK_KEY`, and
 `crates/curved-composition/src/migrate.rs` is the `curved migrate` entrypoint.
