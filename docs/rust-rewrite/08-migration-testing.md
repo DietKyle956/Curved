@@ -383,7 +383,7 @@ the same PR that introduces it.
 | Job | Runs on | Contents |
 |---|---|---|
 | `verify-web` | every PR | Node 26, `npm ci`, typecheck (server+web until B11, then web only), `build:web`, `check:docs`, web-only `check:arch`, `npm test` (remaining Node suites; after B11 only the contract and web/tooling tests) |
-| `verify-rust` | every PR | Postgres service; `npm ci` + `build:web` first (the release build embeds `web/dist`), then `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo xtask arch`, `cargo build --release --locked` |
+| `verify-rust` | every PR | Postgres service; `npm ci` + `build:web` first (the release build embeds `web/dist`), then `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo xtask arch`, `cargo xtask contract --check`, `cargo build --release --locked` |
 | `parity` | every PR | Postgres service, both builds, golden replay + live differential, acceptance with `--skip-browser` on the current stack (Node-only before B0, mixed Caddy stack after) |
 | `browser` | `main`, and PRs labeled `browser` | full acceptance including `acceptance-browser.mjs` |
 | `deploy` | `main` only, after the above | existing SSH release; added parity checks below |

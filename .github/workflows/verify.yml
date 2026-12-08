@@ -135,6 +135,9 @@ jobs:
       - name: Architecture boundary
         run: cargo xtask arch
 
+      - name: Web contract
+        run: cargo xtask contract --check
+
       - name: Tests
         run: cargo test --workspace -- --test-threads=1
 

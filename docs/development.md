@@ -62,8 +62,9 @@
   current Node oracle (`PARITY_UPDATE=1`). The CLI corpus is frozen and is left
   untouched. Only run it for an intended contract change, and commit the
   reviewed golden diff with that change.
-- `npm run check` - typecheck, the import-direction architecture check, the
-  documentation link/anchor/path check, then the tests.
+- `npm run check` - typecheck, the architecture check (import direction and
+  contract declarations), the documentation link/anchor/path check, then the
+  tests.
 
 ## Parity harness
 
@@ -102,11 +103,12 @@ locally with:
 - `cargo fmt --all --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo xtask arch`
+- `cargo xtask contract --check`
 - `cargo test --workspace -- --test-threads=1`
 - `cargo build --workspace --release`
 
-The same commands run in the `Rust` CI job. Node remains required for the SPA
-build and the existing Node gates.
+The same commands, including `cargo xtask contract --check`, run in the `Rust`
+CI job. Node remains required for the SPA build and the existing Node gates.
 
 ## Rolling back the Phase A cutover
 

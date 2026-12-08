@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Import-direction check for the curved architecture contract (ARCH.md section 9).
+// Architecture check for the curved contract (ARCH.md section 9): import
+// direction rules plus the single-source rule for shared contract symbols.
 // Plain Node ESM, no dependencies: one rule table, one resolver, one walker.
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -18,6 +19,31 @@ const SPECIFIER_PATTERNS = [
   /\bimport\s*["']([^"']+)["']/g,
   /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
 ];
+
+// The generated module is the only place web code may define these symbols;
+// every other declaration is a second source of truth.
+const CONTRACT_MODULE = "web/src/domain/contract.generated.ts";
+const CONTRACT_SYMBOLS = [
+  "STATUSES",
+  "PROJECT_STATUSES",
+  "FEATURE_STATUSES",
+  "EVENT_KINDS",
+  "ACTOR_TYPES",
+  "PRIORITIES",
+  "PROJECT_KEY_PATTERN",
+  "Status",
+  "ProjectStatus",
+  "FeatureStatus",
+  "EventKind",
+  "ActorType",
+  "Priority",
+];
+// Only declarations match; `export type { Status } from "..."` re-exports the
+// symbol without declaring it and is allowed.
+const CONTRACT_DECLARATION_PATTERN = new RegExp(
+  `\\bexport\\s+(?:const|type|interface|class|function|enum)\\s+(${CONTRACT_SYMBOLS.join("|")})\\b`,
+  "g",
+);
 
 const ADAPTERS_PREFIX = "src/adapters/";
 const SANCTIONED_ADAPTER_PEERS = {
@@ -87,11 +113,7 @@ const RULES = [
   {
     name: "web-backend-import",
     applies: (file) => under(file, "web/src/"),
-    forbids: (file, target) =>
-      under(target, "src/") &&
-      target !== "src/domain/status.ts" &&
-      target !== "src/domain/features.ts" &&
-      target !== "src/domain/keys.ts",
+    forbids: (file, target) => under(target, "src/"),
   },
   {
     name: "web-domain-layer",
@@ -219,6 +241,17 @@ function main(argv) {
             `${path}: forbidden import "${specifier}" (${rule.name})`,
           );
         }
+      }
+    }
+    if (under(path, "web/src/") && path !== CONTRACT_MODULE) {
+      const declared = new Set();
+      for (const match of source.matchAll(CONTRACT_DECLARATION_PATTERN)) {
+        declared.add(match[1]);
+      }
+      for (const symbol of declared) {
+        violations.push(
+          `${path}: redeclares contract symbol "${symbol}" (web-contract-declaration)`,
+        );
       }
     }
   }
