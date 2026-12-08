@@ -1,4 +1,4 @@
-//! `claim` command. Ported from the `claim` handler in `src/adapters/cli/cli.ts`.
+//! `claim` command. Ported from the `claim` handler in the retired TypeScript CLI.
 
 use curved_application::use_cases::agents::authenticate_agent;
 use curved_application::use_cases::queue::{ClaimNextOptions, claim_next};

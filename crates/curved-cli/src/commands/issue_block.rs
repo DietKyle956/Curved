@@ -1,5 +1,5 @@
 //! `issue block` and `issue unblock`, ported from `runIssueCommand` and
-//! `parseIssueBlockArgs`/`parseIssueUnblockArgs` in `src/adapters/cli/cli.ts`.
+//! `parseIssueBlockArgs`/`parseIssueUnblockArgs` in the retired TypeScript CLI.
 //!
 //! Entry points (the orchestrator dispatches one per subcommand):
 //! - `run_block(rest, json, deps, runtime)` for `issue block`

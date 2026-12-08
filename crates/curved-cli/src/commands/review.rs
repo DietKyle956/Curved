@@ -1,4 +1,4 @@
-//! `review` command. Ported from the `review` handler in `src/adapters/cli/cli.ts`.
+//! `review` command. Ported from the `review` handler in the retired TypeScript CLI.
 
 use curved_application::use_cases::agents::authenticate_agent;
 use curved_application::use_cases::queue::{SubmitForReviewInput, submit_for_review};

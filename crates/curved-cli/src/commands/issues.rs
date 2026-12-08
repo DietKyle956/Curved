@@ -1,6 +1,6 @@
 //! `issue` commands: add, list, and show, plus dispatch for the write verbs in
 //! the sibling `issue_*` modules. Ported from `runIssueCommand` and its
-//! helpers in `src/adapters/cli/cli.ts`.
+//! helpers in the retired TypeScript CLI.
 
 use curved_application::use_cases::agents::authenticate_agent;
 use curved_application::use_cases::issues::{

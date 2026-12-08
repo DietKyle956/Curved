@@ -1,5 +1,5 @@
 //! `issue spec` and `issue unspec`, ported from the `spec`/`unspec` branch of
-//! `runIssueCommand` in `src/adapters/cli/cli.ts`.
+//! `runIssueCommand` in the retired TypeScript CLI.
 //!
 //! Entry points:
 //!

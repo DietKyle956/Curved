@@ -26,9 +26,8 @@
     "smoke:webhook:live": "bash scripts/webhook-live.sh",
     "smoke:backup": "bash scripts/backup-smoke.sh",
     "smoke:agent": "bash scripts/agent-smoke.sh",
-    "migrate": "node src/composition/migrate.ts",
+    "migrate": "curved migrate",
     "start": "node src/composition/server.ts",
-    "cli": "node src/composition/cli.ts",
     "mcp": "node src/composition/mcp.ts",
     "dev": "vite --config web/vite.config.ts",
     "build:web": "vite build --config web/vite.config.ts"

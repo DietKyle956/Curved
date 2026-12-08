@@ -1,6 +1,6 @@
 //! `issue edit`: rename, re-describe, or reprioritize an issue. Ported from
 //! `parseIssueEditArgs` and the `edit` branch of `runIssueCommand` in
-//! `src/adapters/cli/cli.ts`.
+//! the retired TypeScript CLI.
 //!
 //! Entry point: [`run`] with signature
 //! `run(rest, json, deps, runtime) -> CliResult<()>`. The orchestrator dispatches

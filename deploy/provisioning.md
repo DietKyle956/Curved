@@ -2314,24 +2314,45 @@ neither prints a secret.
 
 ### 19.1 One-time agent creation
 
-The host has no Node toolchain, so create the agent with the CLI inside the app
-image. Run it as `deploy` on the host, with `HOST` set to the value shown in
-section 19.2. `-T` disables TTY allocation, and `--no-deps` leaves the running
-stack untouched.
+The app image no longer ships the TypeScript CLI, so mint the agent from an
+agent workstation instead: a checkout at the deployed commit, the Rust `curved`
+binary, and the tunnel from section 19.2. The `curved` wrapper on the
+workstation `PATH` loads the deployed `DATABASE_URL` and opens the SSH tunnel
+before it runs the checkout binary, and `agent add` needs no agent token:
+
+```bash
+cargo build --workspace --release --locked
+curved agent add <name>
+```
+
+Without the wrapper, open the tunnel and export the tunneled URL yourself, then
+call the build by path. `CURVED_CLI_BIN` points a harness such as the parity
+replay at this build instead of searching `PATH`:
+
+```bash
+export DATABASE_URL='postgres://curved:<password>@127.0.0.1:55433/curved'
+export CURVED_CLI_BIN="$PWD/target/release/curved"
+target/release/curved agent add <name>
+```
+
+The image contains no CLI entry point, so running the old Node recipe inside the
+container fails at runtime; host-side minting returns at B0, when the image
+gains `/curved` at its root and the recipe on the host, with `HOST` set to the
+value shown in section 19.2, becomes:
 
 ```bash
 ssh deploy@"$HOST"
 cd /srv/curved/checkout
 docker compose -p curved-prod --env-file deploy/.env \
   -f deploy/docker-compose.yml run --rm --no-deps -T \
-  app node src/composition/cli.ts agent add <name>
+  app /curved agent add <name>
 ```
 
 The command prints the `crv_` token once. The database stores only its hash, so
 the token can never be recovered or reprinted. Copy it straight into the
-agent's secret store before the terminal scrolls, then leave the host. The
-database URL and its password are handed over out of band, separately from the
-token.
+agent's secret store before the terminal scrolls, then close the shell (on the
+B0 host path, leave the host). The database URL and its password are handed
+over out of band, separately from the token.
 
 Never put the token or the database URL in git, a chat message, a command line,
 or a shell history file. A leading space and `HISTCONTROL=ignorespace` are not
@@ -2386,19 +2407,27 @@ export DATABASE_URL='postgres://curved:<password>@127.0.0.1:55433/curved'
 export CURVED_AGENT_TOKEN='crv_...'
 ```
 
-Then prove the CLI and MCP from the checkout:
+Then prove the CLI and MCP from the checkout. The CLI is the Rust binary, built
+with `cargo build --workspace --release --locked` and found at
+`target/release/curved`; put it on `PATH` or call it by path.
 
 ```bash
-npm run cli -- ready
+cargo build --workspace --release --locked
+target/release/curved version
+target/release/curved ready
 npm run mcp
 ```
 
-`npm run cli -- ready` lists the ready queue plus the agent's busy issue.
-`npm run mcp` serves the twelve tools over stdio (`add_relation`, `claim_next`,
-`comment`, `create_feature`, `create_issue`, `get_issue`, `list_features`,
-`list_ready`, `mark_blocked`, `release_claim`, `remove_relation`,
-`submit_for_review`) and resolves the agent from `CURVED_AGENT_TOKEN` on every
-call. A client config that starts it, with the same tunnel and token:
+`curved version` prints the package version plus the commit baked at build time,
+so it proves the binary came from this checkout. `curved ready` lists the ready
+queue plus the agent's busy issue. Set `CURVED_CLI_BIN` to the binary path when a
+harness such as the parity replay should spawn this build instead of searching
+`PATH`. `npm run mcp` serves the twelve tools over stdio (`add_relation`,
+`claim_next`, `comment`, `create_feature`, `create_issue`, `get_issue`,
+`list_features`, `list_ready`, `mark_blocked`, `release_claim`,
+`remove_relation`, `submit_for_review`) and resolves the agent from
+`CURVED_AGENT_TOKEN` on every call. A client config that starts it, with the
+same tunnel and token:
 
 ```json
 {
@@ -2429,12 +2458,12 @@ agent token may add the relation as actor `agent`, so the whole proof runs with
 event body omits the agent name.
 
 ```bash
-npm run cli -- project add PROOF "Fence proof"
-npm run cli -- project add OTHER "Second project"
-npm run cli -- issue add PROOF "Blocker" --status todo --priority 1
-npm run cli -- issue add PROOF "Blocked" --status todo --priority 1
-npm run cli -- issue add PROOF "Loose" --status todo --priority 3
-npm run cli -- issue add OTHER "Elsewhere" --status todo --priority 1
+curved project add PROOF "Fence proof"
+curved project add OTHER "Second project"
+curved issue add PROOF "Blocker" --status todo --priority 1
+curved issue add PROOF "Blocked" --status todo --priority 1
+curved issue add PROOF "Loose" --status todo --priority 3
+curved issue add OTHER "Elsewhere" --status todo --priority 1
 ```
 
 Add the relation with the agent token. `<blocked>` is the blocked issue key,
@@ -2451,24 +2480,24 @@ curl -fsS -X POST "$API/api/issues/PROOF-2/relations" \
 The `relation` event records actor `agent` and a body of
 `{"blocking":"PROOF-1","blocked":"PROOF-2","agent":"<name>"}`.
 
-Now `npm run cli -- ready` (`list_ready`) lists `PROOF-1` and `PROOF-3` and
-omits `PROOF-2`, because its blocker is not Done. `npm run cli -- claim`
-(`claim_next`) claims `PROOF-1`. A second `claim_next` filtered to the other
-project still fails with `agent_busy` naming `PROOF-1`:
+Now `curved ready` (`list_ready`) lists `PROOF-1` and `PROOF-3` and omits
+`PROOF-2`, because its blocker is not Done. `curved claim` (`claim_next`)
+claims `PROOF-1`. A second `claim_next` filtered to the other project still
+fails with `agent_busy` naming `PROOF-1`:
 
 ```bash
-npm run cli -- claim OTHER
+curved claim OTHER
 ```
 
 The partial unique index is global, so the fence holds across projects, not
 within one. Release the active issue and exercise the block and review paths:
 
 ```bash
-npm run cli -- release PROOF-1          # release_claim
-npm run cli -- claim PROOF              # claim_next again, PROOF-1
-npm run cli -- issue block PROOF-1 "fence proof done"   # mark_blocked
-npm run cli -- claim PROOF              # claim_next, PROOF-3
-npm run cli -- review PROOF-3 "proof"   # submit_for_review
+curved release PROOF-1          # release_claim
+curved claim PROOF              # claim_next again, PROOF-1
+curved issue block PROOF-1 "fence proof done"   # mark_blocked
+curved claim PROOF              # claim_next, PROOF-3
+curved review PROOF-3 "proof"   # submit_for_review
 ```
 
 `issue block` is `mark_blocked`: it only accepts an `in_progress` issue owned
@@ -2527,9 +2556,9 @@ commit, or pass `--checkout` pointing at one.
 #### agent_busy
 
 The agent already holds an active issue, `in_progress` or `in_review`, in some
-project; the error names that issue. `npm run cli -- ready` includes the busy
-issue in its output. Release it with `release` or finish it; a project filter
-does not bypass the fence.
+project; the error names that issue. `curved ready` includes the busy issue in
+its output. Release it with `release` or finish it; a project filter does not
+bypass the fence.
 
 #### no_ready_issue
 
@@ -2648,24 +2677,27 @@ rm -f /tmp/las190.env
 
 ### 20.3 Public human surface
 
-Seed a dedicated project through the deployed CLI so the browser starts from
-known queue state. Keep tokens in mode-600 env files, never in argv.
+Seed a dedicated project through the deployed database from the agent
+workstation, so the browser starts from known queue state. The image has no
+CLI, so these are the workstation's Rust binary over the tunnel: the `curved`
+wrapper loads the deployed `DATABASE_URL` and opens the tunnel, which means the
+seed writes the same database the public site serves. Keep tokens in mode-600
+env files, never in argv.
 
 ```sh
-# /tmp/las190-prod.env contains DATABASE_URL and CURVED_AGENT_TOKEN for the image.
-RUN="docker run --rm --network curved-prod_default \
-  --env-file /tmp/las190-prod.env curved:$SHA \
-  node src/composition/cli.ts"
-$RUN project add LAS190 "LAS-190 public acceptance" \
+# /tmp/las190-prod.env contains DATABASE_URL and CURVED_AGENT_TOKEN, mode 600.
+# The wrapper reads the deployed env; source this file with `set -a` only when
+# calling target/release/curved directly.
+curved project add LAS190 "LAS-190 public acceptance" \
   --summary "Live public acceptance of the deployed product" \
   --status in_progress --priority 2
-$RUN issue add LAS190 "Blocked for human unblock" --status todo --priority 1
-$RUN issue add LAS190 "In flight for the ready queue" --status todo --priority 2
-$RUN issue add LAS190 "Ready for the ready queue" --status todo --priority 3
-$RUN issue add LAS190 "Relation target for the detail view" --status todo --priority 4
-$RUN claim LAS190
-$RUN issue block LAS190-1 "waiting on credentials"
-$RUN claim LAS190
+curved issue add LAS190 "Blocked for human unblock" --status todo --priority 1
+curved issue add LAS190 "In flight for the ready queue" --status todo --priority 2
+curved issue add LAS190 "Ready for the ready queue" --status todo --priority 3
+curved issue add LAS190 "Relation target for the detail view" --status todo --priority 4
+curved claim LAS190
+curved issue block LAS190-1 "waiting on credentials"
+curved claim LAS190
 ```
 
 Label one issue through the human bearer so the board has a label chip before
@@ -2703,12 +2735,13 @@ Max-Age=2592000; Secure`, `/` sends
 only same-origin `/assets/*.woff2` fonts. The palette, fonts, and 900px
 breakpoint are unchanged from the local build.
 
-Clean up the proof state by releasing the agent claim and archiving the project.
-The issues, timeline, labels, and relation remain readable as evidence:
+Clean up the proof state from the workstation by releasing the agent claim and
+archiving the project. The issues, timeline, labels, and relation remain
+readable as evidence:
 
 ```sh
-$RUN release LAS190-2
-$RUN project archive LAS190
+curved release LAS190-2
+curved project archive LAS190
 ```
 
 ### 20.4 Exercise record

@@ -1,5 +1,5 @@
 //! `issue relate` and `issue unrelate`. Ported from `parseIssueRelateArgs` and
-//! the shared relate/unrelate dispatch block in `src/adapters/cli/cli.ts`.
+//! the shared relate/unrelate dispatch block in the retired TypeScript CLI.
 //!
 //! Entry points: [`run_relate`] and [`run_unrelate`], both
 //! `(rest, json, deps, runtime) -> CliResult<()>`.

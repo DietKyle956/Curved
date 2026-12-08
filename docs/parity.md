@@ -1,31 +1,32 @@
 # Parity harness
 
-The parity harness freezes the current Node implementation as the reference
-oracle for the Rust port described by the Rust rewrite migration and testing
-plan. The test code lives in `test/parity/`; every case drives a real entry point as a
-black box (a spawned CLI, an MCP stdio process, the HTTP server over a loopback
-port, or the in-process `createApp` handler) instead of calling application
-functions directly.
+The parity harness freezes the reference behavior for the Rust port described by
+the Rust rewrite migration and testing plan. The test code lives in
+`test/parity/`; every case drives a real entry point as a black box (a spawned
+CLI, an MCP stdio process, the HTTP server over a loopback port, or the
+in-process `createApp` handler) instead of calling application functions
+directly.
 
-While Node exists, the oracle is generated from it. After Node is retired, the
-checked-in goldens are the only regression oracle for those seams, so they are
-generated artifacts, reviewed like code, and never hand-written.
+The CLI corpus was recorded from the Node CLI before the Phase A cutover retired
+it, and is now frozen reference data replayed against the Rust `curved` binary.
+The MCP and HTTP corpora are still generated from Node while those seams remain
+Node. Goldens are reviewed like code and never hand-written.
 
 ## Evidence classes
 
-The harness records four kinds of evidence.
+The harness records three kinds of evidence.
 
 | Class | What is driven | What is compared |
 |---|---|---|
-| CLI transcripts | `runCli` in `test/parity/lib/command.ts` spawns the CLI with a fixed argv list, a throwaway `DATABASE_URL`, and a seeded agent token | argv, exit code, and normalized stdout and stderr, stored as exact strings; human output is byte-for-byte after `normalizeRawText` replaces only timestamps, tokens, and session cookies, while `--json` stdout is parsed through `normalizeJsonText` (object and array order preserved, two-space indent, trailing newline) and the resulting string is compared exactly, so field-order changes fail |
+| CLI transcripts | `runCli` in `test/parity/lib/command.ts` spawns the Rust `curved` binary (default `target/release/curved`, selected by `CURVED_CLI_BIN`) with a fixed argv list, a throwaway `DATABASE_URL`, and a seeded agent token | argv, exit code, and normalized stdout and stderr, stored as exact strings; human output is byte-for-byte after `normalizeRawText` replaces only timestamps, tokens, and session cookies, while `--json` stdout is parsed through `normalizeJsonText` (object and array order preserved, two-space indent, trailing newline) and the resulting string is compared exactly, so field-order changes fail |
 | MCP NDJSON | `runMcp` writes JSON-RPC lines to stdio, ends stdin, and splits stdout back into lines | one session record per scenario: the exact input lines, one canonical output line per response, normalized stderr, and the exit code; dynamic values are replaced; only the `tools/list` response has its keys, including the envelope, sorted recursively because that order is not semantic, every other line keeps its order, tool result text payloads keep their order, and error text is byte-for-byte |
 | HTTP fixtures | the `http` API cases use `startServer` to run the real server on a reserved loopback port; the `http` edge cases call `createApp` in-process against a temporary `web/dist`, and `captureResponse` records each response in both | request id, method, path, and auth lane plus status, allowlisted response headers, and the normalized JSON or text body, in request order |
-| Dual-database differential | the same scenario runs against two throwaway databases, each driven by one implementation (`CURVED_OTHER_CLI_*` selects the other binary) | status, headers, body, error code and message, and a final per-table state digest |
 
-The differential class is the live check during the transition; the golden
-classes are what survive it. Neither replaces real SQL: the invariants the
-product depends on are enforced in Postgres, so the harness never mocks the
-database layer.
+The golden classes are the guard. The dual-database differential retired with
+the Node CLI in Phase A, and the frozen CLI corpus replays the same contract
+through the Rust binary. Neither replaces real SQL: the invariants the product
+depends on are enforced in Postgres, so the harness never mocks the database
+layer.
 
 ## Golden layout
 
@@ -44,7 +45,6 @@ test/parity/
   mcp.test.ts
   http-api.test.ts
   http-edge.test.ts
-  differential.test.ts
   core.test.ts
   divergences.toml
 ```
@@ -72,11 +72,13 @@ escapes the golden root.
 
 ## Commands
 
-- `npm run parity` replays every case against the current implementation. This
-  is the gate; it never rewrites a file.
+- `npm run parity` replays every case against the current implementation: the
+  CLI corpus through the Rust binary, and the MCP and HTTP corpora through Node.
+  This is the gate; it never rewrites a file.
 - `npm run parity:generate` sets `PARITY_UPDATE=1` for the same run and
-  regenerates the goldens from the Node oracle. It exists only while Node is the
-  reference; it is deleted once the goldens are the sole oracle.
+  regenerates the MCP and HTTP goldens from the Node oracle. The CLI corpus is
+  frozen and the generator leaves `test/parity/golden/cli.json` untouched; the
+  generator is deleted once Node is retired.
 
 Both scripts run `node --test --test-concurrency=1 test/parity/*.test.ts`, so
 parity cases share one process order and one database server.
@@ -90,8 +92,9 @@ with an optional sanitized label appended. The helpers in
 start with `curved_parity_`, so the default `curved` and `curved_test`
 databases are never touched.
 
-- New databases are migrated with the reference runner unless a group asks for
-  an empty schema; the `migrate` CLI case does, so it can record the first run.
+- New databases are migrated with the Node migration runner unless a group asks
+  for an empty schema; the `migrate` CLI case does, so it can record the first
+  run.
 - `resetParityDatabase` truncates every public table except
   `schema_migrations` with `RESTART IDENTITY CASCADE`, so sequences restart and
   the migration ledger stays.
@@ -135,9 +138,8 @@ strings unless they use the small shape vocabulary (`<empty>`, `<help-output>`,
 `<applied-lines>`, `<version-list>`); those classes still pin the direction and
 the observable shape. Adding or widening an entry is a reviewed change, never a
 local escape hatch, and normalization is not a substitute for an entry. The CLI
-replay compares each case and field through this allowlist; the differential
-compares each step and the migration check exercises the standalone-runner
-entry directly.
+replay compares each case and field through this allowlist, and the migration
+case replays the `curved migrate` output.
 
 | Surface | Case | Difference | Authority |
 |---|---|---|---|
@@ -155,34 +157,43 @@ another build without changing test code:
 
 | Variable | Selects | Default |
 |---|---|---|
-| `CURVED_CLI_BIN`, `CURVED_CLI_ARGS` | the CLI binary and its leading argv | `node` and `src/composition/cli.ts` |
+| `CURVED_CLI_BIN`, `CURVED_CLI_ARGS` | the CLI binary and its leading argv | `target/release/curved` and empty argv |
 | `CURVED_MCP_BIN`, `CURVED_MCP_ARGS` | the MCP stdio binary and its leading argv | `node` and `src/composition/mcp.ts` |
 | `CURVED_SERVER_BIN`, `CURVED_SERVER_ARGS` | the HTTP server binary and its leading argv | `node` and `src/composition/server.ts` |
-| `CURVED_OTHER_CLI_BIN`, `CURVED_OTHER_CLI_ARGS` | the second implementation for the dual-database differential | unset |
 
 The `*_ARGS` values accept a JSON array of strings or a whitespace-separated
-list; an empty value falls back to the default argv. Child processes receive a
-minimal environment (process basics plus `DATABASE_URL`, the Curved tokens and
-WebAuthn settings, and caller overrides), and `PORT` is never inherited because
-the server helper reserves its own loopback port.
+list; an empty value falls back to the default argv. Unset `CURVED_CLI_ARGS`
+means empty leading argv, the Rust binary's calling convention, so
+`CURVED_CLI_BIN` alone replaces the binary and appends no retired entrypoint
+argument. The MCP and server selectors stay on their Node defaults until the
+Phase B slices that port them (MCP at B6). Child processes receive a minimal
+environment (process basics plus `DATABASE_URL`, the Curved tokens and WebAuthn
+settings, and caller overrides), and `PORT` is never inherited because the
+server helper reserves its own loopback port.
 
 ## CI gate and regeneration policy
 
 `.github/workflows/verify.yml` runs a `Parity` job on every push and pull
 request to `working` and `main`, with the same Postgres 18 service and
-`DATABASE_URL` / `TEST_DATABASE_URL` as the `Verify` job. It installs, builds
-`web/dist`, and runs `npm run parity`; `deploy` needs both jobs, so a red replay
-stops a promotion merge before it reaches the host. `working` branch protection
-requires both `Verify` and `Parity` (see `scripts/configure-github.sh`).
+`DATABASE_URL` / `TEST_DATABASE_URL` as the `Verify` job. It installs, builds the
+Rust CLI (`cargo build --release --locked --package curved`), builds `web/dist`,
+and runs `npm run parity` with `CURVED_CLI_BIN` pointing at
+`target/release/curved`; `deploy` needs both jobs, so a red replay stops a
+promotion merge before it reaches the host. `working` branch protection requires
+both `Verify` and `Parity` (see `scripts/configure-github.sh`).
 
-Regeneration follows the same review path as code:
+Regeneration follows the same review path as code, for the MCP and HTTP corpora
+that still come from Node:
 
 1. Change the contract and the corresponding Node behavior in one pull request.
 2. Run `npm run parity:generate` locally against the Node oracle and review the
-   golden diff. The generator is the only writer; never edit a golden by hand.
+   MCP and HTTP golden diff. The generator is the only writer; never edit a
+   golden by hand, and it never rewrites the frozen CLI corpus.
 3. Commit the regenerated goldens with the contract change. A golden change
    without a contract change is a defect, not an update.
 4. `npm run parity` must pass on the replay before the pull request merges.
 
-Once Node is retired, the goldens are immutable reference data: the replay is
-the whole gate, and no generator ships to rewrite them.
+The CLI goldens are immutable reference data now that the Node CLI is retired:
+the replay against the Rust binary is the whole guard for that surface, and no
+generator ships to rewrite `test/parity/golden/cli.json`. The MCP and HTTP
+corpora freeze the same way as their Phase B slices land.

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Baseline runner for curved: main guard setup, install, database, check, build.
-# scripts/clean-state.sh runs this with --no-install; the database step still runs.
+# Baseline runner for curved: main guard setup, install, rust build, database,
+# check, build. scripts/clean-state.sh runs this with --no-install; the rust
+# build and database steps still run.
 
 set -euo pipefail
 
 PROJECT_NAME="curved"
 INSTALL_CMD="npm install"
+RUST_BUILD_CMD="cargo build --workspace --release --locked"
 DATABASE_CMD="bash scripts/db.sh"
 CHECK_CMD="npm run check"
 BUILD_CMD="npm run build"
@@ -16,6 +18,9 @@ BASH_BIN="${BASH:-bash}"
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
+
+# Every child step (db.sh included) resolves the CLI through this variable.
+export CURVED_CLI_BIN="${CURVED_CLI_BIN:-$ROOT_DIR/target/release/curved}"
 
 NO_INSTALL=0
 
@@ -37,8 +42,10 @@ Usage:
   RUN_START_COMMAND=1 ./scripts/init.sh   Launch the start command after a green baseline.
 
 Before the steps, it points core.hooksPath at .githooks. Steps run in order:
-install, database, check, build. The database step runs even with
---no-install, since only dependency installation is skipped.
+install, rust build, database, check, build. The rust build and database steps
+run even with --no-install, since only dependency installation is skipped. The
+database step migrates through the Rust CLI at target/release/curved, which the
+rust build step produces.
 
 Options:
   --no-install   Skip dependency installation (used by scripts/clean-state.sh).
@@ -123,6 +130,12 @@ if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/n
   fi
 fi
 
+if ! command -v cargo >/dev/null 2>&1; then
+  printf '\nFAILED: cargo is not on PATH; the rust build step needs it.\n' >&2
+  printf 'Install a Rust toolchain (https://rustup.rs), then rerun ./scripts/init.sh.\n' >&2
+  exit 1
+fi
+
 say "Project: $PROJECT_NAME"
 say "Working directory: $PWD"
 say ""
@@ -136,6 +149,7 @@ else
   say "==> install: skipped (--no-install)"
 fi
 
+run_step "rust build" "$RUST_BUILD_CMD"
 run_step "database" "$DATABASE_CMD"
 run_step "check" "$CHECK_CMD"
 run_step "build" "$BUILD_CMD"

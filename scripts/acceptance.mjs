@@ -15,6 +15,8 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+/** The CLI legs drive the Rust binary, never the retired Node entry point. */
+const CLI_BIN = process.env.CURVED_CLI_BIN?.trim() || resolve(ROOT, "target/release/curved");
 const DEFAULT_DATABASE_URL = "postgres://curved:curved@127.0.0.1:55432/curved";
 const ADMIN_DATABASE = "postgres";
 const ACCEPTANCE_PREFIX = "curved_acceptance_";
@@ -402,7 +404,7 @@ function execCapture(file, args, options = {}) {
 }
 
 async function runCli(databaseUrl, args, token) {
-  return execCapture(process.execPath, ["src/composition/cli.ts", ...args], {
+  return execCapture(CLI_BIN, args, {
     env: {
       DATABASE_URL: databaseUrl,
       CURVED_AGENT_TOKEN: token ?? "",
@@ -3358,15 +3360,11 @@ async function main() {
         "interrupted by a signal while preparing the throwaway database",
       );
     }
-    const migrated = await execCapture(
-      process.execPath,
-      ["src/composition/migrate.ts"],
-      {
-        env: { DATABASE_URL: acceptanceUrl },
-        timeoutMs: 120_000,
-        echo: true,
-      },
-    );
+    const migrated = await execCapture(CLI_BIN, ["migrate"], {
+      env: { DATABASE_URL: acceptanceUrl },
+      timeoutMs: 120_000,
+      echo: true,
+    });
     assert(
       "database",
       migrated.code === 0,

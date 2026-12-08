@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
-import { COMMANDS, hasSubcommands } from "../src/adapters/cli/help.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 
@@ -68,13 +67,34 @@ function assertExactSet(
   }
 }
 
+/**
+ * The frozen CLI golden catalog is authoritative now that the TypeScript CLI is
+ * gone. A path is a leaf when no other catalog path extends it by a space.
+ */
+function cliLeafPaths(catalog: readonly string[]): string[] {
+  return catalog.filter(
+    (path) =>
+      path.length > 0 &&
+      !catalog.some((other) => other.startsWith(`${path} `)),
+  );
+}
+
 test("the capability matrix CLI table matches the help catalog", () => {
-  const leaves = COMMANDS.filter(
-    (command) => command.path.length > 0 && !hasSubcommands(command.path),
-  ).map((command) => command.path.join(" "));
+  const golden: Array<{ paths?: string[] }> = JSON.parse(
+    readRepoFile("test/parity/golden/cli.json"),
+  );
+  const catalog = golden[0]?.paths;
+  assert.ok(
+    catalog !== undefined && catalog.length > 0,
+    "frozen CLI golden catalog has no paths",
+  );
 
   const matrix = readRepoFile("docs/capability-matrix.md");
-  assertExactSet(sectionRows(matrix, "CLI commands"), leaves, "CLI commands");
+  assertExactSet(
+    sectionRows(matrix, "CLI commands"),
+    cliLeafPaths(catalog),
+    "CLI commands",
+  );
 });
 
 test("the capability matrix MCP table matches the registered tools", () => {
