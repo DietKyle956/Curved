@@ -4,15 +4,18 @@
 # then hands off to the Node orchestrator, which starts the mixed stack: the
 # Node app and the Rust `app-rs` beside it, both behind a plain-HTTP Caddy
 # imported from deploy/routes.caddy. Every HTTP leg enters through Caddy, so the
-# gate exercises the deployed routing: the GET read paths and the POST/DELETE
-# session routes default to the Rust service, and each reverted matcher
-# direction is checked too. With no `--reads-node`, no `--session-node`, and
-# neither `READS_UPSTREAM` nor `SESSION_UPSTREAM` set, this script runs the
-# orchestrator three times: the default run (browser leg included), then
-# `--session-node --skip-browser` (session matcher reverted, reads native), then
-# `--reads-node --skip-browser` (reads matcher reverted, session native). Any
-# explicit selection (`--reads-node`, `--session-node`, `READS_UPSTREAM`, or
-# `SESSION_UPSTREAM`) runs the gate once. Every leg runs against a throwaway
+# gate exercises the deployed routing: the GET read paths, the POST/DELETE
+# session routes, and the POST/PATCH/DELETE project and feature writes default
+# to the Rust service, and each reverted matcher direction is checked too. With
+# no `--reads-node`, no `--session-node`, no `--writes-node`, and none of
+# `READS_UPSTREAM`, `SESSION_UPSTREAM`, `WRITES_UPSTREAM` set, this script runs
+# orchestrator four times: the default run (browser leg included), then
+# `--session-node --skip-browser` (session matcher reverted, reads and writes
+# native), then `--writes-node --skip-browser` (writes matcher reverted, reads
+# and session native), then `--reads-node --skip-browser` (reads matcher
+# reverted, session and writes native). Any explicit selection (`--reads-node`,
+# `--session-node`, `--writes-node`, `READS_UPSTREAM`, `SESSION_UPSTREAM`, or
+# `WRITES_UPSTREAM`) runs the gate once. Every leg runs against a throwaway
 # database, so the local `curved` database rows are never touched:
 # Postgres is started without applying migrations to it (`db.sh --no-migrate`),
 # because the orchestrator migrates the throwaway database itself and captures
@@ -65,18 +68,21 @@ done
 explicit_direction=0
 for arg in "$@"; do
   case "$arg" in
-    --reads-node|--session-node) explicit_direction=1 ;;
+    --reads-node|--session-node|--writes-node) explicit_direction=1 ;;
   esac
 done
-if [ -n "${READS_UPSTREAM:-}" ] || [ -n "${SESSION_UPSTREAM:-}" ]; then
+if [ -n "${READS_UPSTREAM:-}" ] || [ -n "${SESSION_UPSTREAM:-}" ] \
+  || [ -n "${WRITES_UPSTREAM:-}" ]; then
   explicit_direction=1
 fi
 
 node scripts/acceptance.mjs "$@"
 
 if [ "$explicit_direction" -eq 0 ]; then
-  printf 'acceptance: re-running the gate with --session-node --skip-browser (session matcher reverted, reads native)\n'
+  printf 'acceptance: re-running the gate with --session-node --skip-browser (session matcher reverted, reads and writes native)\n'
   node scripts/acceptance.mjs --session-node --skip-browser
-  printf 'acceptance: re-running the gate with --reads-node --skip-browser (reads matcher reverted, session native)\n'
+  printf 'acceptance: re-running the gate with --writes-node --skip-browser (writes matcher reverted, reads and session native)\n'
+  node scripts/acceptance.mjs --writes-node --skip-browser
+  printf 'acceptance: re-running the gate with --reads-node --skip-browser (reads matcher reverted, session and writes native)\n'
   node scripts/acceptance.mjs --reads-node --skip-browser
 fi

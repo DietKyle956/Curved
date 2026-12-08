@@ -2,10 +2,11 @@
 // End-to-end acceptance gate for every non-browser entry point (LAS-155).
 // Plain Node ESM: one throwaway database, one mixed Node + Rust + Caddy stack,
 // one check table. Every HTTP leg enters through Caddy, so the gate exercises
-// the deployed routing; deploy/routes.caddy hands the GET read paths and the
-// POST/DELETE session routes to the Rust service by default, and
-// `--reads-node` (or READS_UPSTREAM) plus `--session-node` (or
-// SESSION_UPSTREAM) prove the same gate with Node owning either slice, so each
+// the deployed routing; deploy/routes.caddy hands the GET read paths, the
+// POST/DELETE session routes, and the POST/PATCH/DELETE project and feature
+// writes to the Rust service by default, and `--reads-node` (or
+// READS_UPSTREAM), `--session-node` (or SESSION_UPSTREAM), and `--writes-node`
+// (or WRITES_UPSTREAM) prove the same gate with Node owning any slice, so each
 // rollback direction stays verifiable independently.
 //
 // The gate never touches the default `curved` database's rows: it captures a
@@ -87,7 +88,7 @@ const OWNER_PROBE_PATH = "/__acceptance_owner_probe__";
  */
 const PALETTE_FILLER_ISSUES = 24;
 
-const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node]
+const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node] [--writes-node]
 
   --skip-browser   Skip the browser leg (scripts/acceptance-browser.mjs).
   --keep           Keep the throwaway database and print its name.
@@ -97,12 +98,17 @@ const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--r
   --session-node   Assert POST and DELETE /api/session are owned by the Node app
                    rather than the Rust app-rs, the same gate for a session
                    rollback. SESSION_UPSTREAM=app:4747 has the same effect.
+  --writes-node    Assert POST, PATCH, and DELETE on /api/projects and
+                   /api/projects/* are owned by the Node app rather than the
+                   Rust app-rs, the same gate for a project/feature writes
+                   rollback. WRITES_UPSTREAM=app:4747 has the same effect.
 
-scripts/acceptance.sh runs this file three times by default: the caller's flags
+scripts/acceptance.sh runs this file four times by default: the caller's flags
 (default route table), then --session-node --skip-browser, then
---reads-node --skip-browser, so each matcher direction is gated on its own.
-Passing --reads-node, --session-node, READS_UPSTREAM, or SESSION_UPSTREAM
-selects a single direction.
+--writes-node --skip-browser, then --reads-node --skip-browser, so each matcher
+direction is gated on its own. Passing --reads-node, --session-node,
+--writes-node, READS_UPSTREAM, SESSION_UPSTREAM, or WRITES_UPSTREAM selects a
+single direction.
 
 Legs: database, cli, mcp, server, http+sse, webhook, palette-seed, browser.
 `;
@@ -228,7 +234,13 @@ function withTimeout(promise, timeoutMs, leg, label) {
 }
 
 function parseArgs(argv) {
-  const options = { skipBrowser: false, keep: false, readsNode: false, sessionNode: false };
+  const options = {
+    skipBrowser: false,
+    keep: false,
+    readsNode: false,
+    sessionNode: false,
+    writesNode: false,
+  };
   for (const arg of argv) {
     if (arg === "--skip-browser") {
       options.skipBrowser = true;
@@ -244,6 +256,10 @@ function parseArgs(argv) {
     }
     if (arg === "--session-node") {
       options.sessionNode = true;
+      continue;
+    }
+    if (arg === "--writes-node") {
+      options.writesNode = true;
       continue;
     }
     if (arg === "--help" || arg === "-h") {
@@ -303,6 +319,17 @@ function resolveReadsOwner(options) {
  */
 function resolveSessionOwner(options) {
   return resolveOwner(options, "sessionNode", "SESSION_UPSTREAM");
+}
+
+/**
+ * The app that owns the project and feature write routes for this run.
+ * deploy/routes.caddy sends POST, PATCH, and DELETE on `/api/projects` and
+ * `/api/projects/*` to `{$WRITES_UPSTREAM}`, which defaults to the Rust
+ * service; `--writes-node` or `WRITES_UPSTREAM=app[:port]` proves the writes
+ * slice's rollback independently of the read and session routes.
+ */
+function resolveWritesOwner(options) {
+  return resolveOwner(options, "writesNode", "WRITES_UPSTREAM");
 }
 
 /** Reads a single key out of the repo `.env`, mimicking `loadConfig`. */
@@ -2186,11 +2213,12 @@ function removeCaddyContainer(name) {
  * Starts the mixed acceptance stack: the Node app, the Rust `app-rs` beside it,
  * and the pinned Caddy image in front, all sharing one throwaway database, one
  * UI token, and one WebAuthn origin (the Caddy port). Every HTTP leg enters
- * through Caddy, so the gate exercises the deployed routing; `readsOwner` and
- * `sessionOwner` select which app deploy/routes.caddy hands the read paths and
- * the POST/DELETE session routes to, independently of each other.
+ * through Caddy, so the gate exercises the deployed routing; `readsOwner`,
+ * `sessionOwner`, and `writesOwner` select which app deploy/routes.caddy hands
+ * the read paths, the POST/DELETE session routes, and the project/feature
+ * writes to, independently of each other.
  */
-async function startStack(databaseUrl, readsOwner, sessionOwner) {
+async function startStack(databaseUrl, readsOwner, sessionOwner, writesOwner) {
   const leg = "server";
   if (!existsSync(ROUTES_SNIPPET)) {
     throw new AcceptanceFailure(leg, `${ROUTES_SNIPPET} is missing`);
@@ -2200,6 +2228,8 @@ async function startStack(databaseUrl, readsOwner, sessionOwner) {
     readsOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const sessionUpstream =
     sessionOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
+  const writesUpstream =
+    writesOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const uiToken = `ui_${randomBytes(18).toString("base64url")}`;
   const webhookSecret = `whsec_${randomBytes(18).toString("base64url")}`;
   const sharedEnv = {
@@ -2279,6 +2309,8 @@ async function startStack(databaseUrl, readsOwner, sessionOwner) {
       `READS_UPSTREAM=${readsUpstream}`,
       "--env",
       `SESSION_UPSTREAM=${sessionUpstream}`,
+      "--env",
+      `WRITES_UPSTREAM=${writesUpstream}`,
       CADDY_IMAGE,
     ],
     env: sharedEnv,
@@ -2312,6 +2344,7 @@ async function startStack(databaseUrl, readsOwner, sessionOwner) {
     baseUrl,
     readsOwner,
     sessionOwner,
+    writesOwner,
     // Chromium treats `localhost` as a secure context, which WebAuthn requires.
     browserBaseUrl: `http://localhost:${caddyPort}`,
     logs: {
@@ -2440,7 +2473,8 @@ async function closeSseStream(state) {
 
 async function httpLeg(server, databaseUrl, alphaToken) {
   const leg = "http+sse";
-  const { baseUrl, uiToken, rsPort, logs, readsOwner, sessionOwner } = server;
+  const { baseUrl, uiToken, rsPort, logs, readsOwner, sessionOwner, writesOwner } =
+    server;
   const bearer = { authorization: `Bearer ${uiToken}` };
 
   const me = await fetch(`${baseUrl}/api/me`, {
@@ -2496,6 +2530,25 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       sessionOwnerName,
       sessionOtherLog,
       sessionOtherName,
+    );
+
+  // Project and feature writes follow the same rule: POST, PATCH, and DELETE
+  // on /api/projects and /api/projects/* are owned by `writesOwner` (app-rs
+  // unless `--writes-node` or WRITES_UPSTREAM points it at app), and every
+  // write family below gets its own line.
+  const writesNode = writesOwner === "app";
+  const writesOwnerLog = writesNode ? logs.node : logs.rs;
+  const writesOwnerName = writesNode ? "app" : "app-rs";
+  const writesOtherLog = writesNode ? logs.rs : logs.node;
+  const writesOtherName = writesNode ? "app-rs" : "app";
+  const assertWritesOwner = (expected) =>
+    assertOwner(
+      leg,
+      expected,
+      writesOwnerLog,
+      writesOwnerName,
+      writesOtherLog,
+      writesOtherName,
     );
 
   await assertReadsOwner("GET /api/me 200");
@@ -2681,6 +2734,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     featureProjectCreated.status === 201,
     `POST /api/projects ${featureProject} returned ${featureProjectCreated.status}: ${truncate(featureProjectCreated.raw)}`,
   );
+  await assertWritesOwner("POST /api/projects 201");
   const featureProjectId = featureProjectCreated.body?.project?.id;
   assert(
     leg,
@@ -2699,6 +2753,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     featureCreated.status === 201,
     `POST /api/projects/${featureProject}/features returned ${featureCreated.status}: ${truncate(featureCreated.raw)}`,
   );
+  await assertWritesOwner(`POST /api/projects/${featureProject}/features 201`);
   const createdFeature = featureCreated.body?.feature;
   assert(
     leg,
@@ -2790,6 +2845,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     featureMoved.status === 200,
     `PATCH /api/projects/${featureProject}/features/1 returned ${featureMoved.status}: ${truncate(featureMoved.raw)}`,
   );
+  await assertWritesOwner(`PATCH /api/projects/${featureProject}/features/1 200`);
   assert(
     leg,
     featureMoved.body?.feature?.status === "in_progress" &&
@@ -2821,6 +2877,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     agentFeature.status === 201,
     `POST /api/projects/${featureProject}/features (agent) returned ${agentFeature.status}: ${truncate(agentFeature.raw)}`,
   );
+  await assertWritesOwner(`POST /api/projects/${featureProject}/features 201`);
   assert(
     leg,
     agentFeature.body?.feature?.number === 2 &&
@@ -2840,6 +2897,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       agentFeatureMove.body?.error?.code === "forbidden_transition",
     `PATCH /api/projects/${featureProject}/features/2 (agent) returned ${agentFeatureMove.status}: ${truncate(agentFeatureMove.raw)}`,
   );
+  await assertWritesOwner(`PATCH /api/projects/${featureProject}/features/2 403`);
 
   const malformedFeatureNumber = await patchFeature(
     featureProject,
@@ -2852,6 +2910,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       malformedFeatureNumber.body?.error?.code === "not_found",
     `PATCH /api/projects/${featureProject}/features/abc returned ${malformedFeatureNumber.status}: ${truncate(malformedFeatureNumber.raw)}`,
   );
+  await assertWritesOwner(`PATCH /api/projects/${featureProject}/features/abc 404`);
 
   const illegalFeatureMove = await patchFeature(featureProject, 2, "done");
   assert(
@@ -2860,6 +2919,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       illegalFeatureMove.body?.error?.code === "illegal_transition",
     `PATCH /api/projects/${featureProject}/features/2 from planned to done returned ${illegalFeatureMove.status}: ${truncate(illegalFeatureMove.raw)}`,
   );
+  await assertWritesOwner(`PATCH /api/projects/${featureProject}/features/2 409`);
 
   const hierarchyProject = "HIE";
   const hierarchyProjectCreated = await createProject(hierarchyProject, "Hierarchy");
@@ -2868,6 +2928,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     hierarchyProjectCreated.status === 201,
     `POST /api/projects ${hierarchyProject} returned ${hierarchyProjectCreated.status}: ${truncate(hierarchyProjectCreated.raw)}`,
   );
+  await assertWritesOwner("POST /api/projects 201");
   const httpParent = await postIssue({
     project: hierarchyProject,
     title: "HTTP hierarchy parent",
@@ -2944,6 +3005,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     crossProjectCreated.status === 201,
     `POST /api/projects ${crossProject} returned ${crossProjectCreated.status}: ${truncate(crossProjectCreated.raw)}`,
   );
+  await assertWritesOwner("POST /api/projects 201");
   const crossProjectChild = await postIssue({
     project: crossProject,
     title: "Cross-project child",
@@ -3100,6 +3162,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       name: patchedProject?.name,
     })}`,
   );
+  await assertWritesOwner(`PATCH /api/projects/${PROJECT_KEY} 200`);
 
   const projectCreateResponse = await fetch(`${baseUrl}/api/projects`, {
     method: "POST",
@@ -3122,6 +3185,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       projectCreateBody?.project?.progress?.total === 0,
     `POST /api/projects returned ${JSON.stringify(truncate(JSON.stringify(projectCreateBody)))}`,
   );
+  await assertWritesOwner("POST /api/projects 201");
 
   const opsIssue = await runCli(databaseUrl, [
     "issue",
@@ -3154,6 +3218,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     typeof opsArchiveBody?.project?.archivedAt === "string",
     `PATCH /api/projects/OPS archivedAt was ${JSON.stringify(truncate(JSON.stringify(opsArchiveBody)))}`,
   );
+  await assertWritesOwner("PATCH /api/projects/OPS 200");
 
   const readyAllResponse = await fetch(`${baseUrl}/api/ready`, {
     headers: bearer,
@@ -3243,6 +3308,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     tempCreateResponse.status === 201,
     `POST /api/projects TMP returned ${tempCreateResponse.status}`,
   );
+  await assertWritesOwner("POST /api/projects 201");
   const tempIssue = await runCli(databaseUrl, ["issue", "add", "TMP", "Doomed task"]);
   assert(
     leg,
@@ -3255,6 +3321,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     tempFeature.status === 201 && tempFeature.body?.feature?.number === 1,
     `POST /api/projects/TMP/features returned ${tempFeature.status}: ${truncate(tempFeature.raw)}`,
   );
+  await assertWritesOwner("POST /api/projects/TMP/features 201");
 
   const tempDeleteResponse = await fetch(`${baseUrl}/api/projects/TMP`, {
     method: "DELETE",
@@ -3267,6 +3334,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     tempDeleteResponse.status === 204,
     `DELETE /api/projects/TMP returned ${tempDeleteResponse.status}`,
   );
+  await assertWritesOwner("DELETE /api/projects/TMP 204");
 
   const deletedProjectResponse = await fetch(`${baseUrl}/api/projects/TMP`, {
     headers: bearer,
@@ -3303,6 +3371,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     tempRecreateResponse.status === 201,
     `POST /api/projects TMP after delete returned ${tempRecreateResponse.status}`,
   );
+  await assertWritesOwner("POST /api/projects 201");
   const tempReDeleteResponse = await fetch(`${baseUrl}/api/projects/TMP`, {
     method: "DELETE",
     headers: { ...bearer, "content-type": "application/json" },
@@ -3314,6 +3383,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     tempReDeleteResponse.status === 204,
     `DELETE /api/projects/TMP again returned ${tempReDeleteResponse.status}`,
   );
+  await assertWritesOwner("DELETE /api/projects/TMP 204");
 
   // The SSE stream opened with `cookiePair` stays live through logout, so its
   // state is captured first and the cleanup below is still asserted.
@@ -3894,6 +3964,7 @@ async function main() {
   const options = parseArgs(process.argv.slice(2));
   const readsOwner = resolveReadsOwner(options);
   const sessionOwner = resolveSessionOwner(options);
+  const writesOwner = resolveWritesOwner(options);
   const defaultUrl = defaultDatabaseUrl();
   const databaseName = `${ACCEPTANCE_PREFIX}${process.pid}_${Math.floor(Date.now() / 1000)}`;
   if (!databaseName.startsWith(ACCEPTANCE_PREFIX)) {
@@ -3959,10 +4030,15 @@ async function main() {
 
     gate.currentLeg = "server";
     legChecks = checks;
-    const server = await startStack(acceptanceUrl, readsOwner, sessionOwner);
+    const server = await startStack(
+      acceptanceUrl,
+      readsOwner,
+      sessionOwner,
+      writesOwner,
+    );
     pass(
       "server",
-      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}`,
+      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}, writes on ${server.writesOwner}`,
     );
 
     gate.currentLeg = "http+sse";
@@ -3970,7 +4046,7 @@ async function main() {
     await httpLeg(server, acceptanceUrl, alphaToken);
     pass(
       "http+sse",
-      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, read-route ownership for every @reads family, session ownership and logout revocation`,
+      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, read-route ownership for every @reads family, session ownership, write-route ownership for every project/feature write, and logout revocation`,
     );
 
     gate.currentLeg = "webhook";

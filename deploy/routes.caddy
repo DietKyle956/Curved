@@ -16,6 +16,13 @@
 # (/api/session/passkey*) stay with the Node fallback until B10, as does every
 # other method on that path.
 #
+# B3: project and feature writes are served by the Rust service. POST on exactly
+# /api/projects, and POST, PATCH, and DELETE under /api/projects/*, go to
+# `WRITES_UPSTREAM`. GET on those paths still matches `@reads` above, so reads
+# keep the B1 owner. These writes are project create, patch, and delete plus
+# feature create and move; issue and claim writes, the agent flow, and the
+# webhook stay with the Node fallback.
+#
 # Reads are not tied to a file edit: READS_UPSTREAM defaults to the Rust
 # service, and pointing it back at Node reverts ownership in one command:
 #   READS_UPSTREAM=app:4747 docker compose -p curved-prod \
@@ -23,6 +30,10 @@
 #
 # Session ownership reverts the same way, independently of reads:
 #   SESSION_UPSTREAM=app:4747 docker compose -p curved-prod \
+#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+#
+# Project and feature write ownership reverts the same way again:
+#   WRITES_UPSTREAM=app:4747 docker compose -p curved-prod \
 #     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
 @reads {
 	method GET
@@ -39,6 +50,15 @@ handle @reads {
 }
 handle @session {
 	reverse_proxy {$SESSION_UPSTREAM:app-rs:4747}
+}
+
+# B3: project create/patch/delete and feature create/move; GET stays on @reads.
+@writes {
+	method POST PATCH DELETE
+	path /api/projects /api/projects/*
+}
+handle @writes {
+	reverse_proxy {$WRITES_UPSTREAM:app-rs:4747}
 }
 
 # B0 default: Node owns every request the matchers above do not claim.

@@ -187,24 +187,30 @@ async fn detail_routes_authenticate_before_the_method_switch() {
     let server = Server::start(&db);
     let human = bearer(UI_TOKEN);
 
-    // app.ts:550-553 (project detail) and app.ts:628-633 (issue detail) resolve
+    // app.ts:549-553 (project detail) and app.ts:628-633 (issue detail) resolve
     // the identity before the method switch, so a PATCH without credentials is
-    // a 401 rather than a route 404.
-    for path in ["/api/projects/TAC", "/api/issues/TAC-1"] {
-        assert_json(
-            &server.call("PATCH", path, None, None),
-            401,
-            &not_authenticated("authentication required"),
-        );
-        // With a valid human bearer the same PATCH is the constant route 404;
-        // a 405 with Allow would mean the method was checked first.
-        let response = server.call("PATCH", path, Some(&human), None);
-        assert!(
-            response.header("allow").is_none(),
-            "PATCH {path} carried an Allow header"
-        );
-        assert_json(&response, 404, &route_not_found());
-    }
+    // a 401 rather than a route 404. The project PATCH is a real write route
+    // now (covered by `http_project_writes.rs`); the issue PATCH still belongs
+    // to an unlanded slice.
+    assert_json(
+        &server.call("PATCH", "/api/projects/TAC", None, None),
+        401,
+        &not_authenticated("authentication required"),
+    );
+    let path = "/api/issues/TAC-1";
+    assert_json(
+        &server.call("PATCH", path, None, None),
+        401,
+        &not_authenticated("authentication required"),
+    );
+    // With a valid human bearer the same PATCH is the constant route 404;
+    // a 405 with Allow would mean the method was checked first.
+    let response = server.call("PATCH", path, Some(&human), None);
+    assert!(
+        response.header("allow").is_none(),
+        "PATCH {path} carried an Allow header"
+    );
+    assert_json(&response, 404, &route_not_found());
 
     drop(server);
     db.drop().await.expect("drop test database");

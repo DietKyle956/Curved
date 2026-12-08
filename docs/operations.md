@@ -69,8 +69,12 @@ healthy, then `caddy`. At B1 the route snippet has a `@reads` GET matcher for
 `/api/projects/*`, `/api/issues`, and `/api/issues/*`, proxied to
 `READS_UPSTREAM` (default `app-rs:4747`); B2 adds a `@session` matcher for
 `POST` and `DELETE /api/session`, proxied to `SESSION_UPSTREAM` (default
-`app-rs:4747`); and a bare fallback is proxied to
-`APP_UPSTREAM` (Node), so writes, the agent flow, the webhook,
+`app-rs:4747`); B3 adds a `@writes` matcher for `POST /api/projects` and
+`POST`, `PATCH`, and `DELETE` under `/api/projects/*`, proxied to
+`WRITES_UPSTREAM` (default `app-rs:4747`), which owns project create, patch,
+and delete plus feature create and move, while `GET` on those paths stays with
+`@reads`; and a bare fallback is proxied to
+`APP_UPSTREAM` (Node), so issue and claim writes, the agent flow, the webhook,
 `/api/events`, static assets, and the passkey routes other than availability,
 including the `/api/session/passkey*` routes until B10, stay on `app`. Only
 Caddy faces the network, and Postgres is reachable only from
@@ -147,10 +151,20 @@ Node server and `logs -f app-rs` the Rust one; swap in `db` or `caddy` for the
 others. Compose sets `CURVED_REQUEST_LOG=1` on both app services, so each
 request logs one plain line, `<METHOD> <path-without-query> <status>`, which the
 gates use to prove route ownership. `READS_UPSTREAM` names the app that serves
-the read matcher (default `app-rs:4747`) and `SESSION_UPSTREAM` the one that
-serves the session matcher (default `app-rs:4747`);
+the read matcher (default `app-rs:4747`), `SESSION_UPSTREAM` the one that
+serves the session matcher (default `app-rs:4747`), and `WRITES_UPSTREAM` the
+one that serves the project and feature write matcher (default
+`app-rs:4747`). Pointing a write upstream back at Node reverts that slice
+without touching the snippet:
+
+```sh
+WRITES_UPSTREAM=app:4747 docker compose -p curved-prod \
+  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+```
+
 `READS_UPSTREAM=app:4747 scripts/compose-smoke.sh`
-proves the read rollback direction with the same assertions. Postgres
+proves the read rollback direction with the same assertions. Reverting a single
+snippet restores Node ownership with no data action. Postgres
 binds only to
 `127.0.0.1:55432` on the host, so an agent on another machine reaches it through
 `deploy/agent-tunnel.sh`, which forwards local `127.0.0.1:55433` to that host
