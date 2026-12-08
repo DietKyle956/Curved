@@ -11,12 +11,17 @@
 //! The claim cases cover the HTTP edge only: success, `agent_busy`,
 //! `no_ready_issue`, project validation, the route-404-before-auth shape, and
 //! the per-agent/per-project fence with a second agent and a second project.
-//! The 50-round concurrent race stays in `cli_agent_claim.rs`.
+//! The 50-round concurrent race runs twice: here through the HTTP lane and in
+//! `cli_agent_claim.rs` through CLI processes.
 //!
 //! Timestamps are normalized to `<timestamp>` by [`http_support::assert_json`].
 
 mod http_support;
 
+use std::sync::Barrier;
+use std::thread;
+
+use curved_testing::TestDb;
 use http_support::*;
 use serde_json::{Value, json};
 
@@ -996,6 +1001,169 @@ async fn claims_next_pins_queue_errors_and_the_project_fence() {
         404,
         &not_found("project \"NOPE\" not found"),
     );
+
+    drop(server);
+    db.drop().await.expect("drop test database");
+}
+
+/// One round of the HTTP claim race: a fresh contested project, a fresh second
+/// project, and `agents.len()` simultaneous `POST /api/claims/next` calls at
+/// the contested one.
+///
+/// The claims leave from their own threads against [`agent_request_at`],
+/// because [`Server`] is not `Sync`; the barrier releases them together so the
+/// requests race the same way four `curved claim` processes would.
+async fn claim_race_round(db: &TestDb, port: u16, agents: &[(String, String)], round: usize) {
+    let contested = format!("R{round:02}");
+    let other = format!("S{round:02}");
+    db.seed_project(&contested, &contested)
+        .await
+        .expect("insert contested project");
+    let contested_id = db
+        .seed_issue(&contested, 1, "Contested")
+        .await
+        .expect("insert contested issue");
+    db.seed_project(&other, &other)
+        .await
+        .expect("insert second project");
+    db.seed_issue(&other, 1, "Second project")
+        .await
+        .expect("insert second issue");
+
+    let path = format!("/api/claims/next?project={contested}");
+    let barrier = Barrier::new(agents.len());
+    let responses = thread::scope(|scope| {
+        let handles = agents
+            .iter()
+            .enumerate()
+            .map(|(index, (_, token))| {
+                let barrier = &barrier;
+                let path = &path;
+                scope.spawn(move || {
+                    barrier.wait();
+                    (index, agent_request_at(port, token, "POST", path, "{}"))
+                })
+            })
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("claim thread"))
+            .collect::<Vec<_>>()
+    });
+
+    // Exactly one agent wins the queue; the other three find it empty. They
+    // never hold the contested project, so their loss is `no_ready_issue`,
+    // never `agent_busy`.
+    let mut winner = None;
+    for (index, response) in &responses {
+        let name = &agents[*index].0;
+        let body: Value = serde_json::from_str(&response.body)
+            .unwrap_or_else(|error| panic!("round {round}: {name} body is JSON: {error}"));
+        match response.status {
+            201 => {
+                assert!(winner.is_none(), "round {round}: more than one 201: {body}");
+                assert_eq!(
+                    body["issue"]["key"],
+                    format!("{contested}-1"),
+                    "round {round}: winner claimed key"
+                );
+                assert_eq!(
+                    body["issue"]["claimedBy"],
+                    name.as_str(),
+                    "round {round}: winner claimant"
+                );
+                winner = Some(*index);
+            }
+            409 => {
+                assert_eq!(
+                    body["error"]["code"], "no_ready_issue",
+                    "round {round}: loser {name} code: {body}"
+                );
+                assert_eq!(
+                    body["error"]["message"],
+                    format!("no ready issue is available for agent \"{name}\""),
+                    "round {round}: loser {name} message"
+                );
+            }
+            status => panic!("round {round}: agent {name} got {status}: {body}"),
+        }
+    }
+    let winner = winner.unwrap_or_else(|| panic!("round {round}: expected exactly one winner"));
+    let (winner_name, winner_token) = &agents[winner];
+
+    // Exactly one `claim` event exists for the contested issue, and the row
+    // points at the winner.
+    let claims = db
+        .claim_event_count(contested_id)
+        .await
+        .expect("count claim events");
+    assert_eq!(claims, 1, "round {round}: claim event count");
+
+    let (status, claimed_by) = db
+        .issue_state_by_id(contested_id)
+        .await
+        .expect("read contested issue");
+    assert_eq!(status, "in_progress", "round {round}: contested status");
+    assert_eq!(
+        claimed_by.as_deref(),
+        Some(winner_name.as_str()),
+        "round {round}: contested claimant"
+    );
+
+    // The fence is per agent and project: the winner cannot claim a second
+    // issue in the project it already holds, and the error names that issue.
+    let busy = agent_request_at(port, winner_token, "POST", &path, "{}");
+    let busy_body: Value = serde_json::from_str(&busy.body).expect("busy body is JSON");
+    assert_eq!(busy.status, 409, "round {round}: repeat claim status");
+    assert_eq!(
+        busy_body["error"]["code"], "agent_busy",
+        "round {round}: repeat claim code: {busy_body}"
+    );
+    assert_eq!(
+        busy_body["error"]["message"],
+        format!("agent \"{winner_name}\" already holds issue \"{contested}-1\""),
+        "round {round}: repeat claim message"
+    );
+
+    // A different project is still open to the same agent.
+    let claimed = agent_request_at(
+        port,
+        winner_token,
+        "POST",
+        &format!("/api/claims/next?project={other}"),
+        "{}",
+    );
+    let claimed_body: Value = serde_json::from_str(&claimed.body).expect("claim body is JSON");
+    assert_eq!(
+        claimed.status, 201,
+        "round {round}: winner claims another project: {claimed_body}"
+    );
+    assert_eq!(
+        claimed_body["issue"]["key"],
+        format!("{other}-1"),
+        "round {round}: second-project claim key"
+    );
+}
+
+#[tokio::test]
+async fn claim_race_50_rounds() {
+    const AGENTS: usize = 4;
+    const ROUNDS: usize = 50;
+
+    let db = fresh_db("http_agent_flow_claim_race").await;
+
+    let mut agents = Vec::with_capacity(AGENTS);
+    for index in 0..AGENTS {
+        let name = format!("racer{index}");
+        let token = db.seed_agent(&name).await.expect("seed race agent");
+        agents.push((name, token));
+    }
+
+    let server = Server::start(&db);
+    let port = server.port();
+    for round in 0..ROUNDS {
+        claim_race_round(&db, port, &agents, round).await;
+    }
 
     drop(server);
     db.drop().await.expect("drop test database");

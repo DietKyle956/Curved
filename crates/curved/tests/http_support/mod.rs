@@ -135,6 +135,11 @@ impl Server {
         self.request(method, path, &headers, None)
     }
 
+    /// The loopback port the child is listening on.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// Issues one request with explicit headers and an optional body.
     ///
     /// A `Content-Length` is added only when a body is supplied and the caller
@@ -147,51 +152,64 @@ impl Server {
         headers: &[(&str, &str)],
         body: Option<&[u8]>,
     ) -> HttpResponse {
-        let address = SocketAddr::from(([127, 0, 0, 1], self.port));
-        let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))
-            .expect("connect to the server");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("read timeout");
-        stream
-            .set_write_timeout(Some(Duration::from_secs(5)))
-            .expect("write timeout");
-
-        let mut request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n",
-            self.port
-        );
-        let mut has_content_length = false;
-        let mut has_transfer_encoding = false;
-        for (name, value) in headers {
-            if name.eq_ignore_ascii_case("content-length") {
-                has_content_length = true;
-            }
-            if name.eq_ignore_ascii_case("transfer-encoding") {
-                has_transfer_encoding = true;
-            }
-            request.push_str(&format!("{name}: {value}\r\n"));
-        }
-        if let Some(body) = body {
-            if !has_content_length && !has_transfer_encoding {
-                request.push_str(&format!("Content-Length: {}\r\n", body.len()));
-            }
-            request.push_str("\r\n");
-            stream
-                .write_all(request.as_bytes())
-                .expect("send the request head");
-            stream.write_all(body).expect("send the request body");
-        } else {
-            request.push_str("\r\n");
-            stream
-                .write_all(request.as_bytes())
-                .expect("send the request");
-        }
-
-        let mut bytes = Vec::new();
-        stream.read_to_end(&mut bytes).expect("read the response");
-        parse_response(bytes)
+        request_at(self.port, method, path, headers, body)
     }
+}
+
+/// Issues one request against a server known only by its port.
+///
+/// [`Server`] is not `Sync` (it owns the child and the stdout reader), so a
+/// test that fires requests from several threads captures [`Server::port`]
+/// and calls this function instead of [`Server::request`].
+pub fn request_at(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> HttpResponse {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))
+        .expect("connect to the server");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .expect("write timeout");
+
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    let mut has_content_length = false;
+    let mut has_transfer_encoding = false;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("content-length") {
+            has_content_length = true;
+        }
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            has_transfer_encoding = true;
+        }
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if let Some(body) = body {
+        if !has_content_length && !has_transfer_encoding {
+            request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        request.push_str("\r\n");
+        stream
+            .write_all(request.as_bytes())
+            .expect("send the request head");
+        stream.write_all(body).expect("send the request body");
+    } else {
+        request.push_str("\r\n");
+        stream
+            .write_all(request.as_bytes())
+            .expect("send the request");
+    }
+
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes).expect("read the response");
+    parse_response(bytes)
 }
 
 impl Drop for Server {
@@ -407,4 +425,26 @@ pub fn agent_call(
 ) -> HttpResponse {
     let authorization = bearer(token);
     send(server, method, path, Some(&authorization), Some(body))
+}
+
+/// [`agent_call`] for a server known only by its port, so several threads can
+/// act as agents at once without sharing the non-`Sync` [`Server`].
+pub fn agent_request_at(
+    port: u16,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> HttpResponse {
+    let authorization = bearer(token);
+    request_at(
+        port,
+        method,
+        path,
+        &[
+            ("Authorization", authorization.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        Some(body.as_bytes()),
+    )
 }
