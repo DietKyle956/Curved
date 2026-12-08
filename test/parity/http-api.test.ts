@@ -5,14 +5,19 @@ import { createPorts } from "../../src/adapters/postgres/ports.ts";
 import { createAgent } from "../../src/application/agents.ts";
 import { createIssue } from "../../src/application/issues.ts";
 import { createProject } from "../../src/application/projects.ts";
-import { startServer } from "./lib/command.ts";
+import {
+  rustServerCommand,
+  startServer,
+  type ServerHandle,
+} from "./lib/command.ts";
 import {
   resetParityDatabase,
   withParityDatabase,
 } from "./lib/db.ts";
-import { checkJsonGolden } from "./lib/golden.ts";
+import { checkJsonGolden, PARITY_UPDATE } from "./lib/golden.ts";
 import {
   captureResponse,
+  diff,
   type CapturedResponse,
 } from "./lib/normalize.ts";
 
@@ -36,17 +41,56 @@ interface IssueResponse {
   issue: { key: string; status: string };
 }
 
+interface ProjectListResponse {
+  projects: { key: string }[];
+}
+
 interface RawCall {
   captured: CapturedResponse;
   setCookie: string | null;
 }
 
 /**
+ * A read-cluster request: a GET whose path is owned by the native Rust service
+ * in the B1 slice. Everything else in the frozen dialogue still goes to Node.
+ * Keep this list in sync with the `@reads` matcher in `deploy/routes.caddy`.
+ */
+function isReadRequest(method: string, target: string): boolean {
+  if (method !== "GET") {
+    return false;
+  }
+  const path = target.split("?", 1)[0] ?? target;
+  return (
+    path === "/api/me" ||
+    path === "/api/ready" ||
+    path === "/api/passkeys/available" ||
+    path === "/api/projects" ||
+    path.startsWith("/api/projects/") ||
+    path === "/api/issues" ||
+    path.startsWith("/api/issues/")
+  );
+}
+
+interface ScenarioOptions {
+  /** Routes the read cluster to the Rust server; writes stay on Node. */
+  rustReads: boolean;
+}
+
+/** Reads a project list body's keys for archived-inclusion assertions. */
+function projectKeys(captured: CapturedResponse): string[] {
+  const parsed = JSON.parse(captured.body) as ProjectListResponse;
+  return parsed.projects.map((project) => project.key);
+}
+
+/**
  * One deterministic HTTP scenario against the real server and a parity
  * database. Every request's status, allowlisted headers, and normalized body
- * are recorded in order so the golden freezes the whole dialogue.
+ * are recorded in order so the golden freezes the whole dialogue. In
+ * read-slice mode the same dialogue runs with its GET read cluster served by
+ * the Rust binary while both processes share one throwaway database, so the
+ * writes that precede a read are visible to the native service.
  */
-test("http api parity scenario", async () => {
+async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
   await withParityDatabase(async (database) => {
     await resetParityDatabase(database);
 
@@ -80,18 +124,25 @@ test("http api parity scenario", async () => {
       await seedDb.close();
     }
 
-    const server = await startServer({
-      env: {
-        DATABASE_URL: database.url,
-        CURVED_UI_TOKEN: UI_TOKEN,
-        GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
-        COOKIE_SECURE: "false",
-      },
-    });
+    const serverEnv = {
+      DATABASE_URL: database.url,
+      CURVED_UI_TOKEN: UI_TOKEN,
+      GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
+      COOKIE_SECURE: "false",
+    };
+    const server = await startServer({ env: serverEnv });
 
+    let rustServer: ServerHandle | undefined;
     try {
+      if (options.rustReads) {
+        rustServer = await startServer({
+          env: serverEnv,
+          command: rustServerCommand(),
+        });
+      }
       const steps: Step[] = [];
       let cookiePair = "";
+      let rustRequests = 0;
 
       function authHeaders(lane: AuthLane): Record<string, string> {
         switch (lane) {
@@ -121,7 +172,14 @@ test("http api parity scenario", async () => {
           headers["content-type"] = "application/json";
           payload = JSON.stringify(body);
         }
-        const response = await fetch(`${server.baseUrl}${path}`, {
+        const target =
+          rustServer !== undefined && isReadRequest(method, path)
+            ? rustServer
+            : server;
+        if (target === rustServer) {
+          rustRequests += 1;
+        }
+        const response = await fetch(`${target.baseUrl}${path}`, {
           method,
           headers,
           body: payload,
@@ -160,6 +218,76 @@ test("http api parity scenario", async () => {
           expectedCode,
         );
         return captured;
+      }
+
+      /**
+       * Sends one request to a specific server without recording a golden
+       * step. Used for the direct Node-vs-Rust differential checks.
+       */
+      async function directCall(
+        target: ServerHandle,
+        method: string,
+        path: string,
+        lane: AuthLane,
+        body?: unknown,
+      ): Promise<CapturedResponse> {
+        const headers = authHeaders(lane);
+        let payload: string | undefined;
+        if (body !== undefined) {
+          headers["content-type"] = "application/json";
+          payload = JSON.stringify(body);
+        }
+        const response = await fetch(`${target.baseUrl}${path}`, {
+          method,
+          headers,
+          body: payload,
+        });
+        return captureResponse(response);
+      }
+
+      /** Runs one Node write through the real HTTP path with a status check. */
+      async function nodeWrite(
+        id: string,
+        method: string,
+        path: string,
+        lane: AuthLane,
+        body: unknown,
+        expectedStatus: number,
+      ): Promise<CapturedResponse> {
+        const captured = await directCall(server, method, path, lane, body);
+        assert.equal(
+          captured.status,
+          expectedStatus,
+          `${id}: expected status ${expectedStatus}`,
+        );
+        return captured;
+      }
+
+      /**
+       * Gets the same read from both servers and asserts normalized parity.
+       * Status, allowlisted headers, and the normalized JSON body must match;
+       * no golden file is consulted. Returns the Rust capture.
+       */
+      async function compareRead(
+        id: string,
+        path: string,
+        lane: AuthLane,
+      ): Promise<CapturedResponse> {
+        const rust = rustServer;
+        assert.ok(rust !== undefined, `${id}: the Rust server must be running`);
+        const [nodeCaptured, rustCaptured] = await Promise.all([
+          directCall(server, "GET", path, lane),
+          directCall(rust, "GET", path, lane),
+        ]);
+        assert.equal(rustCaptured.status, nodeCaptured.status, `${id}: status`);
+        assert.deepEqual(
+          rustCaptured.headers,
+          nodeCaptured.headers,
+          `${id}: headers`,
+        );
+        const difference = diff(nodeCaptured.body, rustCaptured.body);
+        assert.equal(difference, null, `${id}: body\n${difference}`);
+        return rustCaptured;
       }
 
       // Identity: human bearer, agent bearer, unauthenticated.
@@ -727,9 +855,99 @@ test("http api parity scenario", async () => {
         "illegal_transition",
       );
 
+      if (options.rustReads) {
+        // Direct Node-vs-Rust differential reads for cases the frozen golden
+        // does not cover. These never append steps and never touch a golden.
+        await compareRead(
+          "reads.passkeys.available",
+          "/api/passkeys/available",
+          "none",
+        );
+        await compareRead(
+          "reads.issues.status-todo",
+          "/api/issues?status=todo",
+          "human-bearer",
+        );
+        await compareRead(
+          "reads.features.status-planned",
+          "/api/projects/TAC/features?status=planned",
+          "human-bearer",
+        );
+        // TAC-4 carries the dialogue's labels and comment; TAC-1 carries its
+        // relation add and remove events.
+        await compareRead(
+          "reads.issues.detail-after-labels-comments",
+          "/api/issues/TAC-4",
+          "human-bearer",
+        );
+        await compareRead(
+          "reads.issues.detail-after-relations",
+          "/api/issues/TAC-1",
+          "human-bearer",
+        );
+
+        // Archived-project inclusion: create and archive a throwaway project
+        // through Node's write route, then read both servers.
+        await nodeWrite(
+          "reads.projects.archive.create",
+          "POST",
+          "/api/projects",
+          "human-bearer",
+          { key: "ARC", name: "Archive me" },
+          201,
+        );
+        await nodeWrite(
+          "reads.projects.archive.archive",
+          "PATCH",
+          "/api/projects/ARC",
+          "human-bearer",
+          { archived: true },
+          200,
+        );
+        const archivedView = await compareRead(
+          "reads.projects.include-archived",
+          "/api/projects?includeArchived=true",
+          "human-bearer",
+        );
+        const defaultView = await compareRead(
+          "reads.projects.default-after-archive",
+          "/api/projects",
+          "human-bearer",
+        );
+        assert.ok(
+          projectKeys(archivedView).includes("ARC"),
+          "includeArchived=true must list the archived project",
+        );
+        assert.ok(
+          !projectKeys(defaultView).includes("ARC"),
+          "the default project list must omit the archived project",
+        );
+
+        assert.ok(
+          rustRequests > 0,
+          "read slice replay must send at least one request to the Rust server",
+        );
+      }
       await checkJsonGolden("http-api.json", { requests: steps });
     } finally {
+      await rustServer?.close();
       await server.close();
     }
-  }, { label: "http_api" });
+  }, { label: options.rustReads ? "http_api_reads" : "http_api" });
+}
+
+test("http api parity scenario", async () => {
+  await runHttpApiScenario({ rustReads: false });
 });
+
+test(
+  "http api read slice parity",
+  {
+    skip: PARITY_UPDATE
+      ? "the golden is recorded from the Node oracle only"
+      : false,
+  },
+  async () => {
+    await runHttpApiScenario({ rustReads: true });
+  },
+);

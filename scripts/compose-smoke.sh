@@ -144,6 +144,17 @@ POSTGRES_PASSWORD="$(secret)" || fail "failed to generate the Postgres password"
 UI_TOKEN="$(secret)" || fail "failed to generate the UI token"
 WEBHOOK_SECRET="$(secret)" || fail "failed to generate the webhook secret"
 
+# Reads are a route-table slice, not a build: READS_UPSTREAM names the app that
+# serves the GET read paths in deploy/routes.caddy. The default is the Rust
+# service; `READS_UPSTREAM=app:4747 scripts/compose-smoke.sh` proves the
+# rollback direction with the same assertions.
+READS_UPSTREAM="${READS_UPSTREAM:-app-rs:4747}"
+case "$READS_UPSTREAM" in
+  app|app:*) READS_OWNER="app"; READS_OTHER="app-rs" ;;
+  app-rs|app-rs:*) READS_OWNER="app-rs"; READS_OTHER="app" ;;
+  *) fail "READS_UPSTREAM=${READS_UPSTREAM} names neither app nor app-rs" ;;
+esac
+
 cat > "$ENV_FILE" <<EOF
 POSTGRES_USER=$POSTGRES_USER
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
@@ -158,6 +169,7 @@ CURVED_DB_PORT=$DB_PORT
 CURVED_HTTP_PORT=$HTTP_PORT
 CURVED_HTTPS_PORT=$HTTPS_PORT
 CURVED_IMAGE=$SMOKE_IMAGE
+READS_UPSTREAM=$READS_UPSTREAM
 EOF
 chmod 600 "$ENV_FILE"
 
@@ -444,9 +456,54 @@ printf 'compose-smoke: PASS unsigned POST /webhooks/github is 401 through Caddy\
 
 # Both services log every served request as `<METHOD> <path> <status>` when
 # CURVED_REQUEST_LOG=1, so the log lines prove which process owns a route: the
-# fallback request above must show up only in app, and a direct request to the
-# Rust service must show up only in app-rs.
+# read paths belong to READS_UPSTREAM's app, the fallback request above must
+# show up only in app, and a direct request to the Rust service must show up
+# only in app-rs.
 printf 'compose-smoke: checking request ownership between app and app-rs\n'
+
+# Prints the owning service's log tail and fails when `expected` is missing
+# from it, then fails when the other service logged the same line.
+assert_read_owner() {
+  local expected="$1"
+  local logged=0
+  for _ in $(seq 1 10); do
+    if "${COMPOSE[@]}" logs --no-log-prefix "$READS_OWNER" 2>/dev/null \
+      | grep -Fq "$expected"; then
+      logged=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$logged" -ne 1 ]; then
+    printf 'compose-smoke: %s log tail follows\n' "$READS_OWNER" >&2
+    "${COMPOSE[@]}" logs --tail=40 "$READS_OWNER" >&2 || true
+    fail "$READS_OWNER did not log the read request as '$expected'"
+  fi
+  if "${COMPOSE[@]}" logs --no-log-prefix "$READS_OTHER" 2>/dev/null \
+    | grep -Fq "$expected"; then
+    fail "$READS_OTHER logged '$expected', which $READS_OWNER should own"
+  fi
+}
+
+# /api/me rather than /api/projects: app's own healthcheck polls /api/projects,
+# so that line would appear in app's log even when reads are app-rs's. The
+# bearer is the one credential both services share at B1.
+status="$(tls_status -H "Authorization: Bearer $UI_TOKEN" "$base_url/api/me" || true)"
+[ "$status" = "200" ] || fail "GET /api/me returned ${status:-nothing} (expected 200)"
+
+# GET /api/projects/SMK is the project-detail shape; the /api/projects list is
+# still avoided because the app healthcheck polls it. /api/ready and
+# /api/issues/SMK-1 were already requested above, and both services drop the
+# query string, so /api/ready?project=SMK logs as `/api/ready`.
+status="$(tls_status -H "Cookie: $cookie_pair" "$base_url/api/projects/SMK" || true)"
+[ "$status" = "200" ] || fail "GET /api/projects/SMK returned ${status:-nothing} (expected 200)"
+
+assert_read_owner 'GET /api/me 200'
+assert_read_owner 'GET /api/projects/SMK 200'
+assert_read_owner 'GET /api/ready 200'
+assert_read_owner 'GET /api/issues/SMK-1 200'
+printf 'compose-smoke: PASS GET /api/me, /api/projects/SMK, /api/ready, and /api/issues/SMK-1 are served only by %s (READS_UPSTREAM)\n' \
+  "$READS_OWNER"
 app_logged=0
 for _ in $(seq 1 10); do
   if "${COMPOSE[@]}" logs --no-log-prefix app 2>/dev/null \

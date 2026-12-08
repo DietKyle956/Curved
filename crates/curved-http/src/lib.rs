@@ -1,10 +1,13 @@
-//! HTTP surface for Curved: the axum application, the 404 fallback, request
-//! logging, and the graceful-shutdown serve loop.
+//! HTTP surface for Curved: the axum application, request authentication, the
+//! Node error contract, request logging, and the graceful-shutdown serve loop.
 //!
-//! B0 answers every request 404 and exposes no API routes. Auth, webhooks, SSE,
-//! and static assets are adopted from the workspace pin table as their slices
-//! land.
+//! B1 moves the native read routes behind Caddy. Every unknown path and method
+//! stays on the constant JSON 404; auth, webhooks, SSE, and static assets are
+//! adopted from the workspace pin table as their slices land.
 
 pub mod app;
+pub mod auth;
+pub mod error;
+pub mod routes;
 
-pub use app::{create_app, serve};
+pub use app::{AppState, create_app, serve};
