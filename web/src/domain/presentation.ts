@@ -1,5 +1,5 @@
-import type { FeatureStatus } from "../../../src/domain/features.ts";
-import { PROJECT_STATUSES, STATUSES } from "../../../src/domain/status.ts";
+import type { FeatureStatus } from "./contract.generated.ts";
+import { PROJECT_STATUSES, STATUSES } from "./contract.generated.ts";
 import type {
   EventKind,
   Issue,

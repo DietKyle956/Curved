@@ -119,7 +119,7 @@ test("web application code may not import an adapter", async () => {
   );
 });
 
-test("web domain code may only import the backend status contract", async () => {
+test("web domain code may not import any backend module", async () => {
   await withFixture(
     {
       "web/src/domain/bad.ts":
@@ -134,15 +134,48 @@ test("web domain code may only import the backend status contract", async () => 
   );
 });
 
-test("web domain code may import the backend project-key module", async () => {
+test("web domain code may not import the backend project-key module either", async () => {
   await withFixture(
     {
-      "web/src/domain/good.ts":
+      "web/src/domain/bad-key.ts":
         'import { PROJECT_KEY_PATTERN } from "../../../src/domain/keys.ts";\nexport const pattern = PROJECT_KEY_PATTERN;\n',
     },
     async (root) => {
       const result = await runChecker(root);
-      assert.equal(result.code, 0);
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, /web\/src\/domain\/bad-key\.ts/);
+      assert.match(result.stderr, /web-backend-import/);
+    },
+  );
+});
+
+test("web domain code may not redeclare a contract symbol", async () => {
+  await withFixture(
+    {
+      "web/src/domain/contract.generated.ts":
+        'export const STATUSES = ["backlog"] as const;\n',
+      "web/src/domain/redeclare.ts":
+        'export const STATUSES = ["backlog"] as const;\n',
+    },
+    async (root) => {
+      const result = await runChecker(root);
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, /web\/src\/domain\/redeclare\.ts/);
+      assert.match(result.stderr, /web-contract-declaration/);
+      assert.doesNotMatch(result.stderr, /contract\.generated\.ts/);
+    },
+  );
+});
+
+test("web domain code may re-export a contract symbol", async () => {
+  await withFixture(
+    {
+      "web/src/domain/reexport.ts":
+        'export type { Status } from "./contract.generated.ts";\n',
+    },
+    async (root) => {
+      const result = await runChecker(root);
+      assert.equal(result.code, 0, result.stderr);
       assert.match(result.stdout, /architecture: ok/);
     },
   );

@@ -1,11 +1,11 @@
-import type { FeatureStatus } from "../../../src/domain/features.ts";
 import type {
   ActorType,
   EventKind,
+  FeatureStatus,
   Priority,
   ProjectStatus,
   Status,
-} from "../../../src/domain/status.ts";
+} from "./contract.generated.ts";
 
 export type { ActorType, EventKind, FeatureStatus, Priority, ProjectStatus, Status };
 

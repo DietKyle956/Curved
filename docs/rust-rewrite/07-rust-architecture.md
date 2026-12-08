@@ -271,9 +271,9 @@ an external dependency is outside the allowlist (`tokio` in domain, `axum` in
 application), or (c) the binary depends on anything but composition, or an
 adapter depends on composition, the binary, or a peer outside `http -> github`.
 `crypto` is the shared leaf utility any adapter may use, the equivalent of the
-root-level `src/adapters/*.ts` escape hatch (`ARCH.md:680-684`). Fixture crates
+root-level `src/adapters/*.ts` escape hatch (`ARCH.md:689-691`). Fixture crates
 must fail for domain -> application, application -> postgres, postgres -> http,
-http -> postgres, mcp -> cli, and domain + `tokio`, replacing the five failing
+http -> postgres, mcp -> cli, and domain + `tokio`, replacing the seven failing
 trees in `test/architecture.test.ts`. The checker also fails closed when any
 required member crate (the ten library crates, `curved-testing`, `curved`, and
 `xtask`) is missing from `cargo metadata`, so deleting a member cannot make
@@ -286,29 +286,31 @@ The `rust` job in `.github/workflows/verify.yml` runs `cargo fmt --all
 arch`, `cargo test --workspace -- --test-threads=1`, and `cargo build
 --workspace --release`, with no Node setup. DB-backed tests run against a
 `postgres:18-alpine` service on `55432` with the same `DATABASE_URL` and
-`TEST_DATABASE_URL` pair the `verify` job uses. `cargo xtask contract --check`
-lands with the generated web contract slice and `cargo deny check advisories
-bans licenses sources` with the dependency-policy slice, so neither is claimed
-as running today. Keep the web job: `npm ci`, web typecheck, `npm run
-build:web`, updated web-only `scripts/check-architecture.mjs`, web-only Node
-tests.
+`TEST_DATABASE_URL` pair the `verify` job uses. The `rust` job also runs `cargo
+xtask contract --check`, the drift gate over the generated web contract.
+`cargo deny check advisories bans licenses sources` lands with the
+dependency-policy slice and is not running today. Keep the web job: `npm ci`,
+web typecheck, `npm run build:web`, updated web-only
+`scripts/check-architecture.mjs`, web-only Node tests.
 
 ### 5.3 Web boundary
 
-The SPA imports exactly three backend modules today:
-`web/src/domain/types.ts:1-8` and `presentation.ts:1-2` import
-`src/domain/status.ts`/`features.ts`, and `project-key.ts:1` imports `keys.ts`
-(`ARCH.md:194-202`). Rust becomes the source of truth: `cargo xtask contract`
-emits `web/src/domain/contract.generated.ts` with the shared status, project
-status, priority, event-kind, actor-type, feature-status enums and
-`PROJECT_KEY_PATTERN`. Only those three files change imports; `project-key.ts`
-keeps `isProjectKey` and sources the pattern from the generated module. The file
-is checked in so Vite and the Docker web stage need no Rust toolchain; `--check`
+The SPA imports no backend module: `web/src/domain/types.ts`,
+`presentation.ts`, and `project-key.ts` now import
+`web/src/domain/contract.generated.ts`, the checked-in module `cargo xtask
+contract` emits from the domain with the shared status, project status,
+priority, event-kind, actor-type, feature-status enums and
+`PROJECT_KEY_PATTERN`. Rust is the source of truth; `project-key.ts` keeps
+`isProjectKey` and sources the pattern from the generated module. The file is
+checked in so Vite and the Docker web stage need no Rust toolchain; `--check`
 fails on any drift. API payload types stay hand-written in
 `web/src/domain/types.ts` and are pinned by HTTP tests; full schema generation is
-out of scope. `scripts/check-architecture.mjs` drops `web-backend-import` and
-adds: no `web/src/**` import outside `web/src`, and the generated contract is
-the only place declaring the shared enums or key pattern.
+out of scope. `scripts/check-architecture.mjs` keeps the `web-backend-import`
+rule name and tightens it to forbid every backend `src/` module (no
+exceptions), leaving the generated contract as the only declaration site for the
+shared enums and key pattern. The same checker also rejects a redeclaration of
+those shared symbols outside the generated module (rule
+`web-contract-declaration`).
 
 ### 5.4 Scaffolded operational subcommand contracts
 
