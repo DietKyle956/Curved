@@ -173,6 +173,11 @@ jobs:
       - name: Release build
         run: cargo build --workspace --release
 
+      # The embedded SPA is only reachable from a release build, so the
+      # release-only static tests run here with the `web/dist` built above.
+      - name: Release static tests
+        run: cargo test --release -p curved --test http_static -- --test-threads=1
+
   # The frozen-oracle gate: `parity` replays the checked-in Node golden
   # transcripts and fixtures black-box through the CLI, MCP, and HTTP seams.
   # It shares the Postgres service shape and env with `verify`, and it is a

@@ -42,14 +42,22 @@ and unblock are native. B5 adds the agent flow: `@agent_flow` sends `POST` on
 block, release, and claim-next are native. B7 adds the `@webhook` matcher, which
 sends `POST` on exactly `/webhooks/github` to
 `{$WEBHOOK_UPSTREAM:app-rs:4747}`, so the GitHub webhook is native while every
-other method on that path and the trailing-slash form `/webhooks/github/` keep
-the fallback owner. B8 adds the `@events` matcher, which sends `GET` on exactly
+other method on that path keeps the fallback owner; the trailing-slash form
+`/webhooks/github/` is not the webhook route, so its `POST` keeps the fallback
+and its `GET`/`HEAD` belongs to the B9 static slice. B8 adds the `@events`
+matcher, which sends `GET` on exactly
 `/api/events` to `{$EVENTS_UPSTREAM:app-rs:4747}` with `flush_interval -1`, so
 the server-sent event stream is native while every other method on that path
-and the trailing-slash form `/api/events/` keep the fallback owner. The bare
-fallback sends everything else to `{$APP_UPSTREAM:app:4747}`: Node still owns
-static assets and the passkey routes other than availability, including
-`/api/session/passkey*`. The native side is the
+keeps the fallback owner; the trailing-slash form `/api/events/` is not the
+event route, so its `GET`/`HEAD` belongs to the B9 static slice. B9 adds the
+`@static` matcher, which sends `GET` and `HEAD` on every path outside `/api`,
+`/api/*`, and the exact `/webhooks/github` to
+`{$STATIC_UPSTREAM:app-rs:4747}`, so the SPA shell and static assets are native,
+served by `crates/curved-http/src/spa.rs` from `CURVED_WEB_DIST`, a debug-build
+`web/dist`, or the `web/dist` embedded in a release build by
+`crates/curved-http/build.rs`. The bare fallback sends everything else to
+`{$APP_UPSTREAM:app:4747}`: Node still owns the passkey routes other than
+availability, including `/api/session/passkey*`. The native side is the
 `curved-http` crate: `crates/curved-http/src/app.rs` is the dispatcher, and the
 project, feature, issue write, and agent-flow handlers live in
 `crates/curved-http/src/routes/projects.rs`,
@@ -65,9 +73,10 @@ slice: `READS_UPSTREAM=app:4747` reverts reads, `SESSION_UPSTREAM=app:4747`
 reverts session create and logout, `WRITES_UPSTREAM=app:4747` reverts
 project and feature writes, `ISSUES_UPSTREAM=app:4747` reverts issue create,
 patch, label replacement, and unblock, `AGENT_UPSTREAM=app:4747` reverts the
-agent flow, `WEBHOOK_UPSTREAM=app:4747` reverts the GitHub webhook, and
-`EVENTS_UPSTREAM=app:4747` reverts the event stream, each in the environment or
-`deploy/.env`.
+agent flow, `WEBHOOK_UPSTREAM=app:4747` reverts the GitHub webhook,
+`EVENTS_UPSTREAM=app:4747` reverts the event stream, and
+`STATIC_UPSTREAM=app:4747` reverts the SPA shell and static assets, each in the
+environment or `deploy/.env`.
 Schema setup belongs to the Rust workspace:
 `crates/curved-postgres/src/migrate.rs` owns the embedded runner, the
 `schema_migrations` ledger SQL, and `MIGRATION_LOCK_KEY`, and

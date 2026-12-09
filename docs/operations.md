@@ -88,12 +88,15 @@ B5 adds the agent flow: `@agent_flow` (`POST` on
 which owns transition, comments, relation add/remove, block, release, and
 claim-next; B7 adds a `@webhook` matcher for `POST` on exactly
 `/webhooks/github`, proxied to `WEBHOOK_UPSTREAM` (default `app-rs:4747`), so
-the GitHub webhook is native while every other method on that path and the
-trailing-slash form stay with the fallback; B8 adds an `@events` matcher for
+the GitHub webhook is native while every other method on that path keeps the
+fallback owner, and the trailing-slash form `/webhooks/github/` is not the
+webhook route (its `POST` keeps the fallback, its `GET`/`HEAD` belongs to the
+static slice); B8 adds an `@events` matcher for
 `GET` on exactly `/api/events`, proxied to `EVENTS_UPSTREAM` (default
 `app-rs:4747`) with `flush_interval -1`, so the server-sent event stream is
-native while every other method on that path and the trailing-slash form stay
-with the fallback; B9 adds an `@static` matcher for `GET` and `HEAD` on every
+native while every other method on that path keeps the fallback owner, and the
+trailing-slash form `/api/events/` is not the event route (its `GET`/`HEAD`
+belongs to the static slice); B9 adds an `@static` matcher for `GET` and `HEAD` on every
 path outside `/api`, `/api/*`, and the exact `/webhooks/github`, proxied to
 `STATIC_UPSTREAM` (default `app-rs:4747`), so the SPA shell and assets are
 native while non-GET/HEAD methods and the API and webhook branches keep their
@@ -218,8 +221,9 @@ WEBHOOK_UPSTREAM=app:4747 docker compose -p curved-prod \
   --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
 ```
 
-Only `POST` on the exact path moves with this knob; `/webhooks/github/` and
-non-POST methods stay on the Node fallback.
+Only `POST` on the exact path moves with this knob; the non-POST exact-path
+request and the trailing-slash `POST` stay on the Node fallback. A `GET` or
+`HEAD` of `/webhooks/github/` belongs to the static slice instead.
 
 Event-stream ownership reverts independently as well:
 
@@ -228,8 +232,9 @@ EVENTS_UPSTREAM=app:4747 docker compose -p curved-prod \
   --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
 ```
 
-Only `GET` on the exact path moves with this knob; `/api/events/` and non-GET
-methods stay on the Node fallback.
+Only `GET` on the exact path moves with this knob; non-GET exact-path requests
+stay on the Node fallback. A `GET` or `HEAD` of `/api/events/` belongs to the
+static slice instead.
 
 `READS_UPSTREAM=app:4747 scripts/compose-smoke.sh`
 proves the read rollback direction with the same assertions. Reverting a single

@@ -227,6 +227,8 @@ async fn rejects_unsafe_paths_with_plain_text_404() {
 
     for path in [
         "/%2e%2e%2fpackage.json",
+        "/a/../package.json",
+        "/./index.html",
         "/assets/app%00.js",
         "/assets/app%5C.js",
     ] {

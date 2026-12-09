@@ -15,7 +15,8 @@ goldens stay Node-recorded, but is also replayed with the B1 read cluster, the
 B2 session slice, the B3 project and feature write slice, the B4 issue write
 slice, the B5 agent flow (issue transition, comments, relations, block, release,
 and claim-next), and the B7 GitHub webhook (signed deliveries served by Rust,
-with the trailing-slash and non-POST forms staying on Node, see
+with the non-POST exact path and the trailing-slash `POST` staying on Node; a
+`GET`/`HEAD` of the trailing-slash form belongs to the B9 static slice, see
 [Mixed-owner replay](#mixed-owner-replay)). The B9 static SPA is served
 natively for top-level `GET`/`HEAD` outside the API and webhook branches;
 `http-edge.test.ts` records the static cases from Node into `http-edge.json`
@@ -188,10 +189,12 @@ oracle alone.
   and DELETE shapes.
 - The B7 GitHub webhook slice follows the same rule: `POST /webhooks/github` is
   Rust-owned by the `@webhook` matcher on the exact path, which routes to
-  `WEBHOOK_UPSTREAM` (default `app-rs:4747`); the trailing-slash form
-  `/webhooks/github/` stays on Node because the matcher is an exact path match,
-  the non-POST form stays on Node too, because the matcher is method-scoped;
-  Rust's own non-POST route 404 is covered directly in
+  `WEBHOOK_UPSTREAM` (default `app-rs:4747`); the mixed-owner replay keeps the
+  trailing-slash `/webhooks/github/` and the non-POST form on Node because it
+  models only the API matchers, while the deployed table gives a `GET`/`HEAD` of
+  the trailing-slash form to the B9 static slice and keeps its `POST` on Node.
+  The non-POST exact path stays on Node too, because the webhook matcher is
+  method-scoped; Rust's own non-POST route 404 is covered directly in
   `crates/curved/tests/http_webhook.rs`, and `--webhook-node` (or
   `WEBHOOK_UPSTREAM=app:4747`) reverts the slice to the Node fallback. The
   dialogue sends an unsigned and a wrong-signature delivery (401), a correctly

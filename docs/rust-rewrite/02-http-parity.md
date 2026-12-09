@@ -203,7 +203,8 @@ reference.
 Only reachable from top-level GET/HEAD; `/api` and exact webhook path are excluded. Decode pathname;
 decode failure, NUL, or backslash -> 404 `text/plain; charset=utf-8` `"Not found\n"`. Split on `/`,
 drop empties, reject any `.`/`..` -> same 404. Resolve under `webDistDir` (default `<cwd>/web/dist`,
-`app.ts:305`); any read failure, directory, permission error, or root-escape check falls back to
+`app.ts:305`); unsafe decoded paths are rejected before resolution, and any read
+failure, directory, or permission error falls back to
 `index.html`; if that also fails -> 503 `text/plain; charset=utf-8`, `cache-control: no-store`, body
 `"The web UI is not built: web/dist/index.html is missing. Run `npm run build` to build the web UI into web/dist.\n"`.
 Success: 200, explicit `content-length`, MIME map (`.html`/`.js`/`.css` with `charset=utf-8`, `.svg`,
