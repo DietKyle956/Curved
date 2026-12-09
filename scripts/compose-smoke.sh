@@ -4,8 +4,9 @@
 # as an isolated compose project, and assert the deployment contract end to end
 # over TLS. Migrations run once through `/curved migrate` before either app
 # starts, and route ownership (the read paths, POST/DELETE /api/session, the
-# project/feature writes, the issue create/patch/label/unblock writes, and the
-# B5 agent flow) is read from the two services' request logs. The gate then
+# project/feature writes, the issue create/patch/label/unblock writes, the B5
+# agent flow, and the B7 GitHub webhook) is read from the two services' request
+# logs, with a webhook upstream flip/recreate round trip. The gate then
 # takes a nightly backup set through deploy/backup.sh and restores it through
 # deploy/restore.sh (Postgres into a drill database, Caddy in place).
 # The stack and its volumes are always removed; the smoke image is removed
@@ -39,10 +40,10 @@ as a throwaway compose project with a random UI token, random Postgres and
 webhook secrets, and free host ports, then verifies the stack through Caddy
 over TLS: the HTTP to HTTPS redirect, the SPA shell, compression of the JS
 bundle, the HSTS toggle, the token boundary, the Secure session cookie, the
-issue lifecycle, SSE frames, the GitHub webhook route, the published ports,
-and the backup and restore path (a nightly set taken with deploy/backup.sh,
-verified, restored into a drill Postgres database, and restored in place for
-Caddy).
+issue lifecycle, SSE frames, the GitHub webhook route and its exact-path
+ownership flip, the published ports, and the backup and restore path (a
+nightly set taken with deploy/backup.sh, verified, restored into a drill
+Postgres database, and restored in place for Caddy).
 
   --keep     Keep the built smoke image (tag: curved:compose-smoke). The
              stack and its volumes are still removed.
@@ -203,6 +204,19 @@ case "$AGENT_UPSTREAM" in
   *) fail "AGENT_UPSTREAM=${AGENT_UPSTREAM} names neither app nor app-rs" ;;
 esac
 
+# The B7 GitHub webhook is a sixth route-table slice: WEBHOOK_UPSTREAM names
+# the app that serves POST on exactly /webhooks/github. It defaults to the Rust
+# service; every other method on that path and the trailing-slash form stay on
+# the Node fallback. The gate flips this one at runtime (see the webhook
+# ownership leg) to prove both directions with the same stack.
+WEBHOOK_UPSTREAM="${WEBHOOK_UPSTREAM:-app-rs:4747}"
+case "$WEBHOOK_UPSTREAM" in
+  app|app:*) WEBHOOK_OWNER="app"; WEBHOOK_OTHER="app-rs" ;;
+  app-rs|app-rs:*) WEBHOOK_OWNER="app-rs"; WEBHOOK_OTHER="app" ;;
+  *) fail "WEBHOOK_UPSTREAM=${WEBHOOK_UPSTREAM} names neither app nor app-rs" ;;
+esac
+WEBHOOK_FLIP_UPSTREAM="$WEBHOOK_OTHER:4747"
+
 cat > "$ENV_FILE" <<EOF
 POSTGRES_USER=$POSTGRES_USER
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
@@ -222,6 +236,7 @@ SESSION_UPSTREAM=$SESSION_UPSTREAM
 WRITES_UPSTREAM=$WRITES_UPSTREAM
 ISSUES_UPSTREAM=$ISSUES_UPSTREAM
 AGENT_UPSTREAM=$AGENT_UPSTREAM
+WEBHOOK_UPSTREAM=$WEBHOOK_UPSTREAM
 EOF
 chmod 600 "$ENV_FILE"
 
@@ -601,14 +616,28 @@ status="$(tls_status -X POST -H 'content-type: application/json' \
 [ "$status" = "401" ] || fail "unsigned POST /webhooks/github returned ${status:-nothing} (expected 401)"
 printf 'compose-smoke: PASS unsigned POST /webhooks/github is 401 through Caddy\n'
 
+# The matcher is exact: the trailing-slash form is not the webhook route, so it
+# falls through to Node, whose POST dispatch answers the constant route-404.
+status="$(tls_status -X POST -H 'content-type: application/json' \
+  --data-binary '{}' "$base_url/webhooks/github/" || true)"
+[ "$status" = "404" ] || fail "POST /webhooks/github/ returned ${status:-nothing} (expected the Node route 404)"
+printf 'compose-smoke: PASS POST /webhooks/github/ stays on the Node fallback (404)\n'
+
+# The matcher is method-exact too: a GET on the webhook path falls through to
+# Node, whose webhook branch answers route-404 before the secret check.
+status="$(tls_status "$base_url/webhooks/github" || true)"
+[ "$status" = "404" ] || fail "GET /webhooks/github returned ${status:-nothing} (expected the Node route 404)"
+printf 'compose-smoke: PASS GET /webhooks/github stays on the Node fallback (404)\n'
+
 # Both services log every served request as `<METHOD> <path> <status>` when
 # CURVED_REQUEST_LOG=1, so the log lines prove which process owns a route: the
 # read paths belong to READS_UPSTREAM's app, POST and DELETE /api/session
 # belong to SESSION_UPSTREAM's app, the project/feature writes belong to
 # WRITES_UPSTREAM's app, the issue create/patch/label writes belong to
 # ISSUES_UPSTREAM's app, the agent-flow issue actions and claim-next belong to
-# AGENT_UPSTREAM's app, the fallback request above must show up only in app,
-# and a direct request to the Rust service must show up only in app-rs.
+# AGENT_UPSTREAM's app, the exact webhook path belongs to WEBHOOK_UPSTREAM's
+# app, the trailing-slash probe and every other path belong to app, and a
+# direct request to the Rust service must show up only in app-rs.
 printf 'compose-smoke: checking request ownership between app and app-rs\n'
 
 # Prints the owning service's log tail and fails when `expected` is missing
@@ -655,6 +684,22 @@ assert_issues_owner() {
 
 assert_agent_owner() {
   assert_owner "$AGENT_OWNER" "$AGENT_OTHER" "$1"
+}
+
+assert_webhook_owner() {
+  assert_owner "$WEBHOOK_OWNER" "$WEBHOOK_OTHER" "$1"
+}
+
+# Counts a request line in one service's log. The webhook flip leg uses counts
+# rather than presence: the same line already exists in the other service's log
+# from the default-owner assertion, so only an increase can prove the new
+# owner.
+webhook_line_count() {
+  local service="$1"
+  local count
+  count="$("${COMPOSE[@]}" logs --no-log-prefix "$service" 2>/dev/null \
+    | grep -Fc 'POST /webhooks/github 401' || true)"
+  printf '%s' "${count:-0}"
 }
 
 # /api/me rather than /api/projects: app's own healthcheck polls /api/projects,
@@ -714,24 +759,86 @@ assert_agent_owner 'POST /api/issues/SMK-1/release 403'
 assert_agent_owner 'POST /api/claims/next 403'
 printf 'compose-smoke: PASS agent-flow issue actions and claim-next are served only by %s (AGENT_UPSTREAM)\n' \
   "$AGENT_OWNER"
-app_logged=0
+
+# The B7 webhook exact path belongs to WEBHOOK_UPSTREAM's app; the trailing
+# slash probe above belongs to the Node fallback and never to the webhook owner.
+assert_webhook_owner 'POST /webhooks/github 401'
+assert_owner app app-rs 'POST /webhooks/github/ 404'
+assert_owner app app-rs 'GET /webhooks/github 404'
+printf 'compose-smoke: PASS exact POST /webhooks/github is served only by %s (WEBHOOK_UPSTREAM); the trailing slash and non-POST form only by app\n' \
+  "$WEBHOOK_OWNER"
+
+# WEBHOOK_UPSTREAM is a route-table flip, not a snippet edit: point the
+# throwaway env at the other app, recreate Caddy, and prove the new request
+# lands there, then restore the configured owner. Counts prove the direction
+# because the same line already exists in the default owner's log.
+webhook_before_other="$(webhook_line_count "$WEBHOOK_OTHER")"
+webhook_before_owner="$(webhook_line_count "$WEBHOOK_OWNER")"
+if ! sed -i "s/^WEBHOOK_UPSTREAM=.*/WEBHOOK_UPSTREAM=$WEBHOOK_FLIP_UPSTREAM/" "$ENV_FILE"; then
+  fail "could not point WEBHOOK_UPSTREAM at $WEBHOOK_FLIP_UPSTREAM in the smoke env file"
+fi
+printf 'compose-smoke: flipping WEBHOOK_UPSTREAM to %s and recreating caddy\n' "$WEBHOOK_FLIP_UPSTREAM"
+if ! "${COMPOSE[@]}" up -d --no-deps --force-recreate caddy; then
+  fail "could not recreate caddy with WEBHOOK_UPSTREAM=$WEBHOOK_FLIP_UPSTREAM"
+fi
+webhook_status=""
+for _ in $(seq 1 30); do
+  webhook_status="$(tls_status -X POST -H 'content-type: application/json' \
+    --data-binary '{}' "$base_url/webhooks/github" || true)"
+  [ "$webhook_status" = "401" ] && break
+  sleep 1
+done
+[ "$webhook_status" = "401" ] \
+  || fail "unsigned POST /webhooks/github returned ${webhook_status:-nothing} after WEBHOOK_UPSTREAM=$WEBHOOK_FLIP_UPSTREAM recreate (expected 401)"
+webhook_flipped=0
 for _ in $(seq 1 10); do
-  if "${COMPOSE[@]}" logs --no-log-prefix app 2>/dev/null \
-    | grep -Fq 'POST /webhooks/github 401'; then
-    app_logged=1
+  if [ "$(webhook_line_count "$WEBHOOK_OTHER")" -gt "$webhook_before_other" ]; then
+    webhook_flipped=1
     break
   fi
   sleep 1
 done
-if [ "$app_logged" -ne 1 ]; then
-  printf 'compose-smoke: app log tail follows\n' >&2
-  "${COMPOSE[@]}" logs --tail=40 app >&2 || true
-  fail "app did not log the fallback request as 'POST /webhooks/github 401'"
+[ "$webhook_flipped" -eq 1 ] \
+  || fail "$WEBHOOK_OTHER did not log the webhook runtime flip to $WEBHOOK_FLIP_UPSTREAM"
+[ "$(webhook_line_count "$WEBHOOK_OWNER")" -eq "$webhook_before_owner" ] \
+  || fail "$WEBHOOK_OWNER logged the webhook while WEBHOOK_UPSTREAM=$WEBHOOK_FLIP_UPSTREAM"
+printf 'compose-smoke: PASS WEBHOOK_UPSTREAM=%s served the webhook only by %s\n' \
+  "$WEBHOOK_FLIP_UPSTREAM" "$WEBHOOK_OTHER"
+
+# Restore the configured owner and prove the same line comes back to it.
+if ! sed -i "s/^WEBHOOK_UPSTREAM=.*/WEBHOOK_UPSTREAM=$WEBHOOK_UPSTREAM/" "$ENV_FILE"; then
+  fail "could not restore WEBHOOK_UPSTREAM=$WEBHOOK_UPSTREAM in the smoke env file"
 fi
-if "${COMPOSE[@]}" logs --no-log-prefix app-rs 2>/dev/null \
-  | grep -Fq 'POST /webhooks/github 401'; then
-  fail "app-rs logged /webhooks/github, which the fallback routes to app"
+printf 'compose-smoke: restoring WEBHOOK_UPSTREAM=%s and recreating caddy\n' "$WEBHOOK_UPSTREAM"
+if ! "${COMPOSE[@]}" up -d --no-deps --force-recreate caddy; then
+  fail "could not recreate caddy with WEBHOOK_UPSTREAM=$WEBHOOK_UPSTREAM"
 fi
+webhook_restore_owner="$(webhook_line_count "$WEBHOOK_OWNER")"
+webhook_restore_other="$(webhook_line_count "$WEBHOOK_OTHER")"
+webhook_status=""
+for _ in $(seq 1 30); do
+  webhook_status="$(tls_status -X POST -H 'content-type: application/json' \
+    --data-binary '{}' "$base_url/webhooks/github" || true)"
+  [ "$webhook_status" = "401" ] && break
+  sleep 1
+done
+[ "$webhook_status" = "401" ] \
+  || fail "unsigned POST /webhooks/github returned ${webhook_status:-nothing} after restoring WEBHOOK_UPSTREAM=$WEBHOOK_UPSTREAM (expected 401)"
+webhook_restored=0
+for _ in $(seq 1 10); do
+  if [ "$(webhook_line_count "$WEBHOOK_OWNER")" -gt "$webhook_restore_owner" ]; then
+    webhook_restored=1
+    break
+  fi
+  sleep 1
+done
+[ "$webhook_restored" -eq 1 ] \
+  || fail "$WEBHOOK_OWNER did not log the webhook after restoring WEBHOOK_UPSTREAM=$WEBHOOK_UPSTREAM"
+[ "$(webhook_line_count "$WEBHOOK_OTHER")" -eq "$webhook_restore_other" ] \
+  || fail "$WEBHOOK_OTHER logged the webhook after WEBHOOK_UPSTREAM was restored to $WEBHOOK_UPSTREAM"
+printf 'compose-smoke: PASS WEBHOOK_UPSTREAM=%s restored webhook ownership to %s\n' \
+  "$WEBHOOK_UPSTREAM" "$WEBHOOK_OWNER"
+
 owner_probe="/__compose_smoke_owner_probe__"
 "${COMPOSE[@]}" exec -T caddy wget -q -O /dev/null \
   "http://app-rs:4747$owner_probe" >/dev/null 2>&1 || true

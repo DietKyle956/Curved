@@ -4,13 +4,14 @@
 // one check table. Every HTTP leg enters through Caddy, so the gate exercises
 // the deployed routing; deploy/routes.caddy hands the GET read paths, the
 // POST/DELETE session routes, the POST/PATCH/DELETE project and feature
-// writes, the issue create/patch/label/unblock writes, and the B5 agent flow
-// (issue transition/comments/relations/block/release and claim-next) to the
-// Rust service by default, and `--reads-node` (or READS_UPSTREAM),
-// `--session-node` (or SESSION_UPSTREAM), `--writes-node` (or
-// WRITES_UPSTREAM), `--issues-node` (or ISSUES_UPSTREAM), and `--agent-node`
-// (or AGENT_UPSTREAM) prove the same gate with Node owning any slice, so each
-// rollback direction stays verifiable independently.
+// writes, the issue create/patch/label/unblock writes, the B5 agent flow
+// (issue transition/comments/relations/block/release and claim-next), and the
+// B7 GitHub webhook to the Rust service by default, and `--reads-node` (or
+// READS_UPSTREAM), `--session-node` (or SESSION_UPSTREAM), `--writes-node` (or
+// WRITES_UPSTREAM), `--issues-node` (or ISSUES_UPSTREAM), `--agent-node` (or
+// AGENT_UPSTREAM), and `--webhook-node` (or WEBHOOK_UPSTREAM) prove the same
+// gate with Node owning any slice, so each rollback direction stays verifiable
+// independently.
 //
 // The gate never touches the default `curved` database's rows: it captures a
 // per-table digest of them up front, runs every leg against
@@ -91,7 +92,7 @@ const OWNER_PROBE_PATH = "/__acceptance_owner_probe__";
  */
 const PALETTE_FILLER_ISSUES = 24;
 
-const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node] [--writes-node] [--issues-node] [--agent-node]
+const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node] [--writes-node] [--issues-node] [--agent-node] [--webhook-node]
 
   --skip-browser   Skip the browser leg (scripts/acceptance-browser.mjs).
   --keep           Keep the throwaway database and print its name.
@@ -114,14 +115,19 @@ const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--r
                    Node app rather than the Rust app-rs, the same gate for an
                    agent-flow rollback. AGENT_UPSTREAM=app:4747 has the same
                    effect.
+  --webhook-node   Assert POST /webhooks/github is owned by the Node app rather
+                   than the Rust app-rs, the same gate for a webhook rollback.
+                   WEBHOOK_UPSTREAM=app:4747 has the same effect.
 
-scripts/acceptance.sh runs this file six times by default: the caller's flags
-(default route table), then --session-node --skip-browser, then
---writes-node --skip-browser, then --issues-node --skip-browser, then
---agent-node --skip-browser, then --reads-node --skip-browser, so each matcher
-direction is gated on its own. Passing --reads-node, --session-node,
---writes-node, --issues-node, --agent-node, READS_UPSTREAM, SESSION_UPSTREAM,
-WRITES_UPSTREAM, ISSUES_UPSTREAM, or AGENT_UPSTREAM selects a single direction.
+scripts/acceptance.sh runs this file seven times by default: the caller's flags
+(default route table, webhook on Rust), then --session-node --skip-browser,
+then --writes-node --skip-browser, then --issues-node --skip-browser, then
+--agent-node --skip-browser, then --webhook-node --skip-browser, then
+--reads-node --skip-browser, so each matcher direction is gated on its own.
+Passing --reads-node, --session-node, --writes-node, --issues-node,
+--agent-node, --webhook-node, READS_UPSTREAM, SESSION_UPSTREAM,
+WRITES_UPSTREAM, ISSUES_UPSTREAM, AGENT_UPSTREAM, or WEBHOOK_UPSTREAM selects a
+single direction.
 
 Legs: database, cli, mcp, server, http+sse, webhook, palette-seed, browser.
 `;
@@ -255,6 +261,7 @@ function parseArgs(argv) {
     writesNode: false,
     issuesNode: false,
     agentNode: false,
+    webhookNode: false,
   };
   for (const arg of argv) {
     if (arg === "--skip-browser") {
@@ -283,6 +290,10 @@ function parseArgs(argv) {
     }
     if (arg === "--agent-node") {
       options.agentNode = true;
+      continue;
+    }
+    if (arg === "--webhook-node") {
+      options.webhookNode = true;
       continue;
     }
     if (arg === "--help" || arg === "-h") {
@@ -377,6 +388,16 @@ function resolveIssuesOwner(options) {
  */
 function resolveAgentOwner(options) {
   return resolveOwner(options, "agentNode", "AGENT_UPSTREAM");
+}
+
+/**
+ * The app that owns POST /webhooks/github for this run. deploy/routes.caddy
+ * sends POST on exactly that path to `{$WEBHOOK_UPSTREAM}`, which defaults to
+ * the Rust service; `--webhook-node` or `WEBHOOK_UPSTREAM=app[:port]` proves
+ * the webhook slice's rollback independently of every other matcher.
+ */
+function resolveWebhookOwner(options) {
+  return resolveOwner(options, "webhookNode", "WEBHOOK_UPSTREAM");
 }
 
 /** Reads a single key out of the repo `.env`, mimicking `loadConfig`. */
@@ -2266,10 +2287,11 @@ function removeCaddyContainer(name) {
  * and the pinned Caddy image in front, all sharing one throwaway database, one
  * UI token, and one WebAuthn origin (the Caddy port). Every HTTP leg enters
  * through Caddy, so the gate exercises the deployed routing; `readsOwner`,
- * `sessionOwner`, `writesOwner`, `issuesOwner`, and `agentOwner` select which
- * app deploy/routes.caddy hands the read paths, the POST/DELETE session
- * routes, the project/feature writes, the issue create/patch/label/unblock
- * writes, and the B5 agent-flow routes to, independently of each other.
+ * `sessionOwner`, `writesOwner`, `issuesOwner`, `agentOwner`, and
+ * `webhookOwner` select which app deploy/routes.caddy hands the read paths,
+ * the POST/DELETE session routes, the project/feature writes, the issue
+ * create/patch/label/unblock writes, the B5 agent-flow routes, and the B7
+ * GitHub webhook to, independently of each other.
  */
 async function startStack(
   databaseUrl,
@@ -2278,6 +2300,7 @@ async function startStack(
   writesOwner,
   issuesOwner,
   agentOwner,
+  webhookOwner,
 ) {
   const leg = "server";
   if (!existsSync(ROUTES_SNIPPET)) {
@@ -2294,6 +2317,8 @@ async function startStack(
     issuesOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const agentUpstream =
     agentOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
+  const webhookUpstream =
+    webhookOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const uiToken = `ui_${randomBytes(18).toString("base64url")}`;
   const webhookSecret = `whsec_${randomBytes(18).toString("base64url")}`;
   const sharedEnv = {
@@ -2379,6 +2404,8 @@ async function startStack(
       `ISSUES_UPSTREAM=${issuesUpstream}`,
       "--env",
       `AGENT_UPSTREAM=${agentUpstream}`,
+      "--env",
+      `WEBHOOK_UPSTREAM=${webhookUpstream}`,
       CADDY_IMAGE,
     ],
     env: sharedEnv,
@@ -2415,6 +2442,7 @@ async function startStack(
     writesOwner,
     issuesOwner,
     agentOwner,
+    webhookOwner,
     // Chromium treats `localhost` as a secure context, which WebAuthn requires.
     browserBaseUrl: `http://localhost:${caddyPort}`,
     logs: {
@@ -3872,8 +3900,13 @@ async function issueDetail(baseUrl, headers, key) {
 
 async function webhookLeg(server, databaseUrl) {
   const leg = "webhook";
-  const { baseUrl, uiToken, webhookSecret } = server;
+  const { baseUrl, uiToken, webhookSecret, logs, webhookOwner } = server;
   const bearer = { authorization: `Bearer ${uiToken}` };
+  const webhookNode = webhookOwner === "app";
+  const webhookOwnerLog = webhookNode ? logs.node : logs.rs;
+  const webhookOwnerName = webhookNode ? "app" : "app-rs";
+  const webhookOtherLog = webhookNode ? logs.rs : logs.node;
+  const webhookOtherName = webhookNode ? "app-rs" : "app";
 
   const agent = await runCli(databaseUrl, ["agent", "add", "beta"]);
   assert(leg, agent.code === 0, `agent add beta exited ${agent.code}: ${describe(agent)}`);
@@ -3925,6 +3958,22 @@ async function webhookLeg(server, databaseUrl) {
       body: rawBody,
       signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
     });
+
+  // An unsigned delivery proves the route is live without a signature: both
+  // apps answer it 401, and its request line identifies the owner just like
+  // the signed one.
+  const unsigned = await fetch(`${baseUrl}/webhooks/github`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  const unsignedText = await unsigned.text();
+  assert(
+    leg,
+    unsigned.status === 401,
+    `unsigned delivery returned ${unsigned.status}: ${truncate(unsignedText)}`,
+  );
 
   const first = await deliver();
   const firstText = await first.text();
@@ -3980,6 +4029,69 @@ async function webhookLeg(server, databaseUrl) {
     leg,
     after.body?.issue?.status === "in_review",
     `replay moved the issue to ${JSON.stringify(after.body?.issue?.status)}`,
+  );
+
+  // The deployment matcher is exact: POST on /webhooks/github/ stays with the
+  // Node fallback (constant route 404) and never reaches the webhook owner.
+  const trailing = await fetch(`${baseUrl}/webhooks/github/`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  const trailingText = await trailing.text();
+  assert(
+    leg,
+    trailing.status === 404,
+    `POST /webhooks/github/ returned ${trailing.status}: ${truncate(trailingText)}`,
+  );
+  await assertOwner(
+    leg,
+    "POST /webhooks/github/ 404",
+    logs.node,
+    "app",
+    logs.rs,
+    "app-rs",
+  );
+
+  // The matcher is also method-exact: a non-POST request on the webhook path
+  // stays on the Node fallback, whose webhook branch answers route 404 before
+  // the secret check.
+  const wrongMethod = await fetch(`${baseUrl}/webhooks/github`, {
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  const wrongMethodText = await wrongMethod.text();
+  assert(
+    leg,
+    wrongMethod.status === 404,
+    `GET /webhooks/github returned ${wrongMethod.status}: ${truncate(wrongMethodText)}`,
+  );
+  await assertOwner(
+    leg,
+    "GET /webhooks/github 404",
+    logs.node,
+    "app",
+    logs.rs,
+    "app-rs",
+  );
+
+  // Both the signed (200) and unsigned (401) deliveries must appear in the
+  // selected owner's log and never the other's.
+  await assertOwner(
+    leg,
+    "POST /webhooks/github 200",
+    webhookOwnerLog,
+    webhookOwnerName,
+    webhookOtherLog,
+    webhookOtherName,
+  );
+  await assertOwner(
+    leg,
+    "POST /webhooks/github 401",
+    webhookOwnerLog,
+    webhookOwnerName,
+    webhookOtherLog,
+    webhookOtherName,
   );
 }
 
@@ -4390,6 +4502,7 @@ async function main() {
   const writesOwner = resolveWritesOwner(options);
   const issuesOwner = resolveIssuesOwner(options);
   const agentOwner = resolveAgentOwner(options);
+  const webhookOwner = resolveWebhookOwner(options);
   const defaultUrl = defaultDatabaseUrl();
   const databaseName = `${ACCEPTANCE_PREFIX}${process.pid}_${Math.floor(Date.now() / 1000)}`;
   if (!databaseName.startsWith(ACCEPTANCE_PREFIX)) {
@@ -4462,10 +4575,11 @@ async function main() {
       writesOwner,
       issuesOwner,
       agentOwner,
+      webhookOwner,
     );
     pass(
       "server",
-      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}, writes on ${server.writesOwner}, issues on ${server.issuesOwner}, agent on ${server.agentOwner}`,
+      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}, writes on ${server.writesOwner}, issues on ${server.issuesOwner}, agent on ${server.agentOwner}, webhook on ${server.webhookOwner}`,
     );
 
     gate.currentLeg = "http+sse";
@@ -4479,7 +4593,10 @@ async function main() {
     gate.currentLeg = "webhook";
     legChecks = checks;
     await webhookLeg(server, acceptanceUrl);
-    pass("webhook", `${checks - legChecks} checks: opened moved ${PROJECT_KEY}-2 to in_review, replay ignored`);
+    pass(
+      "webhook",
+      `${checks - legChecks} checks: opened moved ${PROJECT_KEY}-2 to in_review, replay ignored, exact-path and ${server.webhookOwner} ownership`,
+    );
 
     if (!options.skipBrowser) {
       gate.currentLeg = "palette-seed";
