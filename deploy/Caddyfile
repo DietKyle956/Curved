@@ -6,8 +6,8 @@
 # the public name instead; compose maps an empty value to "internal".
 #
 # HSTS is sent only when CURVED_HSTS_MAX_AGE is set to a number of seconds.
-# Server-sent events are proxied unbuffered so frames reach the browser
-# immediately. Caddy's automatic HTTPS redirects port 80 to this HTTPS site.
+# Server-sent events are proxied unbuffered from routes.caddy, which owns the
+# route table. Caddy's automatic HTTPS redirects port 80 to this HTTPS site.
 #
 # Route ownership (which upstream serves which path) lives in routes.caddy:
 # the snippet is the only route table, so a native slice is a snippet change
@@ -21,13 +21,6 @@
 	# An encoder can buffer small SSE frames, so skip compression there.
 	@compression not path /api/events
 	encode @compression zstd gzip
-
-	@sse path /api/events
-	handle @sse {
-		reverse_proxy {$APP_UPSTREAM:app:4747} {
-			flush_interval -1
-		}
-	}
 
 	import routes.caddy
 }

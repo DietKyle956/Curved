@@ -7,9 +7,8 @@
 # a reload, or an upstream env change where the slice already has one.
 #
 # B1: the read cluster is served by the Rust service. GET requests for exactly
-# the paths below go to `READS_UPSTREAM`; every other method on those paths,
-# every other path, and the SSE endpoint (/api/events, handled by
-# deploy/Caddyfile) stay with the Node fallback.
+# the paths below go to `READS_UPSTREAM`; every other method on those paths
+# stay with the Node fallback.
 #
 # B2: session create and logout are served by the Rust service. POST and DELETE
 # on exactly /api/session go to `SESSION_UPSTREAM`; the passkey session routes
@@ -65,6 +64,24 @@
 # Webhook ownership reverts the same way, independently of the others:
 #   WEBHOOK_UPSTREAM=app:4747 docker compose -p curved-prod \
 #     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+#
+# Event-stream ownership (B8, below) reverts the same way, independently:
+#   EVENTS_UPSTREAM=app:4747 docker compose -p curved-prod \
+#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+
+# B8: server-sent events are served by the Rust service. GET on exactly
+# /api/events goes to EVENTS_UPSTREAM; every other method on that path and the
+# trailing-slash form (/api/events/) stay with the Node fallback.
+@events {
+	method GET
+	path /api/events
+}
+handle @events {
+	reverse_proxy {$EVENTS_UPSTREAM:app-rs:4747} {
+		flush_interval -1
+	}
+}
+
 @reads {
 	method GET
 	path /api/me /api/ready /api/passkeys/available /api/projects /api/projects/* /api/issues /api/issues/*

@@ -5,11 +5,12 @@
 // the deployed routing; deploy/routes.caddy hands the GET read paths, the
 // POST/DELETE session routes, the POST/PATCH/DELETE project and feature
 // writes, the issue create/patch/label/unblock writes, the B5 agent flow
-// (issue transition/comments/relations/block/release and claim-next), and the
-// B7 GitHub webhook to the Rust service by default, and `--reads-node` (or
-// READS_UPSTREAM), `--session-node` (or SESSION_UPSTREAM), `--writes-node` (or
-// WRITES_UPSTREAM), `--issues-node` (or ISSUES_UPSTREAM), `--agent-node` (or
-// AGENT_UPSTREAM), and `--webhook-node` (or WEBHOOK_UPSTREAM) prove the same
+// (issue transition/comments/relations/block/release and claim-next), the B7
+// GitHub webhook, and the B8 server-sent events to the Rust service by
+// default, and `--reads-node` (or READS_UPSTREAM), `--session-node` (or
+// SESSION_UPSTREAM), `--writes-node` (or WRITES_UPSTREAM), `--issues-node` (or
+// ISSUES_UPSTREAM), `--agent-node` (or AGENT_UPSTREAM), `--webhook-node` (or
+// WEBHOOK_UPSTREAM), and `--events-node` (or EVENTS_UPSTREAM) prove the same
 // gate with Node owning any slice, so each rollback direction stays verifiable
 // independently.
 //
@@ -92,7 +93,7 @@ const OWNER_PROBE_PATH = "/__acceptance_owner_probe__";
  */
 const PALETTE_FILLER_ISSUES = 24;
 
-const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node] [--writes-node] [--issues-node] [--agent-node] [--webhook-node]
+const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node] [--writes-node] [--issues-node] [--agent-node] [--webhook-node] [--events-node]
 
   --skip-browser   Skip the browser leg (scripts/acceptance-browser.mjs).
   --keep           Keep the throwaway database and print its name.
@@ -118,16 +119,20 @@ const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--r
   --webhook-node   Assert POST /webhooks/github is owned by the Node app rather
                    than the Rust app-rs, the same gate for a webhook rollback.
                    WEBHOOK_UPSTREAM=app:4747 has the same effect.
+  --events-node    Assert GET /api/events is owned by the Node app rather than
+                   the Rust app-rs, the same gate for an events rollback.
+                   EVENTS_UPSTREAM=app:4747 has the same effect.
 
-scripts/acceptance.sh runs this file seven times by default: the caller's flags
-(default route table, webhook on Rust), then --session-node --skip-browser,
-then --writes-node --skip-browser, then --issues-node --skip-browser, then
---agent-node --skip-browser, then --webhook-node --skip-browser, then
---reads-node --skip-browser, so each matcher direction is gated on its own.
-Passing --reads-node, --session-node, --writes-node, --issues-node,
---agent-node, --webhook-node, READS_UPSTREAM, SESSION_UPSTREAM,
-WRITES_UPSTREAM, ISSUES_UPSTREAM, AGENT_UPSTREAM, or WEBHOOK_UPSTREAM selects a
-single direction.
+scripts/acceptance.sh runs this file eight times by default: the caller's flags
+(default route table, webhook and events on Rust), then --session-node
+--skip-browser, then --writes-node --skip-browser, then --issues-node
+--skip-browser, then --agent-node --skip-browser, then --webhook-node
+--skip-browser, then --events-node --skip-browser, then --reads-node
+--skip-browser, so each matcher direction is gated on its own. Passing
+--reads-node, --session-node, --writes-node, --issues-node, --agent-node,
+--webhook-node, --events-node, READS_UPSTREAM, SESSION_UPSTREAM,
+WRITES_UPSTREAM, ISSUES_UPSTREAM, AGENT_UPSTREAM, WEBHOOK_UPSTREAM, or
+EVENTS_UPSTREAM selects a single direction.
 
 Legs: database, cli, mcp, server, http+sse, webhook, palette-seed, browser.
 `;
@@ -262,6 +267,7 @@ function parseArgs(argv) {
     issuesNode: false,
     agentNode: false,
     webhookNode: false,
+    eventsNode: false,
   };
   for (const arg of argv) {
     if (arg === "--skip-browser") {
@@ -294,6 +300,10 @@ function parseArgs(argv) {
     }
     if (arg === "--webhook-node") {
       options.webhookNode = true;
+      continue;
+    }
+    if (arg === "--events-node") {
+      options.eventsNode = true;
       continue;
     }
     if (arg === "--help" || arg === "-h") {
@@ -398,6 +408,16 @@ function resolveAgentOwner(options) {
  */
 function resolveWebhookOwner(options) {
   return resolveOwner(options, "webhookNode", "WEBHOOK_UPSTREAM");
+}
+
+/**
+ * The app that owns GET /api/events for this run. deploy/routes.caddy sends
+ * GET on exactly that path to `{$EVENTS_UPSTREAM}`, which defaults to the Rust
+ * service; `--events-node` or `EVENTS_UPSTREAM=app[:port]` proves the
+ * event-stream slice's rollback independently of every other matcher.
+ */
+function resolveEventsOwner(options) {
+  return resolveOwner(options, "eventsNode", "EVENTS_UPSTREAM");
 }
 
 /** Reads a single key out of the repo `.env`, mimicking `loadConfig`. */
@@ -2287,11 +2307,11 @@ function removeCaddyContainer(name) {
  * and the pinned Caddy image in front, all sharing one throwaway database, one
  * UI token, and one WebAuthn origin (the Caddy port). Every HTTP leg enters
  * through Caddy, so the gate exercises the deployed routing; `readsOwner`,
- * `sessionOwner`, `writesOwner`, `issuesOwner`, `agentOwner`, and
- * `webhookOwner` select which app deploy/routes.caddy hands the read paths,
+ * `sessionOwner`, `writesOwner`, `issuesOwner`, `agentOwner`, `webhookOwner`,
+ * and `eventsOwner` select which app deploy/routes.caddy hands the read paths,
  * the POST/DELETE session routes, the project/feature writes, the issue
- * create/patch/label/unblock writes, the B5 agent-flow routes, and the B7
- * GitHub webhook to, independently of each other.
+ * create/patch/label/unblock writes, the B5 agent-flow routes, the B7 GitHub
+ * webhook, and the B8 event stream to, independently of each other.
  */
 async function startStack(
   databaseUrl,
@@ -2301,6 +2321,7 @@ async function startStack(
   issuesOwner,
   agentOwner,
   webhookOwner,
+  eventsOwner,
 ) {
   const leg = "server";
   if (!existsSync(ROUTES_SNIPPET)) {
@@ -2319,6 +2340,8 @@ async function startStack(
     agentOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const webhookUpstream =
     webhookOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
+  const eventsUpstream =
+    eventsOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const uiToken = `ui_${randomBytes(18).toString("base64url")}`;
   const webhookSecret = `whsec_${randomBytes(18).toString("base64url")}`;
   const sharedEnv = {
@@ -2406,6 +2429,8 @@ async function startStack(
       `AGENT_UPSTREAM=${agentUpstream}`,
       "--env",
       `WEBHOOK_UPSTREAM=${webhookUpstream}`,
+      "--env",
+      `EVENTS_UPSTREAM=${eventsUpstream}`,
       CADDY_IMAGE,
     ],
     env: sharedEnv,
@@ -2443,6 +2468,7 @@ async function startStack(
     issuesOwner,
     agentOwner,
     webhookOwner,
+    eventsOwner,
     // Chromium treats `localhost` as a secure context, which WebAuthn requires.
     browserBaseUrl: `http://localhost:${caddyPort}`,
     logs: {
@@ -2581,6 +2607,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     writesOwner,
     issuesOwner,
     agentOwner,
+    eventsOwner,
   } = server;
   const bearer = { authorization: `Bearer ${uiToken}` };
 
@@ -2700,6 +2727,25 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       agentOtherName,
     );
 
+  // The B8 event stream follows the same rule: GET on exactly /api/events is
+  // owned by `eventsOwner` (app-rs unless `--events-node` or EVENTS_UPSTREAM
+  // points it at app), while every other method and the trailing-slash form
+  // stay with Node.
+  const eventsNode = eventsOwner === "app";
+  const eventsOwnerLog = eventsNode ? logs.node : logs.rs;
+  const eventsOwnerName = eventsNode ? "app" : "app-rs";
+  const eventsOtherLog = eventsNode ? logs.rs : logs.node;
+  const eventsOtherName = eventsNode ? "app-rs" : "app";
+  const assertEventsOwner = (expected) =>
+    assertOwner(
+      leg,
+      expected,
+      eventsOwnerLog,
+      eventsOwnerName,
+      eventsOtherLog,
+      eventsOtherName,
+    );
+
   await assertReadsOwner("GET /api/me 200");
 
   // The public sign-in probe is the passkey read family: it is what the sign-in
@@ -2765,6 +2811,25 @@ async function httpLeg(server, databaseUrl, alphaToken) {
   // Only the session owner may have logged the create; the other app never
   // sees a request for a path outside its matcher.
   await assertSessionOwner("POST /api/session 200");
+
+  // An unauthenticated GET on exactly /api/events is a completed 401 response,
+  // so it logs a request line; the open stream below never finishes, and Node
+  // only logs on response finish, so the streaming line cannot prove ownership.
+  const eventsProbe = await fetch(`${baseUrl}/api/events`, {
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    eventsProbe.status === 401,
+    `unauthenticated GET /api/events returned ${eventsProbe.status}`,
+  );
+  const eventsProbeBody = await eventsProbe.json();
+  assert(
+    leg,
+    eventsProbeBody?.error?.code === "not_authenticated",
+    `unauthenticated GET /api/events body was ${JSON.stringify(truncate(JSON.stringify(eventsProbeBody)))}`,
+  );
+  await assertEventsOwner("GET /api/events 401");
 
   const stream = await openSseStream(`${baseUrl}/api/events`, { cookie: cookiePair }, leg);
   assert(leg, stream.response.status === 200, `GET /api/events returned ${stream.response.status}`);
@@ -4503,6 +4568,7 @@ async function main() {
   const issuesOwner = resolveIssuesOwner(options);
   const agentOwner = resolveAgentOwner(options);
   const webhookOwner = resolveWebhookOwner(options);
+  const eventsOwner = resolveEventsOwner(options);
   const defaultUrl = defaultDatabaseUrl();
   const databaseName = `${ACCEPTANCE_PREFIX}${process.pid}_${Math.floor(Date.now() / 1000)}`;
   if (!databaseName.startsWith(ACCEPTANCE_PREFIX)) {
@@ -4576,10 +4642,11 @@ async function main() {
       issuesOwner,
       agentOwner,
       webhookOwner,
+      eventsOwner,
     );
     pass(
       "server",
-      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}, writes on ${server.writesOwner}, issues on ${server.issuesOwner}, agent on ${server.agentOwner}, webhook on ${server.webhookOwner}`,
+      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}, writes on ${server.writesOwner}, issues on ${server.issuesOwner}, agent on ${server.agentOwner}, webhook on ${server.webhookOwner}, events on ${server.eventsOwner}`,
     );
 
     gate.currentLeg = "http+sse";
@@ -4587,7 +4654,7 @@ async function main() {
     await httpLeg(server, acceptanceUrl, alphaToken);
     pass(
       "http+sse",
-      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, issue create/PATCH/labels/unblock, agent transition/comment/relation/block/release/claim-next, read-route ownership for every @reads family, session ownership, write-route ownership for every project/feature write, issue write-route ownership, agent-flow ownership for every @agent_flow, @agent_flow_delete, and @claims route, and logout revocation`,
+      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, issue create/PATCH/labels/unblock, agent transition/comment/relation/block/release/claim-next, read-route ownership for every @reads family, session ownership, write-route ownership for every project/feature write, issue write-route ownership, agent-flow ownership for every @agent_flow, @agent_flow_delete, and @claims route, event-stream ownership for GET /api/events, and logout revocation`,
     );
 
     gate.currentLeg = "webhook";

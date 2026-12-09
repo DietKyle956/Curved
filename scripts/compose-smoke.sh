@@ -5,10 +5,11 @@
 # over TLS. Migrations run once through `/curved migrate` before either app
 # starts, and route ownership (the read paths, POST/DELETE /api/session, the
 # project/feature writes, the issue create/patch/label/unblock writes, the B5
-# agent flow, and the B7 GitHub webhook) is read from the two services' request
-# logs, with a webhook upstream flip/recreate round trip. The gate then
-# takes a nightly backup set through deploy/backup.sh and restores it through
-# deploy/restore.sh (Postgres into a drill database, Caddy in place).
+# agent flow, the B7 GitHub webhook, and the B8 server-sent events) is read from
+# the two services' request logs, with a webhook upstream flip/recreate round
+# trip. The gate then takes a nightly backup set through deploy/backup.sh and
+# restores it through deploy/restore.sh (Postgres into a drill database, Caddy
+# in place).
 # The stack and its volumes are always removed; the smoke image is removed
 # unless `--keep` is given.
 set -euo pipefail
@@ -217,6 +218,18 @@ case "$WEBHOOK_UPSTREAM" in
 esac
 WEBHOOK_FLIP_UPSTREAM="$WEBHOOK_OTHER:4747"
 
+# The B8 server-sent events endpoint is a seventh route-table slice:
+# EVENTS_UPSTREAM names the app that serves GET on exactly /api/events. It
+# defaults to the Rust service; every other method on that path and the
+# trailing-slash form stay on the Node fallback. The SSE leg below streams from
+# this owner through Caddy.
+EVENTS_UPSTREAM="${EVENTS_UPSTREAM:-app-rs:4747}"
+case "$EVENTS_UPSTREAM" in
+  app|app:*) EVENTS_OWNER="app"; EVENTS_OTHER="app-rs" ;;
+  app-rs|app-rs:*) EVENTS_OWNER="app-rs"; EVENTS_OTHER="app" ;;
+  *) fail "EVENTS_UPSTREAM=${EVENTS_UPSTREAM} names neither app nor app-rs" ;;
+esac
+
 cat > "$ENV_FILE" <<EOF
 POSTGRES_USER=$POSTGRES_USER
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
@@ -237,6 +250,7 @@ WRITES_UPSTREAM=$WRITES_UPSTREAM
 ISSUES_UPSTREAM=$ISSUES_UPSTREAM
 AGENT_UPSTREAM=$AGENT_UPSTREAM
 WEBHOOK_UPSTREAM=$WEBHOOK_UPSTREAM
+EVENTS_UPSTREAM=$EVENTS_UPSTREAM
 EOF
 chmod 600 "$ENV_FILE"
 
@@ -537,6 +551,14 @@ status="$(tls_status -X POST -H "Cookie: $cookie_pair" -H 'content-type: applica
 [ "$status" = "403" ] || fail "POST /api/claims/next (human) returned ${status:-nothing} (expected 403)"
 printf 'compose-smoke: PASS agent transition, relations, and block/release/claim probes through Caddy\n'
 
+# The event stream only accepts the session cookie; an unauthenticated GET on
+# exactly /api/events is a completed 401 response, so the ownership block below
+# can prove which app serves the slice from a request line. The open stream
+# underneath never finishes, and Node logs only on response finish.
+status="$(tls_status "$base_url/api/events" || true)"
+[ "$status" = "401" ] || fail "unauthenticated GET /api/events returned ${status:-nothing} (expected 401)"
+printf 'compose-smoke: PASS unauthenticated GET /api/events is 401 through Caddy\n'
+
 printf 'compose-smoke: streaming /api/events while commenting on SMK-1\n'
 curl -sN --max-time 60 --cacert "$CA_FILE" \
   --resolve "$DOMAIN:$HTTPS_PORT:127.0.0.1" \
@@ -636,8 +658,9 @@ printf 'compose-smoke: PASS GET /webhooks/github stays on the Node fallback (404
 # WRITES_UPSTREAM's app, the issue create/patch/label writes belong to
 # ISSUES_UPSTREAM's app, the agent-flow issue actions and claim-next belong to
 # AGENT_UPSTREAM's app, the exact webhook path belongs to WEBHOOK_UPSTREAM's
-# app, the trailing-slash probe and every other path belong to app, and a
-# direct request to the Rust service must show up only in app-rs.
+# app, the exact event-stream path belongs to EVENTS_UPSTREAM's app, the
+# trailing-slash probe and every other path belong to app, and a direct request
+# to the Rust service must show up only in app-rs.
 printf 'compose-smoke: checking request ownership between app and app-rs\n'
 
 # Prints the owning service's log tail and fails when `expected` is missing
@@ -688,6 +711,10 @@ assert_agent_owner() {
 
 assert_webhook_owner() {
   assert_owner "$WEBHOOK_OWNER" "$WEBHOOK_OTHER" "$1"
+}
+
+assert_events_owner() {
+  assert_owner "$EVENTS_OWNER" "$EVENTS_OTHER" "$1"
 }
 
 # Counts a request line in one service's log. The webhook flip leg uses counts
@@ -767,6 +794,14 @@ assert_owner app app-rs 'POST /webhooks/github/ 404'
 assert_owner app app-rs 'GET /webhooks/github 404'
 printf 'compose-smoke: PASS exact POST /webhooks/github is served only by %s (WEBHOOK_UPSTREAM); the trailing slash and non-POST form only by app\n' \
   "$WEBHOOK_OWNER"
+
+# The B8 event-stream slice defaults to EVENTS_UPSTREAM's app. The unauth probe
+# above produced a completed 401 line; the streaming 200 line is not asserted
+# because Node logs only when a response finishes, and an SSE response is
+# aborted rather than finished.
+assert_events_owner 'GET /api/events 401'
+printf 'compose-smoke: PASS unauthenticated GET /api/events is served only by %s (EVENTS_UPSTREAM)\n' \
+  "$EVENTS_OWNER"
 
 # WEBHOOK_UPSTREAM is a route-table flip, not a snippet edit: point the
 # throwaway env at the other app, recreate Caddy, and prove the new request
