@@ -18,12 +18,12 @@ directory without overriding already-set variables (`src/composition/config.ts:1
 ### 1.1 Application variables (server, CLI, MCP, migrate)
 | Variable | Default | Required | Validation / semantics | Read by |
 |---|---|---|---|---|
-| `DATABASE_URL` | `postgres://curved:curved@127.0.0.1:55432/curved` | Yes in production (Compose always sets it) | Passed to `pg` unchanged | server `src/composition/server.ts:17`, CLI `src/composition/cli.ts:15`, MCP `src/composition/mcp.ts:13`, migrate `crates/curved-postgres/src/migrate.rs:18-19` |
+| `DATABASE_URL` | `postgres://curved:curved@127.0.0.1:55432/curved` | Yes in production (Compose always sets it) | Passed to `pg` unchanged | server `src/composition/server.ts:17`, `curved mcp` (`crates/curved-composition/src/mcp.rs`), CLI `crates/curved-composition/src/cli.rs`, migrate `crates/curved-postgres/src/migrate.rs:18-19` |
 | `TEST_DATABASE_URL` | `.../curved_test` | No | None | tests only |
 | `PORT` | `4747` | No | Integer 1-65535, else throw (`src/composition/config.ts:26-35`) | server `src/composition/server.ts:33`; new Rust healthcheck |
 | `CURVED_UI_TOKEN` | `""` | Server yes: empty prints to stderr and exits 1 (`src/composition/server.ts:10-15`); Compose requires it (`deploy/docker-compose.yml:38`); CLI/MCP do not require it | SHA-256 then constant-time compare (`src/adapters/http/auth.ts:140`, `src/adapters/timing-safe.ts:8-11`) | server auth, `POST /api/session`, Compose healthcheck, release probe, rotate workflow |
 | `GITHUB_WEBHOOK_SECRET` | `""` | No at boot; empty -> `webhook_not_configured` (`src/adapters/http/webhook.ts:34-37`); Compose requires it (`deploy/docker-compose.yml:39`) | HMAC-SHA256 over raw body (`src/adapters/http/webhook.ts:43-44`) | server webhook |
-| `CURVED_AGENT_TOKEN` | `""` | No | Trimmed; blank/unknown -> `not_authenticated` | CLI `src/composition/cli.ts:11`, MCP `src/composition/mcp.ts:19` |
+| `CURVED_AGENT_TOKEN` | `""` | No | Trimmed; blank/unknown -> `not_authenticated` | CLI `crates/curved-composition/src/cli.rs`, `curved mcp` (`crates/curved-composition/src/mcp.rs`) |
 | `COOKIE_SECURE` | `false` app; Compose `1` (`deploy/docker-compose.yml:40`) | No | Exactly `1/true/0/false`, case-insensitive, else throw (`src/composition/config.ts:37-49`) | server session cookies; the app never terminates TLS |
 | `CURVED_WEBAUTHN_ORIGINS` | `https://$CURVED_DOMAIN` if set, else localhost:4747 and :5173 | No | Comma list; each parses as http(s) and is a bare origin (`src/composition/config.ts:53-89`) | server passkey routes |
 | `CURVED_WEBAUTHN_RP_ID` | First origin hostname | No | Lowercased; every origin host equals it or is a subdomain (`src/composition/config.ts:99-114`) | server passkey routes |
@@ -93,8 +93,10 @@ default 10 s stop grace.
 | CLI command / usage error | 1 / 2 | `docs/cli.md:5-6` |
 | Healthcheck (new) | 0 healthy, 1 unhealthy | replaces the Node probe |
 
-MCP serves stdio until stdin ends or a signal, then closes the handle and pool
-(`src/composition/mcp.ts:10-50`). The CLI loads config, runs one command, and sets the exit code
+`curved mcp` serves stdio until stdin ends or a signal, then closes the handle
+and pool and exits 0 (`crates/curved-composition/src/mcp.rs`); its Node
+predecessor (`src/composition/mcp.ts:10-50`) behaved the same and now survives
+only as the parity oracle. The CLI loads config, runs one command, and sets the exit code
 (`src/composition/cli.ts:8-21`). Logging: normal output and the listening line on stdout
 (`src/composition/server.ts:38`), errors on stderr (`src/composition/server.ts:11,76`; `src/composition/mcp.ts:21`), plain text so
 Docker's `json-file` 10 MB x 3 rotation applies (`deploy/provisioning.md:784`).
@@ -186,7 +188,7 @@ Caddy volumes through the Caddy image (`:302-312`). `deploy/keepalive.sh` and
 | `scripts/container-smoke.sh:199,209,222` | Node migrate invocation, `id -u`, `/app/web/dist`, `/app/migrations` | `/curved migrate`; inspect `.Config.User`; embedded assets or keep the dist path | No shell/`id` in distroless |
 | `scripts/release-smoke.sh:296` | asserts the Node migrate command in the docker log | Assert `/curved migrate` | Stub gate would bless an obsolete contract |
 | `scripts/db.sh` | Node migrate invocation | already invokes `target/release/curved migrate` through `CURVED_CLI_BIN` | Local setup must not need Node |
-| `scripts/acceptance.sh:19,21`; `scripts/acceptance.mjs:405,1287,1695,1716,3212` | Node `npm start` and MCP entrypoint, node migration, listening line | Spawn `$CURVED_BIN`; the mixed stack adds `/curved serve` and Caddy; `migrate` is checked by exit status only, never by stdout; keep the exact listening line | Harness must know the binary paths |
+| `scripts/acceptance.sh:19,21`; `scripts/acceptance.mjs:405,1287,1695,1716,3212` | Node `npm start` and the legacy Node MCP entrypoint (pre-B6), node migration, listening line | Spawn `$CURVED_BIN`, with `curved mcp` for MCP; the mixed stack adds `/curved serve` and Caddy; `migrate` is checked by exit status only, never by stdout; keep the exact listening line | Harness must know the binary paths |
 | `scripts/init.sh:8-13` | `npm install/check/build/start` | cargo equivalents plus retained web commands | `clean-state.sh` calls it |
 | `.github/workflows/verify.yml:61-68,70-83` | Node 26, npm ci, typecheck, arch, docs, tests, web build | Keep Node for web/docs; add Rust fmt/clippy/test; replace backend arch walk | Node cannot leave CI: the SPA still builds |
 | `.github/workflows/verify.yml:89-141` | deploy job runs `deploy/release.sh` | Unchanged | Image builds on the host, not the runner |
@@ -303,8 +305,8 @@ Preconditions: full `docs/cli.md` surface, exit codes 1/2, `--json` output, and 
 2. Point local gates at the binary: `CURVED_BIN`, `scripts/db.sh`,
    `scripts/acceptance.mjs:405,1287,3212`, `scripts/init.sh:8-13`.
 3. Update `docs/cli.md`, `docs/clients.md`, `docs/operations.md:243-245`, and
-   `deploy/provisioning.md:2327,2385-2386`. Keep `npm run mcp` only as a dev shim if
-   useful.
+   `deploy/provisioning.md:2327,2385-2386`. `curved mcp` is the MCP entrypoint;
+   the Node adapter stays only as the parity oracle until CRV-50.
 4. Agent machines build/install the binary from the deployed commit; extend
    `deploy/agent-preflight.sh` to compare `curved version`'s commit to the release state, not
    just the checkout (`deploy/agent-preflight.sh:200-259`).

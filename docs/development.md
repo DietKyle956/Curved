@@ -58,13 +58,14 @@
   `deploy/restore.sh` against stub binaries, with no Docker, database, or
   network. See [Backups and restore](operations.md#backups-and-restore).
 - `npm test` - tests run against the isolated `curved_test` database.
-- `npm run parity` - replay the golden transcripts through the Rust CLI binary
-  and the Node MCP and HTTP seams. This is the CI gate; it never rewrites a file.
-  See [Parity harness](parity.md).
-- `npm run parity:generate` - regenerate the MCP and HTTP goldens from the
-  current Node oracle (`PARITY_UPDATE=1`). The CLI corpus is frozen and is left
-  untouched. Only run it for an intended contract change, and commit the
-  reviewed golden diff with that change.
+- `npm run parity` - replay the golden transcripts through the Rust CLI and
+  MCP binaries and the Node HTTP seam. This is the CI gate; it never rewrites a
+  file. See [Parity harness](parity.md).
+- `npm run parity:generate` - regenerate the MCP golden from the Rust
+  implementation and the HTTP goldens from the current Node oracle
+  (`PARITY_UPDATE=1`). The CLI corpus is frozen and is left untouched. Only run
+  it for an intended contract change, and commit the reviewed golden diff with
+  that change.
 - `npm run check` - typecheck, the architecture check (import direction and
   contract declarations), the documentation link/anchor/path check, then the
   tests.
@@ -72,19 +73,21 @@
 ## Parity harness
 
 The harness in `test/parity/` freezes the reference behavior for the Rust port.
-`npm run parity` replays the checked-in goldens: the CLI corpus against the Rust
-`curved` binary, and the MCP and HTTP corpora against the Node implementations
-that still serve those seams. CI runs it as the `Parity` job on every push and
-pull request to `working` or `main`, and `deploy` needs it, so a red replay
-blocks a promotion.
+`npm run parity` replays the checked-in goldens: the CLI corpus and the MCP
+corpus against the Rust `curved` binary (`curved mcp` for the latter), and the
+HTTP corpora against the Node implementation that still serves that seam. CI
+runs it as the `Parity` job on every push and pull request to `working` or
+`main`, and `deploy` needs it, so a red replay blocks a promotion.
 
 The CLI goldens were recorded from the Node CLI before it was retired in the
 Phase A cutover and are now frozen reference data; `npm run parity:generate`
-leaves them untouched. Regenerate the MCP and HTTP goldens only for an intended
-contract change:
+leaves them untouched. The MCP golden is recorded from the reviewed Rust
+implementation and replayed against it. Regenerate the MCP and HTTP goldens
+only for an intended contract change:
 
-1. Make the Node-side behavior change in the same pull request.
-2. Run `npm run parity:generate` locally against the Node oracle.
+1. Make the behavior change in the same pull request.
+2. Run `npm run parity:generate` locally: the MCP golden is recorded from the
+   Rust `curved mcp` process, the HTTP goldens from the Node oracle.
 3. Review the golden diff (`git diff test/parity/golden`) and commit it with the
    change. A golden that moves without a contract change is a defect.
 4. Run `npm run parity` to confirm the replay is green.
@@ -101,7 +104,8 @@ hub, the embedded migration runner behind `curved migrate`, and the CLI itself.
 Since the Phase A cutover the binary serves every CLI path. At B0
 `curved serve` starts the Rust listener beside Node with no public route, and
 `curved healthcheck` checks a Postgres ping plus that listener; public HTTP
-routes stay on Node until B1 and later, and MCP until B6. See
+routes stay on Node until B1 and later, and `curved mcp` serves the MCP tools
+natively since B6. See
 [Rust architecture](rust-rewrite/07-rust-architecture.md). Rust gates run
 locally with:
 
@@ -131,8 +135,8 @@ same API, so there is no migration or data action.
    entrypoint again.
 3. Point the machine-local `~/.local/bin/curved` wrapper's CLI branch back at
    Node (`node "$CURVED_CHECKOUT/src/composition/cli.ts"`) and leave its MCP
-   branch on Node. The wrapper is machine-local and not managed by this
-   repository, so this step is manual on each workstation.
+   branch on the Rust `curved mcp`. The wrapper is machine-local and not managed
+   by this repository, so this step is manual on each workstation.
 4. Rerun the CLI golden corpus against the restored Node CLI and confirm it is
    green.
 

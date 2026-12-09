@@ -47,11 +47,12 @@ reserved subcommands: `serve`, `migrate`, `mcp`, `healthcheck`, `version`, and
 `CURVED_CLI_BIN` (`01-cli-parity.md`).
 
 On a clean machine install the binary as `curved`. On this workstation
-`~/.local/bin/curved:189-194` is a tunnel/env wrapper that currently execs
-`node "$CURVED_CHECKOUT/src/composition/{mcp,cli}.ts"`; do not overwrite it. Point
-its CLI branch at the checkout binary (`target/release/curved` or an installed
-`curved-bin`) in Phase A, leave its `mcp` branch on Node until B6, then switch it
-with `curved mcp`. [Observed on this workstation.] The B0 image carries `/curved` at its root, so host token minting is
+`~/.local/bin/curved:189-194` is a tunnel/env wrapper; it now execs the Rust
+binary for both branches (the MCP branch runs `curved mcp`), so do not overwrite
+it. Pointing the CLI branch at the checkout binary
+(`target/release/curved` or an installed `curved-bin`) was the Phase A step, and
+B6 switched the `mcp` branch from Node to `curved mcp`. [Observed on this
+workstation.] The B0 image carries `/curved` at its root, so host token minting is
 `docker compose run --rm --no-deps -T app /curved agent add <name>` as in
 `06-operations.md`; the workstation binary path remains an alternative for
 operators without the image.
@@ -223,7 +224,7 @@ which route failed.
 | B3 | Project/feature writes | `POST/PATCH/DELETE /projects...`, feature create/move | `test/projects.test.ts:43-446`, `test/http.test.ts:330-597`, `test/feature-http.test.ts:143-327` | projects, issues, events, labels, relations, features; purge setting | delete cascade + key reuse; human-only moves; `issue_events` append-only |
 | B4 | Issue writes I | `POST/PATCH /issues`, labels, unblock | `test/issues.test.ts`, `test/labels.test.ts`, `test/specs.test.ts` | issues, issue_events, labels, issue_labels | spec creation/PATCH rules; PATCH rejects `project`; label replacement |
 | B5 | Agent flow | transition, comments, relations, block, release, claims | `test/transitions.test.ts`, `test/comments.test.ts`, `test/relations.test.ts`, `test/blocking.test.ts`, `test/agents.test.ts:360-414` | issues, issue_events, issue_relations, agents | actor matrix; `agent_busy`; idempotent relations; 50-run claim race |
-| B6 | MCP stdio | `curved mcp`, 12 tools; wrapper `mcp` branch switches | `test/mcp.test.ts`, core suites | agents, projects, issues, events, relations, features | NDJSON transcript identical; token errors exact |
+| B6 | MCP stdio | `curved mcp`, 12 tools; wrapper `mcp` branch switches | `test/mcp.test.ts`, core suites | agents, projects, issues, events, relations, features | Landed: NDJSON transcript identical; Rust-recorded golden frozen; token errors exact; Node adapter is oracle-only until CRV-50 |
 | B7 | Webhook | `POST /webhooks/github` | `test/github.test.ts:211+` | issues, issue_events | raw-body HMAC, replay ignored, `git` actor, 503 without secret |
 | B8 | SSE | `GET /api/events` | `test/sse.test.ts`, `test/event-hub.test.ts` | `LISTEN issues_changed`, triggers | cookie-only; ready/ping; reconnect across a Caddy reload |
 | B9 | Static | non-API GET/HEAD | `test/http.test.ts:1670-1716` | `web/dist` | byte-identical assets, cache headers, 503, traversal |
@@ -263,7 +264,7 @@ invariants are the product (`ARCH.md:602`).
 | CLI `--json` | same | recursively canonical JSON + exit code | key order is not contract |
 | HTTP | request list in order | status, selected headers, canonical JSON body, final DB digest | SPA calls `JSON.parse` (`web/src/adapters/api-client.ts:62`) |
 | Errors | same corpus | exact `{error:{code,message}}` and status | SPA reads code/message (`api-client.ts:74-78`); tests assert messages |
-| MCP | NDJSON JSON-RPC | canonical JSON, normalized ids, `tools/list` schema | stdio transcript is the agent contract |
+| MCP | NDJSON JSON-RPC, Rust `curved mcp` | canonical JSON, normalized ids, `tools/list` schema; frozen Rust-recorded transcript | stdio transcript is the agent contract |
 | SSE | one stream per owner | event name sequence, `data` bytes, 1 s change bound (`scripts/acceptance.mjs:59`), 25 s ping (`src/adapters/sse/stream.ts:4`) | timings are assertions, not bytes |
 | Static | `web/dist` files | SHA-256 of bytes + `content-type` + `cache-control` | assets are immutable (`src/adapters/static/spa.ts:25-29`) |
 | Browser | `scripts/acceptance-browser.mjs` | PASS lines and DOM assertions at 390x844 | driver unchanged; only base URL moves |
@@ -355,8 +356,8 @@ failure blocks the slice even if the HTTP differential is green.
 ### 3.7 Proposed commands
 
 ```sh
-npm run parity:generate        # record golden files from the Node stack (transition only)
-npm run parity                 # replay golden CLI + HTTP + MCP against Rust
+npm run parity:generate        # record the MCP golden from Rust, the HTTP golden from Node (transition only)
+npm run parity                 # replay golden CLI + MCP + HTTP against Rust
 npm run parity:live            # live dual-database differential
 npm run acceptance -- --skip-browser
 npm run acceptance              # browser included, mixed stack
@@ -540,7 +541,7 @@ should only need verification, not edits.
 | Claim race | M | H | Same `FOR UPDATE SKIP LOCKED` shape; partial unique index; 50-run multi-agent differential; assert invariants | `migrations/0013_claim_per_project.sql`, `test/agents.test.ts:360-414` |
 | Webhook HMAC/raw body | L | H | HMAC over raw bytes before parsing; constant-time compare; 1 MiB cap; replay ignored | `src/adapters/github/signature.ts:6-18`, `test/github.test.ts:211+` |
 | Schema drift/two runners | M | H | One runner per environment; same lock/ledger/output; schema-dump conformance recorded before B0; expand/contract only | `crates/curved-postgres/src/migrate.rs`, `crates/curved-testing/tests/migrate.rs` |
-| Dual-writer window (Phase A → B6) | H | M | HTTP writes stay Node until their slice; CLI/MCP unify at B6; no schema change in the window; parity corpus and DB constraints are the guard | section 1.3, `test/issues.test.ts:205` |
+| Dual-writer window (Phase A → B6) | H | M | HTTP writes stayed Node until their slice; the CLI unified in Phase A and MCP at B6; no schema change in the window; parity corpus and DB constraints were the guard | section 1.3, `test/issues.test.ts:205` |
 | Caddy matcher mistake or unknown-path 404 | M | H | Matchers most-specific first; one snippet; unknown `/api` stays 404 from the default owner; owner-log assertion per slice | `02-http-parity.md` §12, section 2.2 |
 | `deploy/routes.caddy` rollback not covered by tag rollback | M | H | Revert `deploy/routes.caddy` explicitly and `caddy reload`; rehearse before each slice; `release.sh` reloads after `up` | `06-operations.md` §6.2 |
 | JSON/date serialization drift | M | M | Exact ISO-8601 milliseconds, date-only fields, null vs absent; canonical JSON diff; literal messages | section 3.3 |
@@ -561,7 +562,7 @@ should only need verification, not edits.
 | M5 Session | Session create/delete native; cookie parity | `npm run parity -- --slice session` |
 | M6 Writes | Project/feature and issue writes native | `npm run parity -- --slice writes`; invariants suites |
 | M7 Agent flow | Transition, comments, relations, block/release, claims native; race corpus green | `npm run parity -- --slice agent --race 50` |
-| M8 MCP | 12 tools; transcripts identical; wrapper `mcp` switched | `npm run parity -- --slice mcp`; acceptance |
+| M8 MCP | Done (B6): 12 tools native; Rust-recorded transcript frozen; wrapper `mcp` switched | `npm run parity -- --slice mcp`; acceptance |
 | M9 Webhook | Signed/unsigned/replay/merged parity | `npm run parity -- --slice webhook`; `npm run smoke:webhook` |
 | M10 SSE | `ready`/`issues_changed`/ping parity; reconnect across reload | `npm run parity -- --slice sse`; `npm run smoke:compose` |
 | M11 Static | Assets byte-identical; cache/503/traversal parity | `npm run parity -- --slice static`; browser gate |
@@ -585,9 +586,9 @@ the deployed database, so local code and the deployed commit stay identical
    acceptance Postgres, so there is no host `CADDY_BIN` and no second edge
    version to maintain. Browser TLS stays covered by compose smoke and
    `verify-host`.
-3. **MCP timing.** This plan moves MCP after the agent flow (B6). If Phase A
-   overruns, moving it earlier is acceptable only when its transcript parity is
-   already green; it must not remain Node past B6.
+3. **MCP timing.** This plan moved MCP after the agent flow (B6). Landed there:
+   `curved mcp` is native and its frozen transcript is Rust-recorded; the Node
+   adapter remains only as the parity oracle until CRV-50.
 4. **B0/B-final rollback drill.** Confirm rebuilding the previous dual-service
    commit is acceptable operationally; otherwise schedule those two releases for
    a maintenance window.

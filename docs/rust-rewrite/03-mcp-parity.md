@@ -1,8 +1,11 @@
 # 03 - MCP parity
 
-Status: planning. The Rust stdio MCP server must be wire-compatible with the
-TypeScript one for clients and gates; the React SPA and HTTP API are untouched.
-No source changes in this phase.
+Status: implemented (B6 landed). `curved mcp` is the Rust stdio MCP server:
+wire-compatible with the former TypeScript implementation, serving the twelve
+tools over stdio from the single `curved` binary with the same environment
+contract. The React SPA and HTTP API are untouched by this phase. The Node
+adapter (`src/adapters/mcp/`, `src/composition/mcp.ts`, `npm run mcp`) survives
+only as the legacy parity oracle until CRV-50 retires Node.
 
 Evidence: `src/adapters/mcp/{tools,server}.ts`, `src/composition/mcp.ts`,
 `test/mcp.test.ts`, `scripts/acceptance.mjs`, `docs/clients.md`,
@@ -23,11 +26,11 @@ client.
 | Transport | Direct Postgres via `DATABASE_URL`; stdout is protocol-only NDJSON, stderr for diagnostics | `docs/clients.md:47-56`, `test/mcp.test.ts:435-444` |
 
 ## 1. Transport contract
-Entry point is `npm run mcp` = `node src/composition/mcp.ts`
-(`package.json:49-50`). The replacement is the single `curved` binary's `mcp` subcommand (one of the
+The reference entry point was `npm run mcp` = `node src/composition/mcp.ts`
+(`package.json:49-50`); the implementation is the single `curved` binary's `mcp` subcommand (one of the
 six reserved words `serve`, `migrate`, `mcp`, `healthcheck`, `version`, `hmac`), with the same
-environment contract. There is no separate `curved-mcp` executable; `curved-mcp` below is the crate
-name only.
+environment contract, installed as `curved mcp`. There is no separate `curved-mcp` executable;
+`curved-mcp` below is the crate name only.
 
 | Concern | Current behavior (to reproduce) |
 |---|---|
@@ -66,7 +69,7 @@ Undefined SDK fields (`annotations`, `outputSchema`, `icons`, `execution`,
 
 | Case | Text |
 |---|---|
-| Blank token | `not_authenticated: no agent token: set CURVED_AGENT_TOKEN to a token created with "node src/composition/cli.ts agent add <name>"` |
+| Blank token | `not_authenticated: no agent token: set CURVED_AGENT_TOKEN to a token created with "curved agent add <name>"` |
 | Unknown token | `not_authenticated: agent token is not valid` |
 
 Sources: `src/adapters/mcp/server.ts:43-52`, `src/application/agents.ts:25-35`.
@@ -317,6 +320,15 @@ just the happy path.
 - Do not use `METHOD_NOT_FOUND` for an unknown tool.
 
 ## 6. Parity harness
+Implemented state: `test/parity/mcp.test.ts` replays the checked-in
+`test/parity/golden/mcp.json` through the Rust `curved mcp` process (default
+`target/release/curved` + `["mcp"]`); the transcript was recorded from the Rust
+implementation and reviewed, and `npm run parity:generate` rewrites it from that
+implementation. `CURVED_MCP_BIN`/`CURVED_MCP_ARGS` still point the harness at
+another process, e.g. `node` + `src/composition/mcp.ts` for the legacy oracle.
+The differential design below records how the Rust implementation was validated
+before the cutover; the Rust-recorded transcript is now the guard.
+
 Raw NDJSON runner modeled on `startRawServer` (`test/mcp.test.ts:246-374`).
 Spawn TS and Rust with identical env and two identically seeded throwaway
 databases (mutations change sequences); reset and replay if one DB is used.
@@ -350,18 +362,19 @@ this task) so schema drift is reviewable. Point the existing acceptance `mcp`
 leg (`scripts/acceptance.mjs:1284-1672`) at the Rust binary behind a transitional
 `CURVED_MCP_BIN` switch and keep the expected-name list.
 
-## 7. Risks and open questions
+## 7. Risks and decisions
 
 | Item | Risk or decision |
 |---|---|
-| Blank-token hint | Current text names the Node CLI. Recommended replacement: `no agent token: set CURVED_AGENT_TOKEN to a token created with "curved agent add <name>"`. Tests only require `not_authenticated` and `CURVED_AGENT_TOKEN` (`test/mcp.test.ts:1157-1170`); update `docs/clients.md` and the skill too. |
+| Blank-token hint | Resolved at B6: the hint names `curved agent add <name>` (section 1.1); tests only require `not_authenticated` and `CURVED_AGENT_TOKEN` (`test/mcp.test.ts:1157-1170`); `docs/clients.md` and the skill were updated. |
 | Zod message drift | `Too big`, `Too small`, `Invalid option` are zod 4.6.7 wording; pin in validator and golden transcript. |
 | `$schema` / key order | Keep `$schema`; compare canonical JSON. Byte parity would require `preserve_order` plus TS order. |
 | rmcp defaults | Clear `is_error:Some(false)` from `CallToolResult::success`; use `INVALID_PARAMS` (-32602), not the trait's `METHOD_NOT_FOUND`, for unknown tools. |
 | Behavior preservation | Keep the missing `create_issue` agent name and the per-call agent-row lookup (token string fixed at startup); changing either alters the event contract or deletion behavior. |
-| Modern protocol | `rmcp` may serve `server/discover`/2026-07-28; assert the 2025-06-18 `initialize` path stays exact. `rmcp` has no `2024-10-07` constant (TS does), so that pre-2025 request will negotiate differently; accept and document the delta. |
+| Modern protocol | `rmcp` may serve `server/discover`/2026-07-28; assert the 2025-06-18 `initialize` path stays exact. Allowed B6 delta: `rmcp` has no `2024-10-07` constant (TS does), so that pre-2025 request negotiates through the unsupported-version fallback to `2025-11-25`; accepted and recorded in the Rust golden. |
 
-Open questions: switch the blank-token hint to `curved agent add` now
-(recommended) or keep the Node path for one release; keep serverInfo `0.0.0`
-(recommended); run both binaries in CI for the cutover release, then keep the
-golden transcript on the Rust side (recommended).
+Resolved at B6: the blank-token hint names `curved agent add <name>`; serverInfo
+stays `{"name":"curved","version":"0.0.0"}`; the MCP golden transcript is
+recorded from the Rust implementation, reviewed like code, and replayed against
+Rust, with the Node oracle still selectable through
+`CURVED_MCP_BIN`/`CURVED_MCP_ARGS` until CRV-50.
