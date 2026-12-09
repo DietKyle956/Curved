@@ -174,7 +174,7 @@ impl WebAuthnEngine for FakeWebAuthn {
     ) -> Result<AuthenticationOptions, AppError> {
         let challenge = self.issue_challenge().await;
         Ok(AuthenticationOptions {
-            options: json!({ "challenge": challenge }),
+            options: json!({ "challenge": challenge, "hints": ["client-device"] }),
             challenge,
         })
     }
@@ -229,7 +229,10 @@ mod tests {
 
         let second = engine.authentication_options(&config(), &[]).await.unwrap();
         assert_eq!(second.challenge, "challenge-2");
-        assert_eq!(second.options, json!({ "challenge": "challenge-2" }));
+        assert_eq!(
+            second.options,
+            json!({ "challenge": "challenge-2", "hints": ["client-device"] })
+        );
     }
 
     #[tokio::test]
