@@ -9,7 +9,7 @@ name: curved-prod
 # which owns the GET read routes, the POST/DELETE session routes, the
 # project/feature write routes, the issue create/patch/labels/unblock routes,
 # the agent flow (issue transition, comments, relations, block, release, and
-# claims), and the GitHub webhook by default.
+# claims), the GitHub webhook, and server-sent events (/api/events) by default.
 # Route ownership lives in deploy/routes.caddy.
 
 services:
@@ -112,9 +112,10 @@ services:
       CURVED_HSTS_MAX_AGE: ${CURVED_HSTS_MAX_AGE:-}
       # Upstreams named by deploy/routes.caddy and deploy/Caddyfile. Reads (B1),
       # POST/DELETE /api/session (B2), project/feature writes (B3), issue
-      # create/patch/labels/unblock (B4), the agent flow (B5), and the GitHub
-      # webhook (B7) each revert to Node with their own variable, from the
-      # environment or deploy/.env, without touching the snippet.
+      # create/patch/labels/unblock (B4), the agent flow (B5), the GitHub
+      # webhook (B7), and server-sent events (B8) each revert to Node with
+      # their own variable, from the environment or deploy/.env, without
+      # touching the snippet.
       APP_UPSTREAM: app:4747
       APP_RS_UPSTREAM: app-rs:4747
       READS_UPSTREAM: ${READS_UPSTREAM:-app-rs:4747}
@@ -123,6 +124,7 @@ services:
       ISSUES_UPSTREAM: ${ISSUES_UPSTREAM:-app-rs:4747}
       AGENT_UPSTREAM: ${AGENT_UPSTREAM:-app-rs:4747}
       WEBHOOK_UPSTREAM: ${WEBHOOK_UPSTREAM:-app-rs:4747}
+      EVENTS_UPSTREAM: ${EVENTS_UPSTREAM:-app-rs:4747}
     ports:
       - "${CURVED_HTTP_PORT:-80}:80"
       - "${CURVED_HTTPS_PORT:-443}:443"

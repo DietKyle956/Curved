@@ -87,10 +87,14 @@ which owns transition, comments, relation add/remove, block, release, and
 claim-next; B7 adds a `@webhook` matcher for `POST` on exactly
 `/webhooks/github`, proxied to `WEBHOOK_UPSTREAM` (default `app-rs:4747`), so
 the GitHub webhook is native while every other method on that path and the
-trailing-slash form stay with the fallback; and a bare fallback is proxied to
-`APP_UPSTREAM` (Node), so the routes outside those matchers, `/api/events`,
-static assets, and the passkey routes other than availability, including the
-`/api/session/passkey*` routes until B10, stay on `app`. Only
+trailing-slash form stay with the fallback; B8 adds an `@events` matcher for
+`GET` on exactly `/api/events`, proxied to `EVENTS_UPSTREAM` (default
+`app-rs:4747`) with `flush_interval -1`, so the server-sent event stream is
+native while every other method on that path and the trailing-slash form stay
+with the fallback; and a bare fallback is proxied to `APP_UPSTREAM` (Node), so
+the routes outside those matchers, static assets, and the passkey routes other
+than availability, including the `/api/session/passkey*` routes until B10, stay
+on `app`. Only
 Caddy faces the network, and Postgres is reachable only from
 loopback on the host. The development `docker-compose.yml` at the repository
 root is unchanged.
@@ -110,7 +114,7 @@ Fill `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `CURVED_UI_TOKEN`,
 `GITHUB_WEBHOOK_SECRET`, `CURVED_DOMAIN`, `ACME_EMAIL`, and
 `CURVED_HSTS_MAX_AGE`, and keep `COOKIE_SECURE=1` for the HTTPS stack. The file
 also carries optional host-port and image overrides, commented route-ownership
-upstream overrides (`READS_UPSTREAM` through `WEBHOOK_UPSTREAM`), and commented
+upstream overrides (`READS_UPSTREAM` through `EVENTS_UPSTREAM`), and commented
 `CURVED_WEBAUTHN_ORIGINS` and `CURVED_WEBAUTHN_RP_ID` overrides. Passkey origins
 default to `https://$CURVED_DOMAIN` and the RP ID to that hostname, so an
 existing `deploy/.env` needs no new key. The file is gitignored, so secrets stay
@@ -176,8 +180,10 @@ the issue write matchers: `POST /api/issues`, `PATCH /api/issues/<key>`, `POST
 `app-rs:4747`), and `AGENT_UPSTREAM` the one that serves the agent-flow
 matchers: `POST` on `/api/issues/<key>/transition`, `/comments`, `/relations`,
 `/block`, and `/release`, `DELETE /api/issues/<key>/relations/<blocking>`, and
-`POST /api/claims/next` (default `app-rs:4747`), and `WEBHOOK_UPSTREAM` the one
-that serves `POST /webhooks/github` (default `app-rs:4747`). Pointing a write
+`POST /api/claims/next` (default `app-rs:4747`), `WEBHOOK_UPSTREAM` the one
+that serves `POST /webhooks/github` (default `app-rs:4747`), and
+`EVENTS_UPSTREAM` the one that serves `GET /api/events` (default
+`app-rs:4747`). Pointing a write
 upstream back at Node reverts that slice without touching the snippet:
 
 ```sh
@@ -208,6 +214,16 @@ WEBHOOK_UPSTREAM=app:4747 docker compose -p curved-prod \
 
 Only `POST` on the exact path moves with this knob; `/webhooks/github/` and
 non-POST methods stay on the Node fallback.
+
+Event-stream ownership reverts independently as well:
+
+```sh
+EVENTS_UPSTREAM=app:4747 docker compose -p curved-prod \
+  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+```
+
+Only `GET` on the exact path moves with this knob; `/api/events/` and non-GET
+methods stay on the Node fallback.
 
 `READS_UPSTREAM=app:4747 scripts/compose-smoke.sh`
 proves the read rollback direction with the same assertions. Reverting a single
@@ -242,10 +258,13 @@ loopback-only Postgres bind, both `app` and
 proves ownership from the request logs: `/api/me`, project detail, `/api/ready`,
 and issue detail appear only in the `READS_UPSTREAM` app's log (app-rs by
 default), `POST /webhooks/github 401` only in the `WEBHOOK_UPSTREAM` app's
+(app-rs by default), `GET /api/events` only in the `EVENTS_UPSTREAM` app's
 (app-rs by default), the trailing-slash and non-POST lines only in `app`'s,
 and the direct owner probe only in `app-rs`'s. A webhook leg then points
 `WEBHOOK_UPSTREAM` at the other app, recreates Caddy, and proves the flipped
-owner logged the new line before restoring the configured owner. The project
+owner logged the new line before restoring the configured owner; an event leg
+does the same for `EVENTS_UPSTREAM` and asserts the flipped owner answers a
+fresh `ready` frame. The project
 list is not asserted because the Node healthcheck polls it.
 `npm run smoke:compose -- --keep` keeps the smoke image for inspection.
 
@@ -542,6 +561,19 @@ Putting `SESSION_UPSTREAM=app:4747` in `deploy/.env` and rerunning the same `up`
 persists that rollback too, with the same re-read rule for `caddy`. Only `POST`
 and `DELETE /api/session` move with this knob; the passkey session routes
 (`/api/session/passkey*`) stay on Node until B10.
+
+The B8 event stream flips the same way:
+
+```sh
+EVENTS_UPSTREAM=app:4747 docker compose -p curved-prod \
+  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+```
+
+Putting `EVENTS_UPSTREAM=app:4747` in `deploy/.env` and rerunning the same `up`
+persists that rollback too, with the same re-read rule for `caddy`. Only `GET`
+on exactly `/api/events` moves with this knob; `/api/events/` and non-GET
+methods stay on Node. The SPA reconnects after the flip, and the new owner sends
+a fresh `ready` frame.
 
 A rollback also prints that a migration which is not backward compatible needs a
 database restore instead of an image rollback: the newer schema stays in place

@@ -5,10 +5,11 @@
 # over TLS. Migrations run once through `/curved migrate` before either app
 # starts, and route ownership (the read paths, POST/DELETE /api/session, the
 # project/feature writes, the issue create/patch/label/unblock writes, the B5
-# agent flow, and the B7 GitHub webhook) is read from the two services' request
-# logs, with a webhook upstream flip/recreate round trip. The gate then
-# takes a nightly backup set through deploy/backup.sh and restores it through
-# deploy/restore.sh (Postgres into a drill database, Caddy in place).
+# agent flow, the B7 GitHub webhook, and the B8 server-sent events) is read from
+# the two services' request logs, with webhook and event-stream upstream
+# flip/recreate round trips. The gate then takes a nightly backup set through
+# deploy/backup.sh and restores it through deploy/restore.sh (Postgres into a
+# drill database, Caddy in place).
 # The stack and its volumes are always removed; the smoke image is removed
 # unless `--keep` is given.
 set -euo pipefail
@@ -41,9 +42,10 @@ webhook secrets, and free host ports, then verifies the stack through Caddy
 over TLS: the HTTP to HTTPS redirect, the SPA shell, compression of the JS
 bundle, the HSTS toggle, the token boundary, the Secure session cookie, the
 issue lifecycle, SSE frames, the GitHub webhook route and its exact-path
-ownership flip, the published ports, and the backup and restore path (a
-nightly set taken with deploy/backup.sh, verified, restored into a drill
-Postgres database, and restored in place for Caddy).
+ownership flip, the event-stream matcher and its ownership flip, the published
+ports, and the backup and restore path (a nightly set taken with
+deploy/backup.sh, verified, restored into a drill Postgres database, and
+restored in place for Caddy).
 
   --keep     Keep the built smoke image (tag: curved:compose-smoke). The
              stack and its volumes are still removed.
@@ -217,6 +219,20 @@ case "$WEBHOOK_UPSTREAM" in
 esac
 WEBHOOK_FLIP_UPSTREAM="$WEBHOOK_OTHER:4747"
 
+# The B8 server-sent events endpoint is a seventh route-table slice:
+# EVENTS_UPSTREAM names the app that serves GET on exactly /api/events. It
+# defaults to the Rust service; every other method on that path and the
+# trailing-slash form stay on the Node fallback. The SSE leg below streams from
+# this owner through Caddy, and the ownership leg flips this slice at runtime
+# to prove both directions with the same stack.
+EVENTS_UPSTREAM="${EVENTS_UPSTREAM:-app-rs:4747}"
+case "$EVENTS_UPSTREAM" in
+  app|app:*) EVENTS_OWNER="app"; EVENTS_OTHER="app-rs" ;;
+  app-rs|app-rs:*) EVENTS_OWNER="app-rs"; EVENTS_OTHER="app" ;;
+  *) fail "EVENTS_UPSTREAM=${EVENTS_UPSTREAM} names neither app nor app-rs" ;;
+esac
+EVENTS_FLIP_UPSTREAM="$EVENTS_OTHER:4747"
+
 cat > "$ENV_FILE" <<EOF
 POSTGRES_USER=$POSTGRES_USER
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
@@ -237,6 +253,7 @@ WRITES_UPSTREAM=$WRITES_UPSTREAM
 ISSUES_UPSTREAM=$ISSUES_UPSTREAM
 AGENT_UPSTREAM=$AGENT_UPSTREAM
 WEBHOOK_UPSTREAM=$WEBHOOK_UPSTREAM
+EVENTS_UPSTREAM=$EVENTS_UPSTREAM
 EOF
 chmod 600 "$ENV_FILE"
 
@@ -537,6 +554,14 @@ status="$(tls_status -X POST -H "Cookie: $cookie_pair" -H 'content-type: applica
 [ "$status" = "403" ] || fail "POST /api/claims/next (human) returned ${status:-nothing} (expected 403)"
 printf 'compose-smoke: PASS agent transition, relations, and block/release/claim probes through Caddy\n'
 
+# The event stream only accepts the session cookie; an unauthenticated GET on
+# exactly /api/events is a completed 401 response, so the ownership block below
+# can prove which app serves the slice from a request line. The open stream
+# underneath never finishes, and Node logs only on response finish.
+status="$(tls_status "$base_url/api/events" || true)"
+[ "$status" = "401" ] || fail "unauthenticated GET /api/events returned ${status:-nothing} (expected 401)"
+printf 'compose-smoke: PASS unauthenticated GET /api/events is 401 through Caddy\n'
+
 printf 'compose-smoke: streaming /api/events while commenting on SMK-1\n'
 curl -sN --max-time 60 --cacert "$CA_FILE" \
   --resolve "$DOMAIN:$HTTPS_PORT:127.0.0.1" \
@@ -636,8 +661,9 @@ printf 'compose-smoke: PASS GET /webhooks/github stays on the Node fallback (404
 # WRITES_UPSTREAM's app, the issue create/patch/label writes belong to
 # ISSUES_UPSTREAM's app, the agent-flow issue actions and claim-next belong to
 # AGENT_UPSTREAM's app, the exact webhook path belongs to WEBHOOK_UPSTREAM's
-# app, the trailing-slash probe and every other path belong to app, and a
-# direct request to the Rust service must show up only in app-rs.
+# app, the exact event-stream path belongs to EVENTS_UPSTREAM's app, the
+# trailing-slash probe and every other path belong to app, and a direct request
+# to the Rust service must show up only in app-rs.
 printf 'compose-smoke: checking request ownership between app and app-rs\n'
 
 # Prints the owning service's log tail and fails when `expected` is missing
@@ -690,15 +716,27 @@ assert_webhook_owner() {
   assert_owner "$WEBHOOK_OWNER" "$WEBHOOK_OTHER" "$1"
 }
 
-# Counts a request line in one service's log. The webhook flip leg uses counts
-# rather than presence: the same line already exists in the other service's log
-# from the default-owner assertion, so only an increase can prove the new
-# owner.
+assert_events_owner() {
+  assert_owner "$EVENTS_OWNER" "$EVENTS_OTHER" "$1"
+}
+
+# Counts a request line in one service's log. The webhook and event-stream flip
+# legs use counts rather than presence: the same line already exists in the
+# other service's log from the default-owner assertion, so only an increase can
+# prove the new owner.
 webhook_line_count() {
   local service="$1"
   local count
   count="$("${COMPOSE[@]}" logs --no-log-prefix "$service" 2>/dev/null \
     | grep -Fc 'POST /webhooks/github 401' || true)"
+  printf '%s' "${count:-0}"
+}
+
+events_line_count() {
+  local service="$1"
+  local count
+  count="$("${COMPOSE[@]}" logs --no-log-prefix "$service" 2>/dev/null \
+    | grep -Fc 'GET /api/events 401' || true)"
   printf '%s' "${count:-0}"
 }
 
@@ -767,6 +805,112 @@ assert_owner app app-rs 'POST /webhooks/github/ 404'
 assert_owner app app-rs 'GET /webhooks/github 404'
 printf 'compose-smoke: PASS exact POST /webhooks/github is served only by %s (WEBHOOK_UPSTREAM); the trailing slash and non-POST form only by app\n' \
   "$WEBHOOK_OWNER"
+
+# The B8 event-stream slice defaults to EVENTS_UPSTREAM's app. The unauth probe
+# above produced a completed 401 line; the streaming 200 line is not asserted
+# because Node logs only when a response finishes, and an SSE response is
+# aborted rather than finished. The ownership leg below flips this slice and
+# restores it, proving both directions with the same stack.
+assert_events_owner 'GET /api/events 401'
+printf 'compose-smoke: PASS unauthenticated GET /api/events is served only by %s (EVENTS_UPSTREAM)\n' \
+  "$EVENTS_OWNER"
+
+# EVENTS_UPSTREAM is a route-table flip too: point the throwaway env at the
+# other app, recreate only Caddy, and prove the slice moves with it. The unauth
+# probe is a completed 401, so its line count proves the owner (the streaming
+# 200 line still cannot finish on abort). The authenticated stream then
+# re-proves that the flipped owner serves events by yielding a fresh ready
+# frame. Counts prove the direction because the same line already exists in the
+# default owner's log.
+events_before_flip_owner="$(events_line_count "$EVENTS_OWNER")"
+events_before_flip_other="$(events_line_count "$EVENTS_OTHER")"
+if ! sed -i "s/^EVENTS_UPSTREAM=.*/EVENTS_UPSTREAM=$EVENTS_FLIP_UPSTREAM/" "$ENV_FILE"; then
+  fail "could not point EVENTS_UPSTREAM at $EVENTS_FLIP_UPSTREAM in the smoke env file"
+fi
+printf 'compose-smoke: flipping EVENTS_UPSTREAM to %s and recreating caddy\n' "$EVENTS_FLIP_UPSTREAM"
+if ! "${COMPOSE[@]}" up -d --no-deps --force-recreate caddy; then
+  fail "could not recreate caddy with EVENTS_UPSTREAM=$EVENTS_FLIP_UPSTREAM"
+fi
+events_status=""
+for _ in $(seq 1 30); do
+  events_status="$(tls_status "$base_url/api/events" || true)"
+  [ "$events_status" = "401" ] && break
+  sleep 1
+done
+[ "$events_status" = "401" ] \
+  || fail "unauthenticated GET /api/events returned ${events_status:-nothing} after EVENTS_UPSTREAM=$EVENTS_FLIP_UPSTREAM recreate (expected 401)"
+events_flipped=0
+for _ in $(seq 1 10); do
+  if [ "$(events_line_count "$EVENTS_OTHER")" -gt "$events_before_flip_other" ]; then
+    events_flipped=1
+    break
+  fi
+  sleep 1
+done
+[ "$events_flipped" -eq 1 ] \
+  || fail "$EVENTS_OTHER did not log the event-stream runtime flip to $EVENTS_FLIP_UPSTREAM"
+[ "$(events_line_count "$EVENTS_OWNER")" -eq "$events_before_flip_owner" ] \
+  || fail "$EVENTS_OWNER logged the event-stream probe while EVENTS_UPSTREAM=$EVENTS_FLIP_UPSTREAM"
+
+# A fresh ready frame from the flipped owner proves the slice serves, not just
+# that the matcher moved; the default stream above wrote a separate file, so
+# this frame cannot be a stale one.
+curl -sN --max-time 60 --cacert "$CA_FILE" \
+  --resolve "$DOMAIN:$HTTPS_PORT:127.0.0.1" \
+  -H "Cookie: $cookie_pair" "$base_url/api/events" \
+  > "$TMP_DIR/sse-flip.txt" 2>"$TMP_DIR/sse-flip.err" &
+SSE_PID=$!
+events_ready=0
+for _ in $(seq 1 5); do
+  if grep -q '^event: ready' "$TMP_DIR/sse-flip.txt" 2>/dev/null; then
+    events_ready=1
+    break
+  fi
+  sleep 1
+done
+if [ "$events_ready" -ne 1 ]; then
+  printf 'compose-smoke: flipped SSE stream tail follows\n' >&2
+  tail -n 40 "$TMP_DIR/sse-flip.txt" >&2 || true
+  fail "SSE stream did not emit event: ready from $EVENTS_FLIP_UPSTREAM within 5s"
+fi
+kill "$SSE_PID" >/dev/null 2>&1 || true
+wait "$SSE_PID" >/dev/null 2>&1 || true
+SSE_PID=""
+printf 'compose-smoke: PASS EVENTS_UPSTREAM=%s served a fresh ready frame through %s\n' \
+  "$EVENTS_FLIP_UPSTREAM" "$EVENTS_OTHER"
+
+# Restore the configured owner and prove the same line comes back to it.
+if ! sed -i "s/^EVENTS_UPSTREAM=.*/EVENTS_UPSTREAM=$EVENTS_UPSTREAM/" "$ENV_FILE"; then
+  fail "could not restore EVENTS_UPSTREAM=$EVENTS_UPSTREAM in the smoke env file"
+fi
+printf 'compose-smoke: restoring EVENTS_UPSTREAM=%s and recreating caddy\n' "$EVENTS_UPSTREAM"
+if ! "${COMPOSE[@]}" up -d --no-deps --force-recreate caddy; then
+  fail "could not recreate caddy with EVENTS_UPSTREAM=$EVENTS_UPSTREAM"
+fi
+events_restore_owner="$(events_line_count "$EVENTS_OWNER")"
+events_restore_other="$(events_line_count "$EVENTS_OTHER")"
+events_status=""
+for _ in $(seq 1 30); do
+  events_status="$(tls_status "$base_url/api/events" || true)"
+  [ "$events_status" = "401" ] && break
+  sleep 1
+done
+[ "$events_status" = "401" ] \
+  || fail "unauthenticated GET /api/events returned ${events_status:-nothing} after restoring EVENTS_UPSTREAM=$EVENTS_UPSTREAM (expected 401)"
+events_restored=0
+for _ in $(seq 1 10); do
+  if [ "$(events_line_count "$EVENTS_OWNER")" -gt "$events_restore_owner" ]; then
+    events_restored=1
+    break
+  fi
+  sleep 1
+done
+[ "$events_restored" -eq 1 ] \
+  || fail "$EVENTS_OWNER did not log the event-stream probe after restoring EVENTS_UPSTREAM=$EVENTS_UPSTREAM"
+[ "$(events_line_count "$EVENTS_OTHER")" -eq "$events_restore_other" ] \
+  || fail "$EVENTS_OTHER logged the event-stream probe after EVENTS_UPSTREAM was restored to $EVENTS_UPSTREAM"
+printf 'compose-smoke: PASS EVENTS_UPSTREAM=%s restored event-stream ownership to %s\n' \
+  "$EVENTS_UPSTREAM" "$EVENTS_OWNER"
 
 # WEBHOOK_UPSTREAM is a route-table flip, not a snippet edit: point the
 # throwaway env at the other app, recreate Caddy, and prove the new request

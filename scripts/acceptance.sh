@@ -7,32 +7,36 @@
 # gate exercises the deployed routing: the GET read paths, the POST/DELETE
 # session routes, the POST/PATCH/DELETE project and feature writes, the issue
 # create/patch/label/unblock writes, the B5 agent flow (issue
-# transition/comments/relations/block/release and claim-next), and the B7
-# GitHub webhook default to the Rust service, and each reverted matcher
-# direction is checked too. With no `--reads-node`, no `--session-node`, no
-# `--writes-node`, no `--issues-node`, no `--agent-node`, no `--webhook-node`,
-# and none of `READS_UPSTREAM`, `SESSION_UPSTREAM`, `WRITES_UPSTREAM`,
-# `ISSUES_UPSTREAM`, `AGENT_UPSTREAM`, `WEBHOOK_UPSTREAM` set, this script runs
-# the orchestrator seven times: the default run (browser leg included, webhook
-# on Rust), then `--session-node --skip-browser` (session matcher reverted,
-# reads, writes, issues, agent, and webhook native), then `--writes-node
-# --skip-browser` (writes matcher reverted, reads, session, issues, agent, and
-# webhook native), then `--issues-node --skip-browser` (issues matcher
-# reverted, reads, session, writes, agent, and webhook native), then
-# `--agent-node --skip-browser` (agent matcher reverted, reads, session,
-# writes, issues, and webhook native), then `--webhook-node --skip-browser`
-# (webhook matcher reverted, reads, session, writes, issues, and agent native),
+# transition/comments/relations/block/release and claim-next), the B7 GitHub
+# webhook, and the B8 server-sent events default to the Rust service, and each
+# reverted matcher direction is checked too. With no `--reads-node`, no
+# `--session-node`, no `--writes-node`, no `--issues-node`, no `--agent-node`,
+# no `--webhook-node`, no `--events-node`, and none of `READS_UPSTREAM`,
+# `SESSION_UPSTREAM`, `WRITES_UPSTREAM`, `ISSUES_UPSTREAM`, `AGENT_UPSTREAM`,
+# `WEBHOOK_UPSTREAM`, `EVENTS_UPSTREAM` set, this script runs the orchestrator
+# eight times: the default run (browser leg included, webhook and events on
+# Rust), then `--session-node --skip-browser` (session matcher reverted, reads,
+# writes, issues, agent, webhook, and events native), then `--writes-node
+# --skip-browser` (writes matcher reverted, reads, session, issues, agent,
+# webhook, and events native), then `--issues-node --skip-browser` (issues
+# matcher reverted, reads, session, writes, agent, webhook, and events native),
+# then `--agent-node --skip-browser` (agent matcher reverted, reads, session,
+# writes, issues, webhook, and events native), then `--webhook-node
+# --skip-browser` (webhook matcher reverted, reads, session, writes, issues,
+# agent, and events native), then `--events-node --skip-browser` (events
+# matcher reverted, reads, session, writes, issues, agent, and webhook native),
 # then `--reads-node --skip-browser` (reads matcher reverted, session, writes,
-# issues, agent, and webhook native). Any explicit selection (`--reads-node`,
-# `--session-node`, `--writes-node`, `--issues-node`, `--agent-node`,
-# `--webhook-node`, `READS_UPSTREAM`, `SESSION_UPSTREAM`, `WRITES_UPSTREAM`,
-# `ISSUES_UPSTREAM`, `AGENT_UPSTREAM`, or `WEBHOOK_UPSTREAM`) runs the gate
-# once. Every leg runs against a throwaway
-# database, so the local `curved` database rows are never touched: Postgres is
-# started without applying migrations to it (`db.sh --no-migrate`), because the
-# orchestrator migrates the throwaway database itself and captures its safety
-# digests of the database before any schema write. The CLI legs drive the Rust
-# binary; the orchestrator itself stays on Node for now.
+# issues, agent, webhook, and events native). Any explicit selection
+# (`--reads-node`, `--session-node`, `--writes-node`, `--issues-node`,
+# `--agent-node`, `--webhook-node`, `--events-node`, `READS_UPSTREAM`,
+# `SESSION_UPSTREAM`, `WRITES_UPSTREAM`, `ISSUES_UPSTREAM`, `AGENT_UPSTREAM`,
+# `WEBHOOK_UPSTREAM`, or `EVENTS_UPSTREAM`) runs the gate once. Every leg runs
+# against a throwaway database, so the local `curved` database rows are never
+# touched: Postgres is started without applying migrations to it
+# (`db.sh --no-migrate`), because the orchestrator migrates the throwaway
+# database itself and captures its safety digests of the database before any
+# schema write. The CLI legs drive the Rust binary; the orchestrator itself
+# stays on Node for now.
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -75,33 +79,37 @@ for arg in "$@"; do
 done
 
 # The default invocation proves the checked-in matcher directions (Rust owns
-# every native slice, the webhook included) plus each reverted one. Any
-# explicit selection picks a single direction, so the extra runs are skipped.
+# every native slice, the webhook and events included) plus each reverted one.
+# Any explicit selection picks a single direction, so the extra runs are
+# skipped.
 explicit_direction=0
 for arg in "$@"; do
   case "$arg" in
-    --reads-node|--session-node|--writes-node|--issues-node|--agent-node|--webhook-node) explicit_direction=1 ;;
+    --reads-node|--session-node|--writes-node|--issues-node|--agent-node|--webhook-node|--events-node) explicit_direction=1 ;;
   esac
 done
 if [ -n "${READS_UPSTREAM:-}" ] || [ -n "${SESSION_UPSTREAM:-}" ] \
   || [ -n "${WRITES_UPSTREAM:-}" ] || [ -n "${ISSUES_UPSTREAM:-}" ] \
-  || [ -n "${AGENT_UPSTREAM:-}" ] || [ -n "${WEBHOOK_UPSTREAM:-}" ]; then
+  || [ -n "${AGENT_UPSTREAM:-}" ] || [ -n "${WEBHOOK_UPSTREAM:-}" ] \
+  || [ -n "${EVENTS_UPSTREAM:-}" ]; then
   explicit_direction=1
 fi
 
 node scripts/acceptance.mjs "$@"
 
 if [ "$explicit_direction" -eq 0 ]; then
-  printf 'acceptance: re-running the gate with --session-node --skip-browser (session matcher reverted, reads, writes, issues, agent, and webhook native)\n'
+  printf 'acceptance: re-running the gate with --session-node --skip-browser (session matcher reverted, reads, writes, issues, agent, webhook, and events native)\n'
   node scripts/acceptance.mjs --session-node --skip-browser
-  printf 'acceptance: re-running the gate with --writes-node --skip-browser (writes matcher reverted, reads, session, issues, agent, and webhook native)\n'
+  printf 'acceptance: re-running the gate with --writes-node --skip-browser (writes matcher reverted, reads, session, issues, agent, webhook, and events native)\n'
   node scripts/acceptance.mjs --writes-node --skip-browser
-  printf 'acceptance: re-running the gate with --issues-node --skip-browser (issues matcher reverted, reads, session, writes, agent, and webhook native)\n'
+  printf 'acceptance: re-running the gate with --issues-node --skip-browser (issues matcher reverted, reads, session, writes, agent, webhook, and events native)\n'
   node scripts/acceptance.mjs --issues-node --skip-browser
-  printf 'acceptance: re-running the gate with --agent-node --skip-browser (agent matcher reverted, reads, session, writes, issues, and webhook native)\n'
+  printf 'acceptance: re-running the gate with --agent-node --skip-browser (agent matcher reverted, reads, session, writes, issues, webhook, and events native)\n'
   node scripts/acceptance.mjs --agent-node --skip-browser
-  printf 'acceptance: re-running the gate with --webhook-node --skip-browser (webhook matcher reverted, reads, session, writes, issues, and agent native)\n'
+  printf 'acceptance: re-running the gate with --webhook-node --skip-browser (webhook matcher reverted, reads, session, writes, issues, agent, and events native)\n'
   node scripts/acceptance.mjs --webhook-node --skip-browser
-  printf 'acceptance: re-running the gate with --reads-node --skip-browser (reads matcher reverted, session, writes, issues, agent, and webhook native)\n'
+  printf 'acceptance: re-running the gate with --events-node --skip-browser (events matcher reverted, reads, session, writes, issues, agent, and webhook native)\n'
+  node scripts/acceptance.mjs --events-node --skip-browser
+  printf 'acceptance: re-running the gate with --reads-node --skip-browser (reads matcher reverted, session, writes, issues, agent, webhook, and events native)\n'
   node scripts/acceptance.mjs --reads-node --skip-browser
 fi

@@ -15,6 +15,7 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use curved_application::AppResult;
 use curved_application::ports::Ports;
+use std::future::Future;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
@@ -53,10 +54,16 @@ pub fn create_app(state: AppState, log_requests: bool) -> Router {
     }
 }
 
-/// Serves `app` on `listener` until SIGINT or SIGTERM asks for shutdown.
-pub async fn serve(listener: TcpListener, app: Router) -> std::io::Result<()> {
+/// Serves `app` on `listener` until `shutdown` resolves, then drains it.
+///
+/// Signal handling belongs to the composition root: it must close the event
+/// hub first, so open streams end before the server drains.
+pub async fn serve<F>(listener: TcpListener, app: Router, shutdown: F) -> std::io::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown)
         .await
 }
 
@@ -99,6 +106,9 @@ async fn handle_api(state: AppState, parts: &Parts, body: Body) -> Response {
     // Node checks events, session, passkeys, me, projects (features nested),
     // issues, ready, then claims. Modules not in this slice return `None`, so
     // their paths keep the constant 404 without an auth lookup.
+    if let Some(result) = crate::sse::handle(&context).await {
+        return finish(result);
+    }
     if let Some(result) = routes::session::handle(&context).await {
         return finish(result);
     }
@@ -141,24 +151,4 @@ async fn log_request(request: Request, next: Next) -> Response {
     let response = next.run(request).await;
     println!("{method} {path} {}", response.status().as_u16());
     response
-}
-
-/// Completes on either SIGINT or SIGTERM; other platforms fall back to Ctrl-C.
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-
-        let interrupt = signal(SignalKind::interrupt());
-        let terminate = signal(SignalKind::terminate());
-        if let (Ok(mut interrupt), Ok(mut terminate)) = (interrupt, terminate) {
-            tokio::select! {
-                _ = interrupt.recv() => {}
-                _ = terminate.recv() => {}
-            }
-            return;
-        }
-    }
-
-    let _ = tokio::signal::ctrl_c().await;
 }

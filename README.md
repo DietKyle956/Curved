@@ -114,9 +114,11 @@ working               integration branch, Verify-gated
 During the Rust transition the stack runs two backend processes over Postgres
 18 behind Caddy: the Node 26 `app` serving the routes outside the Rust slices,
 and the Rust `app-rs` running `/curved serve`, which serves the HTTP read,
-session, write, issue-write, and agent-flow slices plus `POST /webhooks/github`
-(Caddy sends the webhook to `WEBHOOK_UPSTREAM`, default `app-rs:4747`;
-`WEBHOOK_UPSTREAM=app:4747` reverts it until B11). The tree is layered:
+session, write, issue-write, agent-flow, and event-stream slices plus
+`POST /webhooks/github` (Caddy sends the webhook to `WEBHOOK_UPSTREAM` and the
+event stream to `EVENTS_UPSTREAM`, default `app-rs:4747`;
+`WEBHOOK_UPSTREAM=app:4747` or `EVENTS_UPSTREAM=app:4747` reverts that slice to
+Node until B11). The tree is layered:
 `src/domain/` holds pure rules, `src/application/` the SQL-free use cases and
 their ports,
 `src/adapters/` the HTTP, MCP, Postgres, and static boundaries, and

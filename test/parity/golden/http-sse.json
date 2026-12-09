@@ -1,0 +1,50 @@
+{
+  "cases": [
+    {
+      "body": "{\n  \"error\": {\n    \"code\": \"not_authenticated\",\n    \"message\": \"authentication required\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "sse.unauth",
+      "status": 401
+    },
+    {
+      "body": "{\n  \"error\": {\n    \"code\": \"not_authenticated\",\n    \"message\": \"authentication required\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "sse.bearer-only",
+      "status": 401
+    },
+    {
+      "body": "{\n  \"error\": {\n    \"code\": \"not_found\",\n    \"message\": \"route not found\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "sse.non-get",
+      "status": 404
+    },
+    {
+      "body": "{\n  \"error\": {\n    \"code\": \"not_found\",\n    \"message\": \"route not found\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "sse.trailing-slash",
+      "status": 404
+    },
+    {
+      "frames": [
+        "event: ready\ndata: {}\n\n",
+        "event: issues_changed\ndata: 1\n\n"
+      ],
+      "headers": {
+        "cache-control": "no-cache, no-transform",
+        "content-type": "text/event-stream; charset=utf-8",
+        "x-accel-buffering": "no"
+      },
+      "id": "sse.stream",
+      "status": 200
+    }
+  ],
+  "version": 1
+}
