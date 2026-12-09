@@ -9,11 +9,11 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use curved_application::ports::Ports;
+use curved_application::ports::{Ports, WebAuthnConfig, WebAuthnEngine};
 use curved_postgres::bind::PgPorts;
 
 use crate::config::Config;
-use crate::connect_ports;
+use crate::connect_ports_with_webauthn;
 
 /// Runs the HTTP server until a shutdown signal arrives.
 pub fn run() -> ExitCode {
@@ -49,7 +49,8 @@ pub fn run() -> ExitCode {
 
 /// Builds the ports, binds the socket, and serves until shutdown.
 async fn serve(config: Config) -> Result<(), String> {
-    let ports = connect_ports(&config.database_url)
+    let webauthn = Arc::new(curved_webauthn::Engine) as Arc<dyn WebAuthnEngine>;
+    let ports = connect_ports_with_webauthn(&config.database_url, webauthn)
         .map_err(|error| format!("curved serve: could not configure the database: {error}"))?;
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", config.port))
@@ -67,7 +68,10 @@ async fn serve(config: Config) -> Result<(), String> {
         ports: http_ports,
         ui_token: config.ui_token.clone(),
         webhook_secret: config.webhook_secret.clone(),
-        rp_id: config.webauthn_rp_id.clone(),
+        webauthn: WebAuthnConfig {
+            rp_id: config.webauthn_rp_id.clone(),
+            origins: config.webauthn_origins.clone(),
+        },
         cookie_secure: config.cookie_secure,
         spa: curved_http::Spa::new(config.web_dist.clone()),
     };

@@ -6,14 +6,14 @@
 // POST/DELETE session routes, the POST/PATCH/DELETE project and feature
 // writes, the issue create/patch/label/unblock writes, the B5 agent flow
 // (issue transition/comments/relations/block/release and claim-next), the B7
-// GitHub webhook, the B8 server-sent events, and the B9 SPA shell and static
-// assets to the Rust service by default, and `--reads-node` (or
-// READS_UPSTREAM), `--session-node` (or SESSION_UPSTREAM), `--writes-node` (or
-// WRITES_UPSTREAM), `--issues-node` (or ISSUES_UPSTREAM), `--agent-node` (or
-// AGENT_UPSTREAM), `--webhook-node` (or WEBHOOK_UPSTREAM), `--events-node` (or
-// EVENTS_UPSTREAM), and `--static-node` (or STATIC_UPSTREAM) prove the same
-// gate with Node owning any slice, so each rollback direction stays verifiable
-// independently.
+// GitHub webhook, the B8 server-sent events, the B9 SPA shell and static
+// assets, and the B10 passkey routes to the Rust service by default, and
+// `--reads-node` (or READS_UPSTREAM), `--session-node` (or SESSION_UPSTREAM),
+// `--writes-node` (or WRITES_UPSTREAM), `--issues-node` (or ISSUES_UPSTREAM),
+// `--agent-node` (or AGENT_UPSTREAM), `--webhook-node` (or WEBHOOK_UPSTREAM),
+// `--events-node` (or EVENTS_UPSTREAM), `--static-node` (or STATIC_UPSTREAM),
+// and `--passkeys-node` (or PASSKEYS_UPSTREAM) prove the same gate with Node
+// owning any slice, so each rollback direction stays verifiable independently.
 //
 // The gate never touches the default `curved` database's rows: it captures a
 // per-table digest of them up front, runs every leg against
@@ -105,7 +105,7 @@ const OWNER_PROBE_PATH = "/__acceptance_owner_probe__";
  */
 const PALETTE_FILLER_ISSUES = 24;
 
-const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node] [--writes-node] [--issues-node] [--agent-node] [--webhook-node] [--events-node] [--static-node]
+const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node] [--writes-node] [--issues-node] [--agent-node] [--webhook-node] [--events-node] [--static-node] [--passkeys-node]
 
   --skip-browser   Skip the browser leg (scripts/acceptance-browser.mjs).
   --keep           Keep the throwaway database and print its name.
@@ -137,18 +137,27 @@ const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--r
   --static-node    Assert the SPA shell and static assets are owned by the Node
                    app rather than the Rust app-rs, the same gate for a static
                    rollback. STATIC_UPSTREAM=app:4747 has the same effect.
+  --passkeys-node  Assert the passkey routes (GET /api/passkeys/available, GET
+                   /api/passkeys, POST /api/passkeys/options, POST
+                   /api/passkeys, DELETE /api/passkeys/<id>, POST
+                   /api/session/passkey/options, and POST /api/session/passkey)
+                   are owned by the Node app rather than the Rust app-rs, the
+                   same gate for a passkey rollback.
+                   PASSKEYS_UPSTREAM=app:4747 has the same effect.
 
-scripts/acceptance.sh runs this file nine times by default: the caller's flags
-(default route table, webhook, events, and static on Rust), then
+scripts/acceptance.sh runs this file ten times by default: the caller's flags
+(default route table, webhook, events, static, and passkeys on Rust; the
+browser leg's real passkey ceremony needs the native owner), then
 --session-node --skip-browser, then --writes-node --skip-browser, then
 --issues-node --skip-browser, then --agent-node --skip-browser, then
 --webhook-node --skip-browser, then --events-node --skip-browser, then
---static-node --skip-browser, then --reads-node --skip-browser, so each
-matcher direction is gated on its own. Passing --reads-node, --session-node,
---writes-node, --issues-node, --agent-node, --webhook-node, --events-node,
---static-node, READS_UPSTREAM, SESSION_UPSTREAM, WRITES_UPSTREAM,
-ISSUES_UPSTREAM, AGENT_UPSTREAM, WEBHOOK_UPSTREAM, EVENTS_UPSTREAM, or
-STATIC_UPSTREAM selects a single direction.
+--static-node --skip-browser, then --passkeys-node --skip-browser, then
+--reads-node --skip-browser, so each matcher direction is gated on its own.
+Passing --reads-node, --session-node, --writes-node, --issues-node,
+--agent-node, --webhook-node, --events-node, --static-node, --passkeys-node,
+READS_UPSTREAM, SESSION_UPSTREAM, WRITES_UPSTREAM, ISSUES_UPSTREAM,
+AGENT_UPSTREAM, WEBHOOK_UPSTREAM, EVENTS_UPSTREAM, STATIC_UPSTREAM, or
+PASSKEYS_UPSTREAM selects a single direction.
 
 Legs: database, cli, mcp, server, http+sse, webhook, palette-seed, browser.
 `;
@@ -285,6 +294,7 @@ function parseArgs(argv) {
     webhookNode: false,
     eventsNode: false,
     staticNode: false,
+    passkeysNode: false,
   };
   for (const arg of argv) {
     if (arg === "--skip-browser") {
@@ -325,6 +335,10 @@ function parseArgs(argv) {
     }
     if (arg === "--static-node") {
       options.staticNode = true;
+      continue;
+    }
+    if (arg === "--passkeys-node") {
+      options.passkeysNode = true;
       continue;
     }
     if (arg === "--help" || arg === "-h") {
@@ -450,6 +464,20 @@ function resolveEventsOwner(options) {
  */
 function resolveStaticOwner(options) {
   return resolveOwner(options, "staticNode", "STATIC_UPSTREAM");
+}
+
+/**
+ * The app that owns the B10 passkey routes for this run. deploy/routes.caddy
+ * sends GET, POST, and DELETE on `/api/passkeys` and `/api/passkeys/*`, plus
+ * every method on `/api/session/passkey` and `/api/session/passkey/*`, to
+ * `{$PASSKEYS_UPSTREAM}`, which defaults to the Rust service; `--passkeys-node`
+ * or `PASSKEYS_UPSTREAM=app[:port]` proves the passkey slice's rollback
+ * independently of every other matcher. The matcher sits before @reads and
+ * @session so `/api/passkeys/available` and the passkey session routes follow
+ * this owner instead of their neighbours.
+ */
+function resolvePasskeysOwner(options) {
+  return resolveOwner(options, "passkeysNode", "PASSKEYS_UPSTREAM");
 }
 
 /** Reads a single key out of the repo `.env`, mimicking `loadConfig`. */
@@ -2343,8 +2371,8 @@ function removeCaddyContainer(name) {
  * `eventsOwner`, and `staticOwner` select which app deploy/routes.caddy hands
  * the read paths, the POST/DELETE session routes, the project/feature writes,
  * the issue create/patch/label/unblock writes, the B5 agent-flow routes, the
- * B7 GitHub webhook, the B8 event stream, and the B9 SPA shell and static
- * assets to, independently of each other.
+ * B7 GitHub webhook, the B8 event stream, the B9 SPA shell and static assets,
+ * and the B10 passkey routes to, independently of each other.
  */
 async function startStack(
   databaseUrl,
@@ -2356,6 +2384,7 @@ async function startStack(
   webhookOwner,
   eventsOwner,
   staticOwner,
+  passkeysOwner,
 ) {
   const leg = "server";
   if (!existsSync(ROUTES_SNIPPET)) {
@@ -2378,6 +2407,8 @@ async function startStack(
     eventsOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const staticUpstream =
     staticOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
+  const passkeysUpstream =
+    passkeysOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const uiToken = `ui_${randomBytes(18).toString("base64url")}`;
   const webhookSecret = `whsec_${randomBytes(18).toString("base64url")}`;
   const sharedEnv = {
@@ -2469,6 +2500,8 @@ async function startStack(
       `EVENTS_UPSTREAM=${eventsUpstream}`,
       "--env",
       `STATIC_UPSTREAM=${staticUpstream}`,
+      "--env",
+      `PASSKEYS_UPSTREAM=${passkeysUpstream}`,
       CADDY_IMAGE,
     ],
     env: sharedEnv,
@@ -2508,6 +2541,7 @@ async function startStack(
     webhookOwner,
     eventsOwner,
     staticOwner,
+    passkeysOwner,
     // Chromium treats `localhost` as a secure context, which WebAuthn requires.
     browserBaseUrl: `http://localhost:${caddyPort}`,
     logs: {
@@ -2648,6 +2682,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     agentOwner,
     eventsOwner,
     staticOwner,
+    passkeysOwner,
   } = server;
   const bearer = { authorization: `Bearer ${uiToken}` };
 
@@ -2668,10 +2703,12 @@ async function httpLeg(server, databaseUrl, alphaToken) {
   // default, app with `--reads-node`), and a request sent straight to the Rust
   // port is app-rs's. The ports are unpublished, so neither log can borrow the
   // other's traffic. Every read family deploy/routes.caddy hands to @reads gets
-  // its own line below: /api/me, /api/passkeys/available, /api/projects/<key>,
+  // its own line below: /api/me, /api/projects/<key>,
   // /api/projects/<key>/features, /api/issues (list), /api/issues/<key>, and
-  // /api/ready. /api/projects (list) stays out because an app healthcheck polls
-  // it, so that line can appear in the fallback's log in either direction.
+  // /api/ready. /api/passkeys/available moved to the B10 @passkeys matcher
+  // below, which precedes @reads. /api/projects (list) stays out because an
+  // app healthcheck polls it, so that line can appear in the fallback's log in
+  // either direction.
   const readsNode = readsOwner === "app";
   const readsOwnerLog = readsNode ? logs.node : logs.rs;
   const readsOwnerName = readsNode ? "app" : "app-rs";
@@ -2689,8 +2726,8 @@ async function httpLeg(server, databaseUrl, alphaToken) {
 
   // The session slice follows the same rule: POST and DELETE /api/session are
   // owned by `sessionOwner` (app-rs unless `--session-node` or
-  // SESSION_UPSTREAM points it at app), and the /api/session/passkey* routes
-  // stay with Node.
+  // SESSION_UPSTREAM points it at app). The /api/session/passkey* routes belong
+  // to the B10 @passkeys matcher below, which precedes @session.
   const sessionNode = sessionOwner === "app";
   const sessionOwnerLog = sessionNode ? logs.node : logs.rs;
   const sessionOwnerName = sessionNode ? "app" : "app-rs";
@@ -2805,10 +2842,32 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       staticOtherName,
     );
 
+  // The B10 passkey slice follows the same rule: GET, POST, and DELETE on
+  // /api/passkeys and /api/passkeys/*, plus POST on /api/session/passkey and
+  // /api/session/passkey/*, are owned by `passkeysOwner` (app-rs unless
+  // `--passkeys-node` or PASSKEYS_UPSTREAM points it at app). The matcher
+  // precedes @reads and @session, so the availability probe and the passkey
+  // session routes travel with this owner instead of their neighbours.
+  const passkeysNode = passkeysOwner === "app";
+  const passkeysOwnerLog = passkeysNode ? logs.node : logs.rs;
+  const passkeysOwnerName = passkeysNode ? "app" : "app-rs";
+  const passkeysOtherLog = passkeysNode ? logs.rs : logs.node;
+  const passkeysOtherName = passkeysNode ? "app-rs" : "app";
+  const assertPasskeysOwner = (expected) =>
+    assertOwner(
+      leg,
+      expected,
+      passkeysOwnerLog,
+      passkeysOwnerName,
+      passkeysOtherLog,
+      passkeysOtherName,
+    );
+
   await assertReadsOwner("GET /api/me 200");
 
-  // The public sign-in probe is the passkey read family: it is what the sign-in
-  // page asks through Caddy before any credential exists.
+  // The public sign-in probe is the passkey availability route: it is what the
+  // sign-in page asks through Caddy before any credential exists, and it must
+  // never be cached.
   const available = await fetch(`${baseUrl}/api/passkeys/available`, {
     headers: bearer,
     signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
@@ -2818,13 +2877,18 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     available.status === 200,
     `GET /api/passkeys/available returned ${available.status}`,
   );
+  assert(
+    leg,
+    available.headers.get("cache-control") === "no-store",
+    `GET /api/passkeys/available cache-control was ${JSON.stringify(available.headers.get("cache-control"))}, expected "no-store"`,
+  );
   const availableBody = await available.json();
   assert(
     leg,
     typeof availableBody?.available === "boolean",
     `GET /api/passkeys/available returned ${JSON.stringify(truncate(JSON.stringify(availableBody)))}`,
   );
-  await assertReadsOwner("GET /api/passkeys/available 200");
+  await assertPasskeysOwner("GET /api/passkeys/available 200");
   // POST, not GET: B9 makes app-rs answer every direct GET it does not route
   // with the SPA shell, so only a non-GET request still proves the constant
   // 404 line comes from app-rs's own log.
@@ -2874,6 +2938,103 @@ async function httpLeg(server, databaseUrl, alphaToken) {
   // Only the session owner may have logged the create; the other app never
   // sees a request for a path outside its matcher.
   await assertSessionOwner("POST /api/session 200");
+
+  // B10 passkey routes: the session cookie from above drives the authenticated
+  // branches, and fixed invalid inputs keep the status the same on either
+  // owner, so the request-log line alone names the app that served it.
+  const passkeyHeaders = { cookie: cookiePair };
+  const passkeysList = await fetch(`${baseUrl}/api/passkeys`, {
+    headers: passkeyHeaders,
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(leg, passkeysList.status === 200, `GET /api/passkeys returned ${passkeysList.status}`);
+  const passkeysListBody = await passkeysList.json();
+  assert(
+    leg,
+    Array.isArray(passkeysListBody?.passkeys),
+    `GET /api/passkeys returned ${JSON.stringify(truncate(JSON.stringify(passkeysListBody)))}`,
+  );
+  await assertPasskeysOwner("GET /api/passkeys 200");
+
+  const registrationOptions = await fetch(`${baseUrl}/api/passkeys/options`, {
+    method: "POST",
+    headers: { ...passkeyHeaders, "content-type": "application/json" },
+    body: "{}",
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    registrationOptions.status === 200,
+    `POST /api/passkeys/options returned ${registrationOptions.status}`,
+  );
+  const registrationOptionsBody = await registrationOptions.json();
+  assert(
+    leg,
+    typeof registrationOptionsBody?.challengeId === "string" &&
+      registrationOptionsBody.challengeId !== "" &&
+      typeof registrationOptionsBody?.options?.challenge === "string",
+    `POST /api/passkeys/options returned ${JSON.stringify(truncate(JSON.stringify(registrationOptionsBody)))}`,
+  );
+  await assertPasskeysOwner("POST /api/passkeys/options 200");
+
+  // Registration finish: an unknown challenge is the first validation, and it
+  // is a 400 on both owners.
+  const missingChallenge = "acceptance-missing-challenge";
+  const registrationFinish = await fetch(`${baseUrl}/api/passkeys`, {
+    method: "POST",
+    headers: { ...passkeyHeaders, "content-type": "application/json" },
+    body: JSON.stringify({ challengeId: missingChallenge, response: {} }),
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    registrationFinish.status === 400,
+    `POST /api/passkeys with an unknown challenge returned ${registrationFinish.status}`,
+  );
+  await assertPasskeysOwner("POST /api/passkeys 400");
+
+  const missingPasskey = "acceptance-missing-passkey";
+  const deleteMissing = await fetch(`${baseUrl}/api/passkeys/${missingPasskey}`, {
+    method: "DELETE",
+    headers: passkeyHeaders,
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    deleteMissing.status === 404,
+    `DELETE /api/passkeys/${missingPasskey} returned ${deleteMissing.status}`,
+  );
+  await assertPasskeysOwner(`DELETE /api/passkeys/${missingPasskey} 404`);
+
+  // Sign-in options: no localhost credential exists yet in this leg, so the
+  // start call rejects with validation, a 400 on both owners.
+  const loginOptions = await fetch(`${baseUrl}/api/session/passkey/options`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    loginOptions.status === 400,
+    `POST /api/session/passkey/options returned ${loginOptions.status}`,
+  );
+  await assertPasskeysOwner("POST /api/session/passkey/options 400");
+
+  // Sign-in finish: an unknown challenge is not_authenticated, a 401 on both
+  // owners, independent of the response material.
+  const loginFinish = await fetch(`${baseUrl}/api/session/passkey`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ challengeId: missingChallenge, response: {} }),
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    loginFinish.status === 401,
+    `POST /api/session/passkey with an unknown challenge returned ${loginFinish.status}`,
+  );
+  await assertPasskeysOwner("POST /api/session/passkey 401");
 
   // An unauthenticated GET on exactly /api/events is a completed 401 response,
   // so it logs a request line; the open stream below never finishes, and Node
@@ -4718,6 +4879,7 @@ async function main() {
   const webhookOwner = resolveWebhookOwner(options);
   const eventsOwner = resolveEventsOwner(options);
   const staticOwner = resolveStaticOwner(options);
+  const passkeysOwner = resolvePasskeysOwner(options);
   const defaultUrl = defaultDatabaseUrl();
   const databaseName = `${ACCEPTANCE_PREFIX}${process.pid}_${Math.floor(Date.now() / 1000)}`;
   if (!databaseName.startsWith(ACCEPTANCE_PREFIX)) {
@@ -4793,10 +4955,11 @@ async function main() {
       webhookOwner,
       eventsOwner,
       staticOwner,
+      passkeysOwner,
     );
     pass(
       "server",
-      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}, writes on ${server.writesOwner}, issues on ${server.issuesOwner}, agent on ${server.agentOwner}, webhook on ${server.webhookOwner}, events on ${server.eventsOwner}, static on ${server.staticOwner}`,
+      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}, writes on ${server.writesOwner}, issues on ${server.issuesOwner}, agent on ${server.agentOwner}, webhook on ${server.webhookOwner}, events on ${server.eventsOwner}, static on ${server.staticOwner}, passkeys on ${server.passkeysOwner}`,
     );
 
     gate.currentLeg = "http+sse";
@@ -4804,7 +4967,7 @@ async function main() {
     await httpLeg(server, acceptanceUrl, alphaToken);
     pass(
       "http+sse",
-      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, issue create/PATCH/labels/unblock, agent transition/comment/relation/block/release/claim-next, read-route ownership for every @reads family, session ownership, write-route ownership for every project/feature write, issue write-route ownership, agent-flow ownership for every @agent_flow, @agent_flow_delete, and @claims route, event-stream ownership for GET /api/events, static shell/HEAD/asset headers and bytes plus ownership, and logout revocation`,
+      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, issue create/PATCH/labels/unblock, agent transition/comment/relation/block/release/claim-next, read-route ownership for every @reads family, session ownership, passkey ownership for every @passkeys route, write-route ownership for every project/feature write, issue write-route ownership, agent-flow ownership for every @agent_flow, @agent_flow_delete, and @claims route, event-stream ownership for GET /api/events, static shell/HEAD/asset headers and bytes plus ownership, and logout revocation`,
     );
 
     gate.currentLeg = "webhook";

@@ -38,6 +38,9 @@ pub struct Config {
     pub request_log: bool,
     /// Lowercase WebAuthn RP ID resolved from the origins and its override.
     pub webauthn_rp_id: String,
+    /// The resolved origins exactly as `readWebAuthnOrigins` returns them; the
+    /// ceremony validates every credential against this list.
+    pub webauthn_origins: Vec<String>,
     /// `COOKIE_SECURE`: whether session cookies carry `Secure`.
     pub cookie_secure: bool,
     /// `CURVED_WEB_DIST`: an explicit web UI directory; empty means unset, so
@@ -64,6 +67,7 @@ impl Config {
             request_log: env::var_os("CURVED_REQUEST_LOG").as_deref() == Some(OsStr::new("1")),
             cookie_secure: read_cookie_secure()?,
             webauthn_rp_id: read_webauthn_rp_id()?,
+            webauthn_origins: read_webauthn_origins(),
             web_dist: read_web_dist(),
         })
     }

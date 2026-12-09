@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use curved_domain::{ErrorCode, PasskeySummary, ServiceError, validate_passkey_nickname};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
 use crate::ports::{
@@ -13,12 +13,6 @@ use crate::ports::{
 use crate::use_cases::map_port;
 use crate::use_cases::sessions::{CreateSessionInput, CreatedSession, create_session};
 
-/// Relying-party display name presented by the authenticator.
-pub const PASSKEY_RP_NAME: &str = "Curved";
-/// WebAuthn user handle name.
-pub const PASSKEY_USER_NAME: &str = "curved";
-/// WebAuthn user display name.
-pub const PASSKEY_USER_DISPLAY_NAME: &str = "Curved human";
 /// Challenge lifetime, in milliseconds.
 pub const PASSKEY_CHALLENGE_TTL_MS: i64 = 300_000;
 
@@ -100,13 +94,11 @@ pub async fn start_passkey_registration(
         .await
         .map_err(map_port)?;
     let passkeys = store.passkeys().list().await.map_err(map_port)?;
-    let exclude: Vec<PasskeyRecord> = passkeys
-        .into_iter()
-        .filter(|record| record.rp_id.as_deref() == Some(config.rp_id.as_str()))
-        .collect();
+    // The engine owns the RP-ID filter: it drops credentials that belong to
+    // another relying party before emitting `excludeCredentials`.
     let generated = ports
         .webauthn()
-        .registration_options(config, &exclude)
+        .registration_options(config, &passkeys)
         .await?;
     let challenge_id = store.tokens().mint_nonce();
     store
@@ -207,15 +199,8 @@ pub async fn start_passkey_login(
         .webauthn()
         .authentication_options(config, &passkeys)
         .await?;
-    let mut options = generated.options;
-    match &mut options {
-        Value::Object(map) => {
-            map.insert("hints".to_owned(), json!(["client-device"]));
-        }
-        _ => {
-            options = json!({ "hints": ["client-device"] });
-        }
-    }
+    // The engine already emits `hints: ["client-device"]` on the options.
+    let options = generated.options;
     let challenge_id = store.tokens().mint_nonce();
     store
         .challenges()

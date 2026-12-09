@@ -113,6 +113,19 @@ pub fn optional_string_field(map: &Map<String, Value>, name: &str) -> AppResult<
     }
 }
 
+/// `objectField`: absent, `null`, an array, and every other non-object are the
+/// same validation failure, because Node's check is `value === null ||
+/// typeof value !== "object" || Array.isArray(value)`.
+pub fn object_field<'a>(
+    map: &'a Map<String, Value>,
+    name: &str,
+) -> AppResult<&'a Map<String, Value>> {
+    match map.get(name) {
+        Some(Value::Object(value)) => Ok(value),
+        _ => Err(validation_error(format!("\"{name}\" must be an object"))),
+    }
+}
+
 /// `nullableStringField`: absent is `None`, `null` is `Some(None)`, a string is
 /// `Some(Some(_))`, and every other type is the string type error.
 pub fn nullable_string_field(

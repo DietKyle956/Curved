@@ -160,12 +160,13 @@ so a non-empty body with a non-JSON type is 400 even though no field is used.
   sent with `content-length`. No timeout, compression, or access log.
 - Unexpected exceptions log once and return
   `500 {"error":{"code":"internal","message":"Internal server error"}}` (`app.ts:804-810`).
-- **Outer transport catch.** `createNodeServer` wraps the whole `app.handle(...).then(writeResponse)`
-  chain (`transport.ts:147-159`). If `app.handle` rejects, or the response write fails before headers
-  are sent, it logs the error and writes `500` with `content-type: text/plain; charset=utf-8` and body
-  `Internal Server Error\n` - outside the JSON envelope. If headers were already sent it destroys the
-  socket instead. This is a distinct observable behavior; reproduce it as an explicit outer catch, not
-  hyper's default fallback.
+- **Outer transport catch.** `createNodeServer` also guards the whole
+  `app.handle(...).then(writeResponse)` chain (`transport.ts:147-159`), but `handle` catches every
+  application error itself, so an internal failure is always the JSON
+  `500 {"error":{"code":"internal","message":"Internal server error"}}`. The `text/plain`
+  `Internal Server Error\n` branch is unreachable for handler errors and only covers a rejected
+  `handle` or a write failure before headers; if headers were already sent it destroys the socket.
+  Rust mirrors the JSON envelope; do not add a `text/plain` fallback.
 
 Startup/shutdown (`server.ts:10-78`): empty `CURVED_UI_TOKEN` writes
 `CURVED_UI_TOKEN is required to start the HTTP server\n` to stderr and exits 1 before Postgres;
@@ -347,7 +348,7 @@ the pool, exit 0; bound the wait (~1 s) because Node force-closes connections. D
 | Empty body | `{}` and content-type skipped (`app.ts:269-272`) | Apply content-type only when non-empty |
 | 1 MiB | Declared-length bytes precheck, then post-decode UTF-16 length; chunked read then cap; 400 not 413 | Disable axum limit; read with 4 MiB + 1 cap; map overflow to validation |
 | Trailing segments | Only issue sub-actions and `POST /api/session/passkey/options` tolerate extras; others 404 | Match each resource's exact shape (`app.ts`) |
-| Transport 500 | Outer catch: `text/plain` `Internal Server Error\n`, not JSON | Explicit outer catch around the handler |
+| Internal 500 | `{"error":{"code":"internal","message":"Internal server error"}}`, `application/json; charset=utf-8` (`app.ts:804-810`), not `text/plain` | `error_response` for `AppError::Internal` |
 | `3.0` as integer | `Number.isInteger(3.0)` true | f64 integral check |
 | Cookie semantics | First duplicate, trim, percent-decode fallback (`auth.ts:62-90`) | Manual parser |
 | Set-Cookie | Exact attribute order and optional trailing `Secure` | Build the string manually |

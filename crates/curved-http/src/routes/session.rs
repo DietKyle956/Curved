@@ -1,10 +1,10 @@
 //! `POST /api/session` and `DELETE /api/session`: browser session login and
 //! logout, ported from the `session` branch of `handleApi`.
 //!
-//! A `key` segment is the constant 404 before any auth; `session/passkey` is
-//! the nested passkey branch and returns `None` so the dispatcher continues.
-//! Login reads and validates the JSON body before comparing the token, so a
-//! bad body is a 400 even without credentials. Logout authenticates first.
+//! A `key` segment is the constant 404 before any auth, except
+//! `session/passkey`, which is delegated to the passkey module. Login reads and
+//! validates the JSON body before comparing the token, so a bad body is a 400
+//! even without credentials. Logout authenticates first.
 
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
@@ -13,24 +13,11 @@ use curved_application::ports::SessionMethod;
 use curved_application::use_cases::sessions::{CreateSessionInput, create_session, delete_session};
 use curved_crypto::constant_time_equal;
 use curved_domain::{ErrorCode, ServiceError};
-use serde::Serialize;
 
 use crate::auth::{serialize_cleared_session_cookie, serialize_session_cookie};
 use crate::body::{optional_string_field, read_json_body};
 use crate::error::{empty_response, json_response, route_not_found};
-use crate::routes::RequestContext;
-
-#[derive(Serialize)]
-struct SessionBody {
-    actor: ActorBody,
-}
-
-#[derive(Serialize)]
-struct ActorBody {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    name: Option<String>,
-}
+use crate::routes::{ActorBody, RequestContext, SessionBody};
 
 pub async fn handle(ctx: &RequestContext<'_>) -> Option<AppResult<Response>> {
     if ctx.resource() != "session" {
@@ -47,7 +34,7 @@ pub async fn handle(ctx: &RequestContext<'_>) -> Option<AppResult<Response>> {
         return Some(result);
     };
     if key == "passkey" {
-        return None;
+        return crate::routes::passkeys::handle_session(ctx).await;
     }
     Some(Ok(route_not_found()))
 }

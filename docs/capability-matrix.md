@@ -85,13 +85,13 @@ CLI and HTTP API.
 | `GET /api/me` | H+A | Returns the caller's `{ actor }`. | - | - |
 | `POST /api/session` | Session | Exchanges the UI token in the body for a session cookie and returns `{ actor }`. | - | - |
 | `DELETE /api/session` | H+A | Deletes the session row, clears the cookie, and returns 204. | - | - |
-| `GET /api/passkeys/available` | Public | Reports whether passkeys are available and whether the passkey lives on another domain. | - | - |
-| `GET /api/passkeys` | H | Lists the human's registered passkeys. | - | - |
-| `POST /api/passkeys/options` | H | Returns WebAuthn registration options. | - | - |
-| `POST /api/passkeys` | H | Completes passkey registration and returns `201 { passkey }`. | - | - |
-| `DELETE /api/passkeys/:id` | H | Deletes one passkey and returns 204. | - | - |
-| `POST /api/session/passkey/options` | Public | Returns WebAuthn login options. | - | - |
-| `POST /api/session/passkey` | Public | Completes passkey login and sets the session cookie. | - | - |
+| `GET /api/passkeys/available` | Public | Reports whether passkeys are available and whether the passkey lives on another domain. Served by Rust `curved serve` behind `PASSKEYS_UPSTREAM` (default `app-rs:4747`), with Node the fallback. | - | - |
+| `GET /api/passkeys` | H | Lists the human's registered passkeys. Served by Rust `curved serve` behind `PASSKEYS_UPSTREAM` (default `app-rs:4747`), with Node the fallback. | - | - |
+| `POST /api/passkeys/options` | H | Returns WebAuthn registration options. Served by Rust `curved serve` behind `PASSKEYS_UPSTREAM` (default `app-rs:4747`), with Node the fallback. | - | - |
+| `POST /api/passkeys` | H | Completes passkey registration and returns `201 { passkey }`. Served by Rust `curved serve` behind `PASSKEYS_UPSTREAM` (default `app-rs:4747`), with Node the fallback. | - | - |
+| `DELETE /api/passkeys/:id` | H | Deletes one passkey and returns 204. Served by Rust `curved serve` behind `PASSKEYS_UPSTREAM` (default `app-rs:4747`), with Node the fallback. | - | - |
+| `POST /api/session/passkey/options` | Public | Returns WebAuthn login options. Served by Rust `curved serve` behind `PASSKEYS_UPSTREAM` (default `app-rs:4747`), with Node the fallback. | - | - |
+| `POST /api/session/passkey` | Public | Completes passkey login and sets the session cookie. Served by Rust `curved serve` behind `PASSKEYS_UPSTREAM` (default `app-rs:4747`), with Node the fallback. | - | - |
 | `GET /api/projects` | H+A | Lists projects with progress, excluding archived rows unless `?includeArchived=true`. | `project list` | - |
 | `POST /api/projects` | H | Creates a project and returns `201 { project }`. | `project add` | - |
 | `GET /api/projects/:key` | H+A | Returns one project with progress. | `project show` | - |
@@ -127,7 +127,10 @@ column.
   `DELETE /api/session`, `GET /api/passkeys/available`, `GET /api/passkeys`,
   `POST /api/passkeys/options`, `POST /api/passkeys`,
   `DELETE /api/passkeys/:id`, `POST /api/session/passkey/options`, and
-  `POST /api/session/passkey` authenticate a human cookie. `GET /api/events` is
+  `POST /api/session/passkey` authenticate a human cookie. The passkey routes
+  are served by Rust `curved serve` behind `PASSKEYS_UPSTREAM` (default
+  `app-rs:4747`), and `PASSKEYS_UPSTREAM=app:4747` returns them to Node.
+  `GET /api/events` is
   the browser's server-sent event stream; Rust `curved serve` serves it through
   `EVENTS_UPSTREAM` (default `app-rs:4747`), and `EVENTS_UPSTREAM=app:4747`
   reverts it to Node.

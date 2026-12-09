@@ -17,11 +17,11 @@ The product constraints themselves (status machine, one active claim per agent
 per project, append-only history) are in `AGENTS.md` and `initial_idea.md`. This file is about
 where their implementation lives.
 
-B1/B2/B3/B4/B5/B7/B8 transition state: the production stack runs two backend
+B1/B2/B3/B4/B5/B7/B8/B9/B10 transition state: the production stack runs two backend
 processes from one image while route ownership moves to Rust. Route ownership
 lives in the single checked-in `deploy/routes.caddy` snippet imported by
 `deploy/Caddyfile`. The B1 matcher (`@reads`) sends GET `/api/me`,
-`/api/ready`, `/api/passkeys/available`, `/api/projects`, `/api/projects/*`,
+`/api/ready`, `/api/projects`, `/api/projects/*`,
 `/api/issues`, and `/api/issues/*` to `{$READS_UPSTREAM:app-rs:4747}`. B2 adds
 the `@session` matcher, which sends `POST /api/session` and
 `DELETE /api/session` to `{$SESSION_UPSTREAM:app-rs:4747}`. B3 adds the
@@ -55,16 +55,37 @@ event route, so its `GET`/`HEAD` belongs to the B9 static slice. B9 adds the
 `{$STATIC_UPSTREAM:app-rs:4747}`, so the SPA shell and static assets are native,
 served by `crates/curved-http/src/spa.rs` from `CURVED_WEB_DIST`, a debug-build
 `web/dist`, or the `web/dist` embedded in a release build by
-`crates/curved-http/build.rs`. The bare fallback sends everything else to
-`{$APP_UPSTREAM:app:4747}`: Node still owns the passkey routes other than
-availability, including `/api/session/passkey*`. The native side is the
+`crates/curved-http/build.rs`. B10 adds two matchers for the passkey surface:
+`@passkeys` sends every method on `/api/passkeys` and `/api/passkeys/*` to
+`{$PASSKEYS_UPSTREAM:app-rs:4747}`, and `@passkey_session` sends every method on
+`/api/session/passkey` and `/api/session/passkey/*` to the same upstream, so the
+passkey routes are native while the bare fallback keeps everything else. Both
+matchers precede `@reads` and `@session`, so the availability read no longer
+falls into the read cluster and the nested session paths do not fall into the
+exact-path session matcher. The Rust dispatcher owns the method and shape 404s,
+so routing each whole resource is intentional. The engine is a stateless
+`curved_webauthn::Engine` implementing the `WebAuthnEngine` port: it generates
+the frozen options JSON and verifies Ed25519, ES256, RS256, and ML-DSA-44
+responses with `ed25519-dalek`, `p256`, `rsa`, `ml-dsa`, and `ciborium`.
+Registration accepts `none` and packed self-attestation (no `x5c` or
+`ecdaaKeyId`) and rejects every other format, because the options request
+attestation `none`.
+`webauthn-rs` is rejected because it requires a `Uuid` user id (which would
+change the frozen `user.id` `Y3VydmVkLWh1bWFu`), hardcodes
+`requireResidentKey(false)`, and serializes ceremony state (notably every
+allowed credential in `AuthenticationState`) that would exceed the frozen
+1024-character `webauthn_challenges.challenge` column. The bare fallback sends
+everything else to `{$APP_UPSTREAM:app:4747}`: Node owns only the routes no
+matcher claims. The native side is the
 `curved-http` crate: `crates/curved-http/src/app.rs` is the dispatcher, and the
 project, feature, issue write, and agent-flow handlers live in
 `crates/curved-http/src/routes/projects.rs`,
 `crates/curved-http/src/routes/features.rs`,
 `crates/curved-http/src/routes/issues.rs`, and
 `crates/curved-http/src/routes/claims.rs` beside the B1 read modules, with the
-webhook handler in `crates/curved-http/src/webhook.rs`, and the event stream
+passkey handlers in `crates/curved-http/src/routes/passkeys.rs` and the engine
+in `crates/curved-webauthn`, the webhook handler in
+`crates/curved-http/src/webhook.rs`, and the event stream
 handler in `crates/curved-http/src/sse.rs`, which subscribes through the
 `PgEventHub` wired in `crates/curved-composition/src/lib.rs`;
 `crates/curved-composition/src/serve.rs` is the `curved serve` entrypoint. A
@@ -74,8 +95,9 @@ reverts session create and logout, `WRITES_UPSTREAM=app:4747` reverts
 project and feature writes, `ISSUES_UPSTREAM=app:4747` reverts issue create,
 patch, label replacement, and unblock, `AGENT_UPSTREAM=app:4747` reverts the
 agent flow, `WEBHOOK_UPSTREAM=app:4747` reverts the GitHub webhook,
-`EVENTS_UPSTREAM=app:4747` reverts the event stream, and
-`STATIC_UPSTREAM=app:4747` reverts the SPA shell and static assets, each in the
+`EVENTS_UPSTREAM=app:4747` reverts the event stream,
+`STATIC_UPSTREAM=app:4747` reverts the SPA shell and static assets, and
+`PASSKEYS_UPSTREAM=app:4747` reverts the passkey routes, each in the
 environment or `deploy/.env`.
 Schema setup belongs to the Rust workspace:
 `crates/curved-postgres/src/migrate.rs` owns the embedded runner, the

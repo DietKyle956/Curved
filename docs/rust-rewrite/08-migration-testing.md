@@ -535,7 +535,7 @@ should only need verification, not edits.
 | Data loss on project delete or restore | L | H | Pre-deploy backup always runs before build; transaction-local `curved.purge_issue_history` only; a production restore stops both writers; no destructive migration in the same release | `test/projects.test.ts:326-446`, `migrations/0010_project_delete.sql:55-77` |
 | Divergent status/spec/actor validation | H | H | Port every edge case; differential corpus; DB constraints stay; one owner per route; delete Node only after parity | `test/transitions.test.ts`, `test/specs.test.ts`, `AGENTS.md:12-41` |
 | Auth/cookie regression | M | H | Cookie attribute parity; invalid bearer wins over cookie; session hash/expiry exact; both apps read `auth_sessions` | `test/http.test.ts:182-330`, `src/application/sessions.ts:4`, `auth.ts:33-56` |
-| WebAuthn parity | H | H | `webauthn-rs` behind the port (`07`); replay recorded browser bytes; single-use challenges and RP-ID binding; keep B10 last | `test/passkeys.test.ts:165+` |
+| WebAuthn parity | H | H | Stateless `curved-webauthn::Engine` behind the port (`07`); replay recorded browser bytes; single-use challenges and RP-ID binding; keep B10 last. `webauthn-rs` 0.5 was rejected: it requires a `Uuid` user id (changing the frozen `user.id` `Y3VydmVkLWh1bWFu`), hardcodes `requireResidentKey(false)`, and its ceremony state cannot fit the frozen 1024-char challenge column; the engine reproduces the option JSON and verifies Ed25519/ES256/RS256/ML-DSA-44 | `test/passkeys.test.ts:165+` |
 | SSE split/reconnect | M | M | One owner at a time; both processes LISTEN the same channel; `ready` after subscribe; 25 s ping pinned by Rust unit tests; a fresh connection through the flipped `EVENTS_UPSTREAM` owner gets a fresh `ready` in `npm run smoke:compose` | `test/sse.test.ts:246-348`, `event-hub.ts:129`, `crates/curved-http/src/sse.rs`, `scripts/compose-smoke.sh`, `web/src/adapters/realtime.ts:50-61` |
 | Static caching/MIME drift | M | M | SHA-256 assets; exact headers; traversal and 503 cases; Caddy compression unchanged | `test/http.test.ts:1670-1716`, `src/adapters/static/spa.ts:25-100` |
 | Claim race | M | H | Same `FOR UPDATE SKIP LOCKED` shape; partial unique index; 50-run multi-agent differential; assert invariants | `migrations/0013_claim_per_project.sql`, `test/agents.test.ts:360-414` |
@@ -576,9 +576,10 @@ the deployed database, so local code and the deployed commit stay identical
 
 ## 8. Open questions
 
-1. **Passkeys.** `07` selects `webauthn-rs`; confirm it reproduces
-   `@simplewebauthn` v14 option/response JSON and recorded browser bytes. Decision
-   due at B10.
+1. **Passkeys.** Decided at B10: `07`'s stateless `curved-webauthn::Engine`
+   reproduces `@simplewebauthn` v14 option/response JSON and replays the
+   recorded browser bytes; `webauthn-rs` 0.5 was rejected (see the WebAuthn
+   risk row in section 6).
 2. **Caddy in acceptance (decided before B0).** The mixed stack uses the pinned
    `caddy:2.10-alpine` Docker image over `--network host` with a plain
    `http://localhost:<port>` site (`auto_https off`, no TLS) that imports the

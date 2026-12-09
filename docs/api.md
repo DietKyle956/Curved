@@ -13,7 +13,10 @@ the exact `/webhooks/github` through the `STATIC_UPSTREAM` matcher (default
 `WEBHOOK_UPSTREAM=app:4747` returns it to Node until B11. `GET /api/events`
 likewise defaults to `curved serve` through the `EVENTS_UPSTREAM` matcher
 (default `app-rs:4747`), and `EVENTS_UPSTREAM=app:4747` returns the stream to
-Node. The request and response contract below is the same on both sides.
+Node. The passkey routes (`/api/passkeys*` and both `/api/session/passkey*`
+paths) default to `curved serve` through the `PASSKEYS_UPSTREAM` matcher
+(default `app-rs:4747`), and `PASSKEYS_UPSTREAM=app:4747` returns them to Node.
+The request and response contract below is the same on both sides.
 
 ## Prerequisites
 
@@ -96,7 +99,12 @@ domain change a passkey from the old name cannot be used: sign in with the UI
 token, add a passkey in the passkeys dialog, then delete the old-domain row,
 which the dialog tags "Different domain". The remaining passkey routes are
 human-only and accept either the UI bearer or the session cookie; only the login
-options and completion pair is unauthenticated.
+options and completion pair is unauthenticated. These routes are served
+natively by `curved serve` behind `PASSKEYS_UPSTREAM` (default `app-rs:4747`),
+with Node the fallback; the statuses and payloads described here are unchanged,
+including `200` for availability and login options, `201` for registration,
+`204` for deletion, and `400`/`401` for a missing challenge, an unregistered
+domain, or a failed assertion.
 
 `GET /api/events` is the one exception: it authenticates by the `curved_session`
 cookie only and ignores `Authorization`, because `EventSource` cannot set request

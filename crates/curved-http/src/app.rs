@@ -15,7 +15,7 @@ use axum::http::request::Parts;
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use curved_application::AppResult;
-use curved_application::ports::Ports;
+use curved_application::ports::{Ports, WebAuthnConfig};
 use std::future::Future;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -29,8 +29,8 @@ const API_PREFIX: &str = "/api/";
 const WEBHOOK_PATH: &str = "/webhooks/github";
 
 /// Process-wide HTTP state. Ports are trait objects so the adapter layer never
-/// names PostgreSQL; the UI token and the resolved WebAuthn RP ID come from
-/// composition.
+/// names PostgreSQL; the UI token and the resolved WebAuthn configuration come
+/// from composition.
 #[derive(Clone)]
 pub struct AppState {
     pub ports: Arc<dyn Ports>,
@@ -38,9 +38,9 @@ pub struct AppState {
     /// `GITHUB_WEBHOOK_SECRET` exactly as configured; a blank value leaves the
     /// webhook route unavailable.
     pub webhook_secret: String,
-    /// Lowercase RP ID from configuration; legacy and other-domain passkeys
-    /// are counted, not treated as usable.
-    pub rp_id: String,
+    /// Lowercase RP ID and the exact origins a ceremony may come from; legacy
+    /// and other-domain passkeys are counted, not treated as usable.
+    pub webauthn: WebAuthnConfig,
     /// `COOKIE_SECURE`: whether session cookies carry the `Secure` attribute.
     pub cookie_secure: bool,
     /// Static SPA source: the `CURVED_WEB_DIST` override, the debug `web/dist`
