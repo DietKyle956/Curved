@@ -325,6 +325,11 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_production_ping_interval_is_twenty_five_seconds() {
+        assert_eq!(SSE_PING_INTERVAL, Duration::from_secs(25));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn pings_start_one_interval_after_ready() {
         let hub = Arc::new(FakeHub::default());

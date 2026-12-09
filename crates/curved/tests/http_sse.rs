@@ -257,3 +257,30 @@ async fn the_stream_sends_ready_then_the_changed_project_id() {
         &json!({"actor": {"type": "human", "name": null}}),
     );
 }
+
+#[tokio::test]
+async fn sigterm_ends_an_open_stream_and_exits_cleanly() {
+    let db: TestDb = fresh_db("http_sse_shutdown").await;
+    let mut server = Server::start(&db);
+    let cookie = login_cookie(&server);
+
+    let (status, _headers, mut stream) = SseClient::open(server.port(), &cookie);
+    assert_eq!(status, 200);
+    assert_eq!(stream.next_frame(), "event: ready\ndata: {}\n\n");
+
+    // The composition root closes the hub first, which drops this stream's
+    // subscriber sender; without that, the graceful drain would wait forever
+    // on the open response and the child would never exit.
+    server.terminate();
+
+    let status = server
+        .wait_for_exit(Duration::from_secs(5))
+        .expect("the server exits within 5 seconds with a stream open");
+    assert!(status.success(), "a clean shutdown exits 0: {status:?}");
+
+    assert_eq!(
+        stream.read_chunk(),
+        None,
+        "the stream closes instead of staying open"
+    );
+}

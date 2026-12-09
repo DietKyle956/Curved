@@ -169,6 +169,10 @@ A composition root contains no business rules: no validation beyond refusing to
 start with a missing required secret, no status logic, no SQL, no error
 translation. `src/composition/server.ts` reads config, requires
 `CURVED_UI_TOKEN`, and shuts down in that order: hub, then server, then pool.
+The Rust `curved serve` root (`crates/curved-composition/src/serve.rs`) keeps
+the same order: its signal future closes the hub, which ends open SSE streams
+by dropping their subscriber senders, before `curved_http::serve` drains, and
+`PgPorts::close` then closes the hub again (idempotently) ahead of the pool.
 `src/composition/mcp.ts` opens and closes its own pool but is the legacy parity
 oracle only since B6; the product `mcp` subcommand lives in the Rust workspace
 (`crates/curved-composition/src/mcp.rs`) and owns its pool the same way, as does
