@@ -381,6 +381,7 @@ async fn secure_cookie_attribute_follows_configuration() {
         ServerOptions {
             ui_token: UI_TOKEN.to_owned(),
             cookie_secure: Some("1".to_owned()),
+            webhook_secret: None,
         },
     );
 

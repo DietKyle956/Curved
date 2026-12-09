@@ -64,6 +64,7 @@ async fn serve(config: Config) -> Result<(), String> {
     let state = curved_http::AppState {
         ports: http_ports,
         ui_token: config.ui_token.clone(),
+        webhook_secret: config.webhook_secret.clone(),
         rp_id: config.webauthn_rp_id.clone(),
         cookie_secure: config.cookie_secure,
     };
