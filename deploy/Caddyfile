@@ -9,9 +9,9 @@
 # Server-sent events are proxied unbuffered from routes.caddy, which owns the
 # route table. Caddy's automatic HTTPS redirects port 80 to this HTTPS site.
 #
-# Route ownership (which upstream serves which path) lives in routes.caddy:
-# the snippet is the only route table, so a native slice is a snippet change
-# plus `caddy reload`, never an edit here.
+# The route table lives in routes.caddy: the snippet is the only place that
+# maps paths to an upstream, so a routing change is a snippet edit plus
+# `caddy reload`, never an edit here.
 {$CURVED_DOMAIN:localhost} {
 	tls {$ACME_EMAIL:internal}
 

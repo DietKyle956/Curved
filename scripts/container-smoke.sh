@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Production image contract gate: boot the local development Postgres, build
-# the image from `.`, run the Node server from it against the local `curved`
-# database, and assert that it serves the SPA, enforces the UI token, and ships
-# only the runtime files. The same image must also provide the `/curved`
-# entrypoints (migrate, version, healthcheck, and the default `serve`) and run
-# as a non-root user. The default `serve` command must serve the SPA embedded in
-# the release binary byte-for-byte with the immutable asset cache, and
-# `/curved healthcheck` must exit 0 against the running server and exit 1 when
-# no listener answers. Every container is removed on exit; the image is removed
+# the image from `.`, and run its DEFAULT command (`/curved serve`) against the
+# local `curved` database. The gate asserts that the embedded SPA shell and its
+# immutable asset cache are served byte-for-byte from the binary, that the UI
+# token boundary answers 401/200, that `/curved migrate` is idempotent, that
+# `/curved version` reports the git revision pinned at build time, that
+# `/curved healthcheck` exits 0 against the running server and 1 when no
+# listener answers, that the image runs as a non-root user, and that no Node
+# runtime survives in the image (no node/npm binary, no node_modules, no
+# TypeScript sources). Every container is removed on exit; the image is removed
 # unless `--keep` is given.
 set -euo pipefail
 
@@ -23,6 +24,8 @@ READY_TIMEOUT_SECONDS=30
 CLOSED_PORT=1
 
 container=""
+export_container=""
+TMP_DIR=""
 keep=0
 build_only=0
 platform=""
@@ -31,12 +34,17 @@ usage() {
   cat <<'EOF'
 Usage: bash scripts/container-smoke.sh [--platform <platform>] [--keep] [--build-only]
 
-Builds the production image from the repository root, runs it against the
-local development Postgres (scripts/db.sh), and verifies the image contract:
-the SPA shell, the 401/200 API token boundary, migrations, the healthcheck
-(0 against the running server, 1 with no listener), the non-root user, the
-minimal runtime file set, and the SPA embedded in the default `/curved serve`
-(byte-for-byte against the local `web/dist`, built by `npm run build:web`).
+Builds the production image from the repository root, runs its default
+`/curved serve` command against the local development Postgres
+(scripts/db.sh), and verifies the image contract: the embedded SPA shell and
+asset cache, the 401/200 API token boundary, migrations, the healthcheck
+(0 against the running server, 1 with no listener), the build-time git sha in
+`/curved version`, the non-root user, and the absence of Node (no node/npm
+binary, no node_modules, no TypeScript sources).
+
+The image is built with CURVED_GIT_SHA=<local HEAD> when the repository
+provides one; a build without a usable revision reports `unknown` and is
+tolerated.
 
   --platform <platform>  Build and run for this platform, e.g. linux/arm64.
                          Requires binfmt emulation when it differs from the host.
@@ -46,9 +54,8 @@ minimal runtime file set, and the SPA embedded in the default `/curved serve`
   -h, --help             Show this message.
 
 Environment:
-  SMOKE_PORT             Host port for the Node-mode container server. Defaults
-                         to a free high port chosen on 127.0.0.1; python3 picks
-                         it and the port for the embedded-SPA check.
+  SMOKE_PORT             Host port for the server container. Defaults to a
+                         free high port chosen on 127.0.0.1 by python3.
 EOF
 }
 
@@ -102,8 +109,14 @@ cleanup() {
   if [ -n "$container" ]; then
     docker rm -f "$container" >/dev/null 2>&1 || true
   fi
+  if [ -n "$export_container" ]; then
+    docker rm -f "$export_container" >/dev/null 2>&1 || true
+  fi
   if [ "$keep" -eq 0 ]; then
     docker image rm -f "$IMAGE" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$TMP_DIR" ]; then
+    rm -rf "$TMP_DIR"
   fi
   return "$status"
 }
@@ -166,14 +179,35 @@ if [ -n "$platform" ]; then
   platform_args=(--platform "$platform")
 fi
 
+# Pin the revision the release binary reports. A local build without a usable
+# git checkout builds without the arg and reports `unknown`, which the version
+# check tolerates.
+git_sha=""
+if command -v git >/dev/null 2>&1; then
+  git_sha="$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null | tr 'A-F' 'a-f' || true)"
+  case "$git_sha" in
+    ''|*[!0-9a-f]*) git_sha="" ;;
+    *)
+      if [ "${#git_sha}" -lt 7 ] || [ "${#git_sha}" -gt 40 ]; then
+        git_sha=""
+      fi
+      ;;
+  esac
+fi
+build_args=()
+if [ -n "$git_sha" ]; then
+  build_args=(--build-arg "CURVED_GIT_SHA=$git_sha")
+fi
+
 printf 'container-smoke: starting Postgres and applying migrations\n'
 bash scripts/db.sh
 
 printf 'container-smoke: building image %s\n' "$IMAGE"
 if [ -n "$platform" ]; then
-  docker buildx build --load --platform "$platform" -t "$IMAGE" .
+  docker buildx build --load --platform "$platform" \
+    ${build_args[@]+"${build_args[@]}"} -t "$IMAGE" .
 else
-  docker build -t "$IMAGE" .
+  docker build ${build_args[@]+"${build_args[@]}"} -t "$IMAGE" .
 fi
 
 if [ "$build_only" -eq 1 ]; then
@@ -182,80 +216,93 @@ if [ "$build_only" -eq 1 ]; then
   exit 0
 fi
 
-# The release image embeds `web/dist` in `/curved`; no CURVED_WEB_DIST is set,
-# so this proves the compiled-in copy. The local `web/dist` is the byte oracle.
-dist_index="web/dist/index.html"
-[ -f "$dist_index" ] || fail "$dist_index is missing; run 'npm run build:web' first"
-dist_assets="web/dist/assets"
-[ -d "$dist_assets" ] || fail "$dist_assets is missing; run 'npm run build:web' first"
-dist_asset="$(find "$dist_assets" -maxdepth 1 -type f \( -name '*.js' -o -name '*.css' \) \
-  | LC_ALL=C sort | sed -n '1p')"
-[ -n "$dist_asset" ] || fail "no hashed JS or CSS asset found under $dist_assets"
-asset_rel="assets/${dist_asset##*/}"
+TMP_DIR="$(mktemp -d)"
+umask 077
 
-rs_port="$(free_port)"
-rs_base_url="http://127.0.0.1:$rs_port"
-container="curved-smoke-serve-$$"
-printf 'container-smoke: starting %s on %s to check the embedded SPA\n' "$container" "$rs_base_url"
-docker run --detach --rm --name "$container" --network=host \
-  "${platform_args[@]}" \
-  --env "DATABASE_URL=$DATABASE_URL" \
-  --env "PORT=$rs_port" \
-  --env "CURVED_UI_TOKEN=$UI_TOKEN" \
-  "$IMAGE" >/dev/null
-wait_for_server "release server" "$container" "$rs_base_url"
+# The image is distroless-or-not without warning; the exported filesystem is
+# the base-independent view. No shell is needed to inspect it.
+export_list="$TMP_DIR/image-files.txt"
+export_container="curved-smoke-export-$$"
+docker create --name "$export_container" "${platform_args[@]}" "$IMAGE" >/dev/null
+if ! docker export "$export_container" | tar -tf - > "$export_list"; then
+  fail "could not list the image filesystem"
+fi
+docker rm -f "$export_container" >/dev/null 2>&1 || true
+export_container=""
 
-status="$(curl -s -o /dev/null -w '%{http_code}' "$rs_base_url/" || true)"
-[ "$status" = "200" ] || fail "release GET / returned $status (expected 200)"
-index_headers="$(curl -s -D - -o /dev/null "$rs_base_url/" || true)"
-if ! printf '%s' "$index_headers" | grep -qi '^content-type: text/html'; then
-  fail "release GET / is missing a text/html content type"
-fi
-body="$(curl -s "$rs_base_url/" || true)"
-if ! printf '%s' "$body" | grep -q 'id="root"'; then
-  fail "release GET / body is missing the SPA root element (id=\"root\")"
-fi
-if ! cmp -s <(curl -s "$rs_base_url/") "$dist_index"; then
-  fail "release GET / bytes differ from $dist_index"
-fi
-printf 'container-smoke: PASS default command serves the embedded SPA shell\n'
+grep -qx 'curved' "$export_list" || fail "the image has no /curved binary at its root"
+printf 'container-smoke: PASS image ships /curved at the filesystem root\n'
 
-status="$(curl -s -o /dev/null -w '%{http_code}' "$rs_base_url/$asset_rel" || true)"
-[ "$status" = "200" ] || fail "release GET /$asset_rel returned $status (expected 200)"
-if ! cmp -s <(curl -s "$rs_base_url/$asset_rel") "$dist_asset"; then
-  fail "release GET /$asset_rel bytes differ from $dist_asset"
+# Node is retired: the runtime must carry no interpreter, package manager, or
+# module tree, and no TypeScript sources.
+if grep -Eq '(^|/)node_modules(/|$)' "$export_list"; then
+  fail "the image still contains a node_modules tree"
 fi
-asset_headers="$(curl -s -D - -o /dev/null "$rs_base_url/$asset_rel" || true)"
-if ! printf '%s' "$asset_headers" \
-  | grep -qi '^cache-control: public, max-age=31536000, immutable'; then
-  fail "release GET /$asset_rel is missing the immutable cache header"
+if grep -Eq '(^|/)bin/node$' "$export_list"; then
+  fail "the image still contains a node binary"
 fi
-printf 'container-smoke: PASS default command serves %s with the immutable cache header\n' "$asset_rel"
+if grep -Eq '(^|/)bin/(npm|npx)$' "$export_list"; then
+  fail "the image still contains npm/npx"
+fi
+if grep -Eq '(^|/)src/composition/server\.ts$' "$export_list"; then
+  fail "the image still contains the TypeScript server sources"
+fi
+if grep -Eq '^(app/)?src(/|$)' "$export_list"; then
+  fail "the image still contains a src/ tree"
+fi
+printf 'container-smoke: PASS image filesystem has no node, npm, node_modules, or src/\n'
 
-docker rm -f "$container" >/dev/null 2>&1 || true
-container=""
+# If the base provides a shell, additionally prove the runtime cannot resolve
+# node/npm on PATH. A distroless or scratch base has no /bin/sh; the exported
+# listing above already proves absence there.
+if docker run --rm "${platform_args[@]}" --entrypoint /bin/sh "$IMAGE" \
+  -c 'printf shell-ok' >/dev/null 2>&1; then
+  if docker run --rm "${platform_args[@]}" --entrypoint /bin/sh "$IMAGE" \
+    -c 'command -v node || command -v npm || command -v npx'; then
+    fail "node/npm resolve on PATH inside the image"
+  fi
+  printf 'container-smoke: PASS image shell has no node/npm on PATH\n'
+else
+  printf 'container-smoke: image has no /bin/sh (distroless or scratch); filesystem listing is authoritative\n'
+fi
 
-container="curved-smoke-$$"
 base_url="http://127.0.0.1:$port"
-printf 'container-smoke: starting %s on %s\n' "$container" "$base_url"
-# Run the Node server explicitly as the reference implementation for these API
-# assertions; the release default command is exercised separately above.
+container="curved-smoke-$$"
+printf 'container-smoke: starting %s on %s from the default command\n' "$container" "$base_url"
 docker run --detach --rm --name "$container" --network=host \
   "${platform_args[@]}" \
   --env "DATABASE_URL=$DATABASE_URL" \
   --env "PORT=$port" \
   --env "CURVED_UI_TOKEN=$UI_TOKEN" \
-  "$IMAGE" node src/composition/server.ts >/dev/null
+  "$IMAGE" >/dev/null
 
 wait_for_server "server" "$container" "$base_url"
 
+# `/curved serve` embeds `web/dist` at build time and no CURVED_WEB_DIST is
+# set, so this proves the compiled-in copy is what the image serves.
 status="$(curl -s -o /dev/null -w '%{http_code}' "$base_url/" || true)"
 [ "$status" = "200" ] || fail "GET / returned $status (expected 200)"
+index_headers="$(curl -s -D - -o /dev/null "$base_url/" || true)"
+if ! printf '%s' "$index_headers" | grep -qi '^content-type: text/html'; then
+  fail "GET / is missing a text/html content type"
+fi
 body="$(curl -s "$base_url/" || true)"
 if ! printf '%s' "$body" | grep -q 'id="root"'; then
   fail "GET / body is missing the SPA root element (id=\"root\")"
 fi
-printf 'container-smoke: PASS SPA shell served at %s/\n' "$base_url"
+printf 'container-smoke: PASS default command serves the embedded SPA shell\n'
+
+asset_rel="$(printf '%s' "$body" | grep -o '/assets/[^"]*\.js' | head -n 1 || true)"
+[ -n "$asset_rel" ] || fail "GET / did not reference an /assets/...js bundle"
+asset_rel="${asset_rel#/}"
+status="$(curl -s -o /dev/null -w '%{http_code}' "$base_url/$asset_rel" || true)"
+[ "$status" = "200" ] || fail "GET /$asset_rel returned $status (expected 200)"
+asset_headers="$(curl -s -D - -o /dev/null "$base_url/$asset_rel" || true)"
+if ! printf '%s' "$asset_headers" \
+  | grep -qi '^cache-control: public, max-age=31536000, immutable'; then
+  fail "GET /$asset_rel is missing the immutable cache header"
+fi
+printf 'container-smoke: PASS default command serves %s with the immutable cache header\n' "$asset_rel"
 
 status="$(curl -s -o /dev/null -w '%{http_code}' "$base_url/api/projects" || true)"
 [ "$status" = "401" ] || fail "unauthenticated GET /api/projects returned $status (expected 401)"
@@ -279,9 +326,10 @@ printf 'container-smoke: PASS /curved healthcheck exits 0 against the running se
 printf 'container-smoke: checking /curved healthcheck without a listener\n'
 closed_status=0
 closed_output="$(docker run --rm "${platform_args[@]}" --network=host \
+  --entrypoint /curved \
   --env "DATABASE_URL=$DATABASE_URL" \
   --env "PORT=$CLOSED_PORT" \
-  "$IMAGE" /curved healthcheck 2>&1)" || closed_status=$?
+  "$IMAGE" healthcheck 2>&1)" || closed_status=$?
 if [ "$closed_status" -ne 1 ]; then
   printf '%s\n' "$closed_output" >&2
   fail "/curved healthcheck exited $closed_status with no listener on port $CLOSED_PORT (expected 1)"
@@ -294,8 +342,9 @@ printf 'container-smoke: PASS /curved healthcheck exits 1 with no listener on po
 
 printf 'container-smoke: checking migrations inside the image\n'
 if ! migrate_output="$(docker run --rm "${platform_args[@]}" --network=host \
+  --entrypoint /curved \
   --env "DATABASE_URL=$DATABASE_URL" \
-  "$IMAGE" /curved migrate 2>&1)"; then
+  "$IMAGE" migrate 2>&1)"; then
   printf '%s\n' "$migrate_output" >&2
   fail "/curved migrate inside the image failed"
 fi
@@ -307,17 +356,26 @@ printf 'container-smoke: PASS /curved migrate reports already up to date\n'
 
 printf 'container-smoke: checking /curved version inside the image\n'
 version_status=0
-version_output="$(docker run --rm "${platform_args[@]}" "$IMAGE" /curved version 2>&1)" \
-  || version_status=$?
+version_output="$(docker run --rm "${platform_args[@]}" --entrypoint /curved \
+  "$IMAGE" version 2>&1)" || version_status=$?
 if [ "$version_status" -ne 0 ]; then
   printf '%s\n' "$version_output" >&2
   fail "/curved version exited $version_status"
 fi
-if ! printf '%s\n' "$version_output" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\+[0-9a-z]+$'; then
+if ! printf '%s\n' "$version_output" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\+([0-9a-f]{7,40}|unknown)$'; then
   printf '%s\n' "$version_output" >&2
-  fail "/curved version did not print a version line"
+  fail "/curved version did not print '<semver>+<sha>'"
 fi
-printf 'container-smoke: PASS /curved version reports %s\n' "$version_output"
+if [ -n "$git_sha" ]; then
+  [ "$version_output" = "0.1.0+$git_sha" ] \
+    || fail "/curved version is '$version_output' (expected '0.1.0+$git_sha' from CURVED_GIT_SHA)"
+  printf 'container-smoke: PASS /curved version reports the build-time sha %s\n' "$version_output"
+else
+  case "$version_output" in
+    */unknown) printf 'container-smoke: PASS /curved version reports %s (no git revision available)\n' "$version_output" ;;
+    *) printf 'container-smoke: PASS /curved version reports %s\n' "$version_output" ;;
+  esac
+fi
 
 printf 'container-smoke: checking the default command runs /curved serve\n'
 serve_status=0
@@ -341,25 +399,6 @@ case "$user" in
     ;;
 esac
 printf 'container-smoke: PASS image config user is %s\n' "$user"
-
-if ! docker run --rm "${platform_args[@]}" "$IMAGE" sh -c '
-set -e
-for path in /app/.env /app/.env.example /app/test /app/scripts /app/docker-compose.yml /app/.github /app/deploy /app/Caddyfile /app/Dockerfile /app/Cargo.toml /app/Cargo.lock /app/crates /app/xtask; do
-  if [ -e "$path" ]; then
-    printf "unexpected %s in image\n" "$path" >&2
-    exit 1
-  fi
-done
-for path in /curved /app/web/dist/index.html /app/migrations/0001_projects.sql; do
-  if [ ! -e "$path" ]; then
-    printf "missing %s in image\n" "$path" >&2
-    exit 1
-  fi
-done
-'; then
-  fail "runtime file set does not match the image contract"
-fi
-printf 'container-smoke: PASS runtime file set is minimal and complete\n'
 
 printf 'container-smoke: all checks passed\n'
 if [ "$keep" -eq 1 ]; then

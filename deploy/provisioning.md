@@ -47,8 +47,8 @@ In scope:
 - A repeatable verifier that proves the host, the access boundary, the public
   certificate, the HTTP redirect, HSTS, compression, and Caddy's issuance log.
 - Release automation on that host: `deploy/release.sh` (build, one-shot
-  `curved migrate`, recreate both app services and Caddy with an explicit Caddy
-  reload, internal healthcheck of both app processes, authenticated public
+  `curved migrate`, recreate the app service and Caddy with an explicit Caddy
+  reload, internal healthcheck of the app, authenticated public
   probe that requires HSTS under public TLS, image tagging, release state, and
   rollback) plus the
   GitHub Actions deploy job that runs it over SSH after verification.
@@ -386,8 +386,10 @@ The bootstrap performs these steps and prints `PASS <step>` for each:
 - Builds the app image on the host and starts the production stack with
   `docker compose -f deploy/docker-compose.yml up -d --build --wait` from the
   checkout. Compose auto-loads `deploy/.env` because that is the compose file's
-  directory. With `ACME_EMAIL` set, Caddy obtains a public certificate for the
-  domain during this start; with it empty, Caddy uses its internal CA.
+  directory. The build receives `CURVED_GIT_SHA` set to the checkout's HEAD
+  commit, so the single Rust `app` service reports `0.1.0+<sha>` from
+  `curved version`. With `ACME_EMAIL` set, Caddy obtains a public certificate
+  for the domain during this start; with it empty, Caddy uses its internal CA.
 
 Bootstrap also moves Docker onto the data volume, in an order that keeps Docker
 from ever starting without it:
@@ -651,7 +653,10 @@ With the internal CA, the certificate checks run with `-k` and `hsts` instead
 requires that no `Strict-Transport-Security` header is sent. A full run covers
 28 checks, including the five edge checks above, the `webhook` check (an
 unsigned delivery is `401` and a correctly signed unknown-key delivery is
-`200`), the keepalive check, and the four backup checks.
+`200`), the keepalive check, and the four backup checks. The `webhook` check
+computes its signature inside the app container with `/curved hmac`: the raw
+body goes in on stdin and `sha256=<hex>` comes out on stdout, so the secret
+never reaches host argv or output and no Node runtime is involved.
 
 ### 9.2 External reachability and boundary
 
@@ -762,11 +767,11 @@ cd /srv/curved/checkout
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml ps
 ```
 
-Expected: `db`, `app`, and `app-rs` are `running (healthy)`, and `caddy` is
+Expected: `db` and `app` are `running (healthy)`, and `caddy` is
 `running`. Use `logs` on any container that is restarting:
 
 ```bash
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs --tail=100 app app-rs caddy
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs --tail=100 app caddy
 ```
 
 Confirm Docker runs from the data volume, with the managed configuration, mount
@@ -871,8 +876,8 @@ sudo bash /srv/curved/checkout/deploy/verify-host.sh
 ```
 
 Expected: `uptime -p` reports minutes, `findmnt` shows the ext4 data volume at
-`/srv/curved`, `docker info` prints `/srv/curved/docker`, `db`, `app`, and
-`app-rs` are `running (healthy)` with `caddy` `running`, and the verifier ends
+`/srv/curved`, `docker info` prints `/srv/curved/docker`, `db` and `app` are
+`running (healthy)` with `caddy` `running`, and the verifier ends
 with `verify-host: ok`.
 
 `RequiresMountsFor=/srv/curved/docker` plus
@@ -914,7 +919,7 @@ The six acceptance criteria for LAS-186, with the evidence that closes each one:
 |---|---|---|
 | AC1 | The public host serves HTTPS with a publicly trusted certificate for its domain. | On `158.101.127.247.sslip.io` the certificate is subject `CN=158.101.127.247.sslip.io`, issuer `C=US, O=Let's Encrypt, CN=YE2`, valid until `Feb 17 14:11:43 2027 GMT`; from the operator workstation `https://158.101.127.247.sslip.io/` returns `200 0` (`http_code` 200, `ssl_verify_result` 0); `verify-host` prints `PASS tls-certificate`. |
 | AC2 | Port 80 redirects to HTTPS and every HTTPS response carries HSTS with the configured max-age. | `http://158.101.127.247.sslip.io/` returns `308 https://158.101.127.247.sslip.io/`; the HTTPS response carries `strict-transport-security: max-age=31536000`, matching `CURVED_HSTS_MAX_AGE`; `verify-host` prints `PASS http-redirect` and `PASS hsts`. |
-| AC3 | Server-sent events work through the public edge, and a client disconnect cancels its subscription. | A session on the public URL received the `ready` frame and then `issues_changed` with `data: 1` after a comment; the transport regression test `a client disconnect through the Node transport cancels the subscription` (`test/sse.test.ts`) proves cancellation; the compose smoke check fails unless `ready` and `issues_changed` arrive within 5 s. |
+| AC3 | Server-sent events work through the public edge, and a client disconnect cancels its subscription. | A session on the public URL received the `ready` frame and then `issues_changed` with `data: 1` after a comment; the Rust SSE transport regression test proves that a client disconnect cancels the subscription; the compose smoke check fails unless `ready` and `issues_changed` arrive within 5 s. |
 | AC4 | PR opened and reopened move the issue to In Review, merged moves it to Done, all as the git actor with a pull-request body. | PR #1 (`LIVE-1 Public webhook delivery`) opened moved issue LIVE-1 to `in_review` with event `actorType git` and body `pull request #1 opened`; merge moved it to `done` with body `pull request #1 closed`. PR #2 (`LIVE-3 Reopen probe`): open -> `in_review`, close unmerged -> ignored (status stayed `in_review`), a human move back to `in_progress`, reopen -> `in_review` with actor `git` and body `pull request #2 reopened`, merge -> `done` with body `pull request #2 closed`. |
 | AC5 | Duplicate, unknown, and non-PR deliveries are acknowledged without changing state. | A replayed identical signed delivery for LIVE-2 returned `200 {"ok":true,"ignored":true}` and the issue stayed `in_review`; GitHub's Re-deliver of a processed `pull_request opened` delivery created a `redelivery: true` entry with status `200` and left LIVE-2 in `in_review`; an unknown key `NOPE-999` returned `200 {"ok":true,"ignored":true}`; non-PR `issues` and `push` deliveries also returned `200 {"ok":true,"ignored":true}`. |
 | AC6 | Caddy obtains and renews the certificate automatically, and the release probe requires HSTS under public TLS before promoting a release. | The Caddy log shows `certificate obtained successfully`, `identifier 158.101.127.247.sslip.io`, `issuer acme-v02.api.letsencrypt.org-directory`, account email `admin@sslip.io`, with challenge `tls-alpn-01`; `verify-host` prints `PASS caddy-issuance`; deploy run 44551897724 printed `release: public probe ok` and `release: ok c711540`, and the public probe requires HSTS with a max-age matching `CURVED_HSTS_MAX_AGE` once `ACME_EMAIL` is set. |
@@ -1148,8 +1153,10 @@ only in the probe's `Authorization` header.
 ### 14.2 Release state and the public probe
 
 The state file is the script's memory of the last successful release. It records
-`tag=curved:<short-sha>`, `sha=<short-sha>`, and `at=<UTC ISO-8601>`, and the
-script replaces it atomically (temporary file plus rename) only after success.
+`tag=curved:<short-sha>`, `sha=<full 40-hex sha>`, and `at=<UTC ISO-8601>`, and
+the script replaces it atomically (temporary file plus rename) only after
+success. The full sha is what agent preflight compares against both the local
+checkout and the sha baked into the deployed binary.
 Do not edit it by hand, and do not delete it to force a release through: a
 missing state file is treated as a first deploy and changes the probe policy.
 
@@ -1200,11 +1207,14 @@ The script performs these steps in this order and stops at the first failure:
 
    ```bash
    short=$(git rev-parse --short HEAD)
+   sha=$(git rev-parse --verify HEAD)
    image="curved:$short"
+   export CURVED_GIT_SHA="$sha"
    ```
 
-   The short SHA is seven characters; the image is local to the host and is
-   never pushed to a registry.
+   The short SHA is seven characters and names the local image tag; the full
+   40-character SHA is exported as `CURVED_GIT_SHA` for the build and recorded
+   in the release state. The image is never pushed to a registry.
 
 2. Wait for Postgres to be healthy, creating it on a bare host:
 
@@ -1227,16 +1237,18 @@ The script performs these steps in this order and stops at the first failure:
    image tag, or state change happened` and exits 1, so a release never
    migrates without a restorable dump.
 
-4. Build the app image for the current commit. One image carries both
-   entrypoints: `app` runs the Node server and `app-rs` runs `/curved serve`:
+4. Build the app image for the current commit. The image has one entrypoint,
+   `/curved serve`, and the build receives the HEAD commit through
+   `CURVED_GIT_SHA`, so `curved version` prints `0.1.0+<full-sha>`:
 
    ```bash
-   CURVED_IMAGE="$image" docker compose -p curved-prod --env-file deploy/.env \
+   CURVED_IMAGE="$image" CURVED_GIT_SHA="$CURVED_GIT_SHA" \
+     docker compose -p curved-prod --env-file deploy/.env \
      -f deploy/docker-compose.yml build app
    ```
 
 5. Apply migrations once with the Rust runner, as a one-shot container, before
-   either app service is replaced:
+   the app service is replaced:
 
    ```bash
    CURVED_IMAGE="$image" docker compose -p curved-prod --env-file deploy/.env \
@@ -1247,18 +1259,17 @@ The script performs these steps in this order and stops at the first failure:
    The migration runner is idempotent and uses the same image as the release.
    If it fails, the script exits nonzero immediately and prints that the previous
    app is still serving. It does not tag `curved:latest`, does not recreate
-   `app`, `app-rs`, or `caddy`, and does not write the state file.
+   `app` or `caddy`, and does not write the state file.
 
-6. Recreate both app services on the new image and wait for their healthchecks:
+6. Recreate the app service on the new image and wait for its healthcheck:
 
    ```bash
    CURVED_IMAGE="$image" docker compose -p curved-prod --env-file deploy/.env \
-     -f deploy/docker-compose.yml up -d --no-deps --wait --wait-timeout 600 app app-rs
+     -f deploy/docker-compose.yml up -d --no-deps --wait --wait-timeout 600 app
    ```
 
-   `app` reports healthy only when its authenticated `/api/projects` probe
-   answers, and `app-rs` reports healthy when `/curved healthcheck` succeeds
-   against the database and its listener.
+   `app` reports healthy when `/curved healthcheck` succeeds against the
+   database and the listener.
 
 7. Recreate Caddy and force it to load the mounted configuration:
 
@@ -1274,13 +1285,11 @@ The script performs these steps in this order and stops at the first failure:
    it imports from `deploy/routes.caddy` take effect even when `up` reuses a
    running container.
 
-8. Prove each app process is healthy before the public probe:
+8. Prove the app process is healthy before the public probe:
 
    ```bash
    docker compose -p curved-prod --env-file deploy/.env \
      -f deploy/docker-compose.yml exec -T app /curved healthcheck
-   docker compose -p curved-prod --env-file deploy/.env \
-     -f deploy/docker-compose.yml exec -T app-rs /curved healthcheck
    ```
 
 9. Run the public probe under the policy in section 14.2.
@@ -1292,13 +1301,14 @@ The script performs these steps in this order and stops at the first failure:
     docker tag "curved:$short" curved:latest
     ```
 
-    The state write follows and is atomic.
+    The state write follows and is atomic. It records `tag=curved:<short-sha>`,
+    `sha=<full 40-hex sha>`, and `at=<UTC ISO-8601>`.
 
 11. Print `release: ok <short>`.
 
 The previous app keeps serving during the pre-deploy backup, the build, and the
-one-shot migration, so the only outage is the brief restart of the two app
-services in step 6. The backup in step 3 stops nothing: it reads the live
+one-shot migration, so the only outage is the brief restart of the app
+service in step 6. The backup in step 3 stops nothing: it reads the live
 database with `pg_dump` and the running Caddy volumes with `tar`. A release never
 stops the stack, so `docker compose down` has no place in a deploy, and `down -v`
 must never run on the server: it deletes the Postgres and Caddy volumes
@@ -1315,14 +1325,16 @@ cd /srv/curved/checkout
 
 The argument is normalized to `curved:<tag>`, and `docker image inspect` must
 succeed for it, so the tag must already exist on the host from an earlier
-release. Rollback runs no migrations. It starts both app services from that
-image with `CURVED_IMAGE=curved:<tag> ... up -d --no-deps --wait app app-rs`,
-then recreates Caddy and runs `exec -T caddy caddy reload --config
-/etc/caddy/Caddyfile`, then applies the same probe policy and state update as a
-normal deploy, and prints the usual migration warning. Rollback runs no
-migrations and takes no backup. It does not revert `deploy/routes.caddy`: if the
-release being rolled back changed route ownership, revert the snippet and reload
-Caddy as well.
+release. Rollback runs no migrations. It starts the app service from that image
+with `CURVED_IMAGE=curved:<tag> ... up -d --no-deps --wait app`, then recreates
+Caddy and runs `exec -T caddy caddy reload --config /etc/caddy/Caddyfile`, then
+applies the same probe policy and state update as a normal deploy and prints the
+usual migration warning. The state update records the full commit sha when the
+checkout can resolve the tag, otherwise the tag's sha, so
+`tag=curved:<short-sha>` and `sha=<full 40-hex sha>` stay consistent on a normal
+checkout. Rollback takes no backup. Rollback needs no Caddy route edit: the
+single app service owns every route, so an image rollback changes only the
+container image.
 
 **A rollback does not reverse a migration.** The script always warns that a
 non-backward-compatible migration requires a database restore instead of an
@@ -1346,11 +1358,11 @@ against an incompatible schema. In that case:
    ./deploy/restore.sh postgres /srv/curved/backups/pre-deploy/latest --yes
    ```
 
-   The restore verifies `SHA256SUMS` before it touches anything, stops `app` and
-   `app-rs` for a production restore, runs `pg_restore --clean --if-exists` into
-   `POSTGRES_DB`, and leaves both app services stopped. It prints the remaining
+   The restore verifies `SHA256SUMS` before it touches anything, stops `app` for
+   a production restore, runs `pg_restore --clean --if-exists` into
+   `POSTGRES_DB`, and leaves the app service stopped. It prints the remaining
    step. Use `--database` only for a drill: that path restores under another
-   name and leaves the running app services alone.
+   name and leaves the running app service alone.
 3. Deploy the old tag with `./deploy/release.sh rollback <tag>` after the
    restore, so the image and the schema agree.
 
@@ -1387,12 +1399,12 @@ backup error, fix it (usually the `db` container, the environment file, or a
 full data volume), and run the script again. If a release fails at the migration
 step, the previous app is still serving: read the error, fix it with a new
 forward migration, reset to the new `main`, and run the script again. Do not
-restart the app services to retry the migration and do not tear the stack down.
-If a later release fails only the probe, the new image is already serving on
-both app services; fix the cause (Caddy, the certificate, HSTS, DNS, or the UI
+restart the app service to retry the migration and do not tear the stack down.
+If a later release fails only the probe, the new image is already serving;
+fix the cause (Caddy, the certificate, HSTS, DNS, or the UI
 token), rerun the script, or roll back explicitly if the new image is the
 problem. Because `curved:latest` still points at the previous release after a
-failed probe, do not recreate the app services by hand: a plain `up` without
+failed probe, do not recreate the app service by hand: a plain `up` without
 `CURVED_IMAGE` would start the old image. Inspect the
 stack with:
 
@@ -1400,7 +1412,7 @@ stack with:
 docker compose -p curved-prod --env-file deploy/.env \
   -f deploy/docker-compose.yml ps
 docker compose -p curved-prod --env-file deploy/.env \
-  -f deploy/docker-compose.yml logs --tail=100 app app-rs caddy
+  -f deploy/docker-compose.yml logs --tail=100 app caddy
 ```
 
 ### 14.6 Rotate the UI token
@@ -1660,7 +1672,8 @@ The host is aarch64. Build on the host, not on an x64 workstation:
 ```bash
 uname -m
 cd /srv/curved/checkout
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml build --no-cache app
+CURVED_GIT_SHA=$(git rev-parse HEAD) docker compose --env-file deploy/.env \
+  -f deploy/docker-compose.yml build --no-cache app
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d
 ```
 
@@ -1670,10 +1683,14 @@ emulation or fails with `exec format error`. The image builds its Rust binary as
 a static musl target for the host architecture (`aarch64-unknown-linux-musl`).
 That binary links no TLS client crate (`sqlx` connects to Postgres inside the
 compose network and Caddy terminates public TLS), so cross-architecture builds
-are the only thing to avoid. The
-`node:26-slim` web and runtime stages, `rust:1-bookworm` builder,
-`postgres:18-alpine`, and `caddy:2.10-alpine` are multi-arch, so a native build
-needs no other change. A build that stops in the Rust stage is usually a missing
+are the only thing to avoid. `node:26-slim` exists only in the SPA build stage;
+the runtime is `debian:bookworm-slim` with the static `/curved` binary alone,
+contains no Node, no sources, and no `node_modules`, and runs as unprivileged
+UID 10001. The `rust:1-bookworm` builder, `postgres:18-alpine`, and
+`caddy:2.10-alpine` are multi-arch, so a native build
+needs no other change. Pass `CURVED_GIT_SHA=$(git rev-parse HEAD)` on a manual
+build, as above, so `curved version` matches the checkout.
+A build that stops in the Rust stage is usually a missing
 musl target or fetch cache in the builder image; rerun with `--no-cache` and
 read the step that failed, then build again on the host.
 
@@ -2056,15 +2073,15 @@ touched. Without `--yes` the script prints `restore: refusing to restore without
 --yes` and exits 2.
 
 A restore whose target is `POSTGRES_DB` is the production path: it stops `app`
-and `app-rs` first and never starts them again. The dump is replayed with
+first and never starts it again. The dump is replayed with
 `pg_restore --clean --if-exists --no-owner --no-privileges`, which replaces the
 schema and data. The script then prints `restore: ok postgres <target> in <n>s`
-and the remaining step: bring the app services back with `./deploy/release.sh
+and the remaining step: bring the app service back with `./deploy/release.sh
 rollback <tag>` (or `up`) using the image that matches the backup. Verify the
 data before that step, for example by querying the restored database through the
 `db` container. `rollback` takes no backup and runs no migrations. `--database
 NAME` selects a different target, and that path is the drill in section 17.5:
-the app services are not stopped and a missing target database is created.
+the app service is not stopped and a missing target database is created.
 
 Restoring a nightly set into production is the undo for a deletion or a bad
 migration. Restoring the pre-deploy set of a failed release is the path in
@@ -2075,7 +2092,7 @@ before you restore.
 ### 17.5 Restore drill
 
 Restore into a separate database to prove a set is usable without touching the
-production database. Both app services keep running, and a target database that
+production database. The app service keeps running, and a target database that
 does not exist is created first:
 
 ```bash
@@ -2105,7 +2122,7 @@ and `caddy-config.tar.gz` into `/config`, starts Caddy with `up -d --no-deps
 Use it when the Caddy volume is lost or its state is damaged: the archived
 `/data` volume carries the ACME account key, the issued certificates, and the
 PKI, so Caddy starts with them instead of provisioning from scratch. Postgres is
-untouched by a Caddy restore, and both app services keep running.
+untouched by a Caddy restore, and the app service keeps running.
 
 ### 17.7 Full recovery order
 
@@ -2141,7 +2158,7 @@ To rebuild after host or volume loss, with an off-host set in hand:
    rebuilt host, so `rollback <tag>` applies only when that tag is present;
    otherwise run `./deploy/release.sh`, which builds the current checkout, takes
    a fresh pre-deploy set of the restored database, applies migrations, and
-   starts both app services.
+   starts the app service.
 6. Verify with section 9, then sign in with section 8.
 
 ### 17.8 Verification
@@ -2160,7 +2177,7 @@ against stub binaries in a throwaway `PATH` with no Docker daemon, database, or
 real volume, and covers the set layout, the manifest keys, `SHA256SUMS`, the
 `latest` symlink, the modes, retention, a failed dump leaving earlier sets
 untouched, the pre-deploy Caddy skip, the `--yes` refusal, checksum tampering,
-a drill restore, a production restore that leaves both app services stopped, and
+a drill restore, a production restore that leaves the app service stopped, and
 a Caddy restore. A manual end-to-end confirmation on the host is a drill restore
 (section 17.5) plus `./deploy/backup.sh nightly` and its `backup: ok` line.
 
@@ -2329,7 +2346,8 @@ with `deploy/restore.sh postgres`; the database came back with 2 projects and 8
 issues (`CRV-1` to `CRV-5`, `LIVE-1` to `LIVE-3`). The release
 `curved:d002ccd` passed `--require-public-probe` (`release: public probe ok`,
 `release: ok d002ccd`) and recorded
-`tag=curved:d002ccd sha=d002ccd at=2026-11-23T14:07:23Z`. `verify-host` printed
+`tag=curved:d002ccd sha=d002ccd at=2026-11-23T14:07:23Z` (the state then used
+short shas; it now records the full 40-character sha). `verify-host` printed
 27 PASS and 0 FAIL after `rpcbind` was removed from 111/tcp and 111/udp. The old
 `curved` instance is STOPPED, not terminated; its boot volume and original
 `curved-data` volume remain as rollback.
@@ -2351,7 +2369,7 @@ neither prints a secret.
 
 ### 19.1 One-time agent creation
 
-The image ships the Rust `curved` binary at `/curved` and no TypeScript CLI, so
+The image ships the Rust `curved` binary at `/curved` and no Node runtime, so
 mint the agent either on the host through the running stack or from an agent
 workstation. The host path needs no local Rust toolchain; the workstation path
 needs a checkout at the deployed commit, the Rust `curved` binary, and the
@@ -2402,8 +2420,12 @@ the old agent.
 
 Verify the checkout against the deployed release before connecting. Preflight
 reads `/srv/curved/release-state` over SSH with `cat -- <state-path>`, requires
-a `sha=` value of 7 to 40 lowercase hex characters, resolves it to a full
-commit, and requires that commit to equal local `HEAD`:
+a full 40-character lowercase hex `sha=`, resolves it to a full commit, and
+requires that commit to equal local `HEAD`. It then asks the running container
+for `curved version` over SSH, with `docker compose -p curved-prod --env-file
+deploy/.env -f deploy/docker-compose.yml exec -T app /curved version`, and
+requires the reported `0.1.0+<sha>` to carry the same full commit. Local HEAD,
+the release state, and the sha baked into the deployed binary must all agree:
 
 ```bash
 export HOST=129.213.209.162
@@ -2411,7 +2433,7 @@ deploy/agent-preflight.sh --host "$HOST"
 ```
 
 A pass prints `agent-preflight: ok <local-short> (deployed <sha>)`. A mismatch
-prints the local and deployed revisions and the exact recovery,
+prints the local, deployed, and embedded revisions and the exact recovery,
 `git fetch origin && git checkout <sha>`; if the checkout lacks the deployed
 commit, preflight says so and gives the same recovery. `--identity` and
 `--known-hosts` select the key and known-hosts file, and `--state-path` and
@@ -2460,8 +2482,9 @@ target/release/curved ready
 target/release/curved mcp
 ```
 
-`curved version` prints the package version plus the commit baked at build time,
-so it proves the binary came from this checkout. `curved ready` lists the ready
+`curved version` prints `0.1.0+<full-sha>`, the package version plus the commit
+baked at build time, so it proves the binary came from this checkout.
+`curved ready` lists the ready
 queue plus the agent's busy issue. Set `CURVED_CLI_BIN` to the binary path when a
 harness such as the parity replay should spawn this build instead of searching
 `PATH`. `target/release/curved mcp` (installed as `curved mcp`) serves the
@@ -2469,9 +2492,9 @@ twelve tools over stdio (`add_relation`,
 `claim_next`, `comment`, `create_feature`, `create_issue`, `get_issue`,
 `list_features`, `list_ready`, `mark_blocked`, `release_claim`,
 `remove_relation`, `submit_for_review`), reads `DATABASE_URL` and
-`CURVED_AGENT_TOKEN`, and exits 0 on stdin EOF or a signal. The old Node
-adapter (`npm run mcp`) remains only as the parity oracle. A client config that
-starts it, with the same tunnel and token:
+`CURVED_AGENT_TOKEN`, and exits 0 on stdin EOF or a signal. It is the only MCP
+implementation; there is no separate Node adapter to run as a parity oracle.
+A client config that starts it, with the same tunnel and token:
 
 ```json
 {
@@ -2596,6 +2619,13 @@ try to make a development checkout match by merging the deployed revision into
 it. Run preflight from a clean checkout or worktree of the promoted `main`
 commit, or pass `--checkout` pointing at one.
 
+If local `HEAD` and the release state agree but preflight still fails on the
+embedded revision, the running image was built without `CURVED_GIT_SHA` or the
+container predates the release. `curved version` will print `0.1.0+unknown` or a
+different sha. Rerun `./deploy/release.sh`, which exports the full sha as the
+build arg and recreates `app`; do not hand-edit the release state or retag the
+image.
+
 #### agent_busy
 
 The agent already holds an active issue, `in_progress` or `in_review`, in some
@@ -2613,7 +2643,9 @@ Agents cannot unblock; a human clears a blocking relation or a block reason.
 
 The live proof ran on 2026-11-23 against `https://curv3d.duckdns.org` (the
 reserved `129.213.209.162`) with local `HEAD` and
-`/srv/curved/release-state` both `de5c863`.
+`/srv/curved/release-state` both `de5c863`. That run predates the full-sha state
+format: the current script records the full 40-character commit, and preflight
+also checks the sha embedded in the deployed binary.
 `deploy/agent-preflight.sh --host 129.213.209.162 --require-tunnel` printed
 `agent-preflight: ok de5c863 (deployed de5c863)` while local development still
 listened on 55432 and the tunnel listened on 55433. The agent was created
@@ -2652,8 +2684,8 @@ The image exits before it opens a database connection:
 ```sh
 ssh deploy@"$HOST"
 cd /srv/curved/checkout
-SHA=$(sed -n 's/^sha=//p' /srv/curved/release-state)
-docker run --rm -e CURVED_UI_TOKEN= "curved:$SHA"
+TAG=$(sed -n 's/^tag=//p' /srv/curved/release-state)
+docker run --rm -e CURVED_UI_TOKEN= "$TAG"
 echo "exit=$?"
 ```
 
@@ -2670,7 +2702,7 @@ through the SPA.
 ```sh
 cd /srv/curved/checkout
 set -a; . deploy/.env; set +a
-SHA=$(sed -n 's/^sha=//p' /srv/curved/release-state)
+TAG=$(sed -n 's/^tag=//p' /srv/curved/release-state)
 DB=curved_las190_firstrun
 docker exec curved-prod-db-1 dropdb -U "$POSTGRES_USER" --if-exists "$DB"
 docker exec curved-prod-db-1 psql -U "$POSTGRES_USER" -d postgres \
@@ -2679,19 +2711,17 @@ umask 077
 printf 'DATABASE_URL=postgres://%s:%s@db:5432/%s\n' \
   "$POSTGRES_USER" "$POSTGRES_PASSWORD" "$DB" > /tmp/las190.env
 docker run --rm --network curved-prod_default --env-file /tmp/las190.env \
-  "curved:$SHA" /curved migrate
+  "$TAG" /curved migrate
 docker run -d --name curved-las190-app --network curved-prod_default \
   -p 127.0.0.1:4748:4747 --env-file /tmp/las190.env \
   -e PORT=4747 -e CURVED_UI_TOKEN=las190-firstrun-token \
   -e COOKIE_SECURE=0 \
   -e CURVED_WEBAUTHN_ORIGINS=http://localhost:4748 \
-  -e CURVED_WEBAUTHN_RP_ID=localhost "curved:$SHA" \
-  node src/composition/server.ts
+  -e CURVED_WEBAUTHN_RP_ID=localhost "$TAG"
 ```
 
-The migration command replaces the image's default `CMD`; the app container
-names the Node server explicitly because the image default is `/curved serve`,
-which owns no public route yet.
+The migration command overrides the image's default `CMD`; the app container
+runs that default, `/curved serve`.
 
 Forward the loopback port and browse `http://localhost:4748` (use `localhost`,
 not `127.0.0.1`, so the WebAuthn origin matches):
@@ -2726,8 +2756,8 @@ rm -f /tmp/las190.env
 ### 20.3 Public human surface
 
 Seed a dedicated project through the deployed database from the agent
-workstation, so the browser starts from known queue state. The image has no
-CLI, so these are the workstation's Rust binary over the tunnel: the `curved`
+workstation, so the browser starts from known queue state. These run the
+workstation's Rust binary over the tunnel: the `curved`
 wrapper loads the deployed `DATABASE_URL` and opens the tunnel, which means the
 seed writes the same database the public site serves. Keep tokens in mode-600
 env files, never in argv.

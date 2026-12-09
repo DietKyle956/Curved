@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
+import type { Readable } from "node:stream";
 
 export interface CommandSpec {
   bin: string;
@@ -50,7 +51,7 @@ export interface ServerHandle {
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..");
 const CLI_DEFAULT_BIN = resolve(REPO_ROOT, "target", "release", "curved");
 const MCP_DEFAULT_ARGS = ["mcp"];
-const SERVER_DEFAULT_ARGS = ["src/composition/server.ts"];
+const SERVER_DEFAULT_ARGS = ["serve"];
 const DEFAULT_CLI_TIMEOUT_MS = 30_000;
 const DEFAULT_MCP_TIMEOUT_MS = 15_000;
 const DEFAULT_SERVER_READY_TIMEOUT_MS = 15_000;
@@ -105,7 +106,7 @@ function commandSpec(
   binVariable: string,
   argsVariable: string,
   defaultArgs: readonly string[],
-  defaultBin: string = process.execPath,
+  defaultBin: string,
 ): CommandSpec {
   const rawBin = process.env[binVariable];
   return {
@@ -135,10 +136,8 @@ export function cliCommand(): CommandSpec {
 
 /**
  * MCP over stdio runs the Rust CLI's `mcp` subcommand
- * (`target/release/curved`) by default. `CURVED_MCP_BIN` overrides the binary
- * and `CURVED_MCP_ARGS` overrides the `["mcp"]` argv, so
- * `CURVED_MCP_BIN=node CURVED_MCP_ARGS=src/composition/mcp.ts` still targets
- * the legacy Node oracle.
+ * (`target/release/curved`). `CURVED_MCP_BIN` overrides the binary and
+ * `CURVED_MCP_ARGS` overrides the `["mcp"]` argv.
  */
 export function mcpCommand(): CommandSpec {
   return commandSpec(
@@ -149,28 +148,24 @@ export function mcpCommand(): CommandSpec {
   );
 }
 
-export function serverCommand(): CommandSpec {
-  return commandSpec(
-    "CURVED_SERVER_BIN",
-    "CURVED_SERVER_ARGS",
-    SERVER_DEFAULT_ARGS,
-  );
-}
-
 /**
- * The Rust HTTP server: the parity CLI binary selected by `CURVED_CLI_BIN`
- * (default `target/release/curved`) invoked as `curved serve`. `CURVED_RS_BIN`
- * selects a different binary, as the acceptance harness does, and
- * `CURVED_RS_ARGS` overrides the leading argv.
+ * The HTTP server is the Rust binary selected by `CURVED_CLI_BIN` (default
+ * `target/release/curved`) invoked as `curved serve`. `CURVED_RS_BIN` selects a
+ * different binary, as the acceptance harness does, and `CURVED_RS_ARGS`
+ * overrides the leading argv.
  */
-export function rustServerCommand(): CommandSpec {
+export function serverCommand(): CommandSpec {
   const rawBin = process.env.CURVED_RS_BIN;
   return {
     bin:
       rawBin === undefined || rawBin === ""
         ? cliCommand().bin
         : rawBin,
-    args: parseArgs("CURVED_RS_ARGS", process.env.CURVED_RS_ARGS, ["serve"]),
+    args: parseArgs(
+      "CURVED_RS_ARGS",
+      process.env.CURVED_RS_ARGS,
+      SERVER_DEFAULT_ARGS,
+    ),
   };
 }
 
@@ -314,37 +309,184 @@ export async function migrateDatabase(databaseUrl: string): Promise<void> {
 }
 
 /**
- * Runs MCP over stdio through `mcpCommand()` (the Rust `curved mcp` by
- * default), writes each input line plus a newline, ends stdin, and splits
- * stdout into lines without trailing empties. Exit 0 is required unless
- * `expectExit` is false.
+ * An ordered line queue over a child's stdout. `next` resolves with the oldest
+ * unread line; every line is also kept in `all` in arrival order.
  */
-export async function runMcp(
+class LineQueue {
+  readonly all: string[] = [];
+  readonly #waiting: string[] = [];
+  readonly #pending: Array<{
+    resolve: (line: string) => void;
+    reject: (error: Error) => void;
+  }> = [];
+  #buffer = "";
+  #failure: Error | null = null;
+
+  constructor(stream: Readable) {
+    stream.setEncoding("utf8");
+    stream.on("data", (chunk: string) => {
+      this.#buffer += chunk;
+      for (;;) {
+        const newline = this.#buffer.indexOf("\n");
+        if (newline === -1) {
+          return;
+        }
+        const line = this.#buffer.slice(0, newline).replace(/\r$/, "");
+        this.#buffer = this.#buffer.slice(newline + 1);
+        this.#push(line);
+      }
+    });
+    stream.on("end", () => {
+      if (this.#buffer !== "") {
+        const line = this.#buffer;
+        this.#buffer = "";
+        this.#push(line);
+      }
+      this.#fail(new Error("mcp stdout ended before the expected response"));
+    });
+    stream.on("error", (error: Error) => this.#fail(error));
+  }
+
+  #push(line: string): void {
+    this.all.push(line);
+    const waiter = this.#pending.shift();
+    if (waiter !== undefined) {
+      waiter.resolve(line);
+      return;
+    }
+    this.#waiting.push(line);
+  }
+
+  #fail(error: Error): void {
+    const failure = this.#failure ?? error;
+    this.#failure = failure;
+    for (const waiter of this.#pending.splice(0)) {
+      waiter.reject(failure);
+    }
+  }
+
+  next(): Promise<string> {
+    const line = this.#waiting.shift();
+    if (line !== undefined) {
+      return Promise.resolve(line);
+    }
+    if (this.#failure !== null) {
+      return Promise.reject(this.#failure);
+    }
+    const { promise, resolve, reject } = Promise.withResolvers<string>();
+    this.#pending.push({ resolve, reject });
+    return promise;
+  }
+
+  /** Rejects any outstanding read when the child closes. */
+  close(): void {
+    this.#fail(new Error("mcp closed before the expected response"));
+  }
+}
+
+/**
+ * Runs MCP over one stdio session, one id-bearing request at a time.
+ *
+ * The server answers requests concurrently, so writing a whole batch and
+ * closing stdin races the responses and reorders them. Here each line is
+ * written, and only a line carrying a JSON-RPC `id` is followed by a wait for
+ * exactly one stdout line. Notifications are written without waiting. The next
+ * request is never sent until the previous response has arrived, so stdout
+ * order matches request order. The response id is not inspected.
+ */
+export async function runMcpSerialized(
   inputLines: readonly string[],
   options: RunMcpOptions = {},
 ): Promise<McpRunResult> {
-  const stdin = inputLines.map((line) => `${line}\n`).join("");
-  const result = await capture(mcpCommand(), [], {
-    env: options.env,
-    cwd: options.cwd,
-    stdin,
-    timeoutMs: options.timeoutMs ?? DEFAULT_MCP_TIMEOUT_MS,
+  const spec = mcpCommand();
+  const commandText = [spec.bin, ...spec.args].join(" ");
+  const child = spawn(spec.bin, spec.args, {
+    cwd: options.cwd ?? REPO_ROOT,
+    env: baseEnv(options.env),
+    stdio: ["pipe", "pipe", "pipe"],
   });
 
-  const lines = result.stdout.split(/\r?\n/);
-  while (lines.length > 0 && lines[lines.length - 1] === "") {
-    lines.pop();
+  const stdout = child.stdout;
+  const stderr = child.stderr;
+  if (stdout === null || stderr === null) {
+    child.kill("SIGKILL");
+    throw new Error(`could not capture output from ${commandText}`);
   }
 
-  if (options.expectExit !== false && result.code !== 0) {
-    const detail =
-      result.stderr.trim() === "" ? "" : `\nstderr:\n${result.stderr.trimEnd()}`;
-    throw new Error(
-      `mcp exited with code ${String(result.code)}${detail}`,
+  const timeoutMs = options.timeoutMs ?? DEFAULT_MCP_TIMEOUT_MS;
+  const queue = new LineQueue(stdout);
+  const { promise: aborted, reject: abort } = Promise.withResolvers<never>();
+  aborted.catch(() => undefined);
+  const closed = Promise.withResolvers<{
+    code: number | null;
+    signal: NodeJS.Signals | null;
+  }>();
+  let err = "";
+
+  const fail = (error: Error): void => {
+    abort(error);
+    child.kill("SIGKILL");
+  };
+  const timer = setTimeout(() => {
+    const detail = err.trim() === "" ? "" : `\nstderr:\n${err.trimEnd()}`;
+    fail(
+      new Error(
+        `command timed out after ${timeoutMs}ms: ${commandText}${detail}`,
+      ),
     );
-  }
+  }, timeoutMs);
 
-  return { ...result, lines };
+  stderr.setEncoding("utf8");
+  stderr.on("data", (chunk: string) => {
+    err += chunk;
+  });
+  child.stdin?.on("error", () => undefined);
+  child.once("error", (error) => {
+    fail(
+      new Error(`could not run ${commandText}: ${error.message}`, {
+        cause: error,
+      }),
+    );
+  });
+  child.once("close", (code, signal) => {
+    queue.close();
+    closed.resolve({ code, signal });
+  });
+
+  try {
+    for (const line of inputLines) {
+      child.stdin?.write(`${line}\n`);
+      let message: unknown;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (
+        message === null ||
+        typeof message !== "object" ||
+        !("id" in message)
+      ) {
+        continue;
+      }
+      await Promise.race([queue.next(), aborted]);
+    }
+    child.stdin?.end();
+    const { code } = await Promise.race([closed.promise, aborted]);
+    if (options.expectExit !== false && code !== 0) {
+      const detail =
+        err.trim() === "" ? "" : `\nstderr:\n${err.trimEnd()}`;
+      throw new Error(`mcp exited with code ${String(code)}${detail}`);
+    }
+    return {
+      code,
+      stdout: queue.all.map((entry) => `${entry}\n`).join(""),
+      stderr: err,
+      lines: [...queue.all],
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Binds an ephemeral loopback port, closes it, and returns the port number. */

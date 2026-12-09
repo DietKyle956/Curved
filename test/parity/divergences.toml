@@ -1,6 +1,8 @@
-# Intended differences between the Node reference implementation and the Rust
-# port. A difference not listed here must match exactly. Adding or widening an
-# entry is a reviewed change, never a local escape hatch.
+# Intended differences between the frozen CLI goldens (recorded from the
+# retired Node oracle) and the Rust replay. A difference not listed here must
+# match exactly. Adding or widening an entry is a reviewed change, never a
+# local escape hatch. Only frozen CLI and migration transcripts diverge; the
+# HTTP, SSE, and MCP goldens are replayed by Rust with no allowlist.
 
 # SPEC decision 19: the Node CLI validates every server-only variable eagerly,
 # so a bad PORT aborts even `--help`; the Rust CLI validates only the variables

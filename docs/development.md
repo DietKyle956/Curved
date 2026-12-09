@@ -5,7 +5,7 @@
 - Node 26 with npm, the Rust toolchain pinned by `rust-toolchain.toml` (`rustup`
   installs it on first use), and Docker with the Compose plugin for the local
   Postgres.
-- The pinned `caddy:2.10-alpine` Docker image for the acceptance mixed stack;
+- The pinned `caddy:2.10-alpine` Docker image for the acceptance stack;
   Docker pulls it on first use, so no host Caddy binary is needed.
 - Chromium for the browser acceptance leg; see [Acceptance gate](#acceptance-gate).
 - `dig` for DNS diagnosis of the deployed host. It ships in the `bind` package;
@@ -23,11 +23,13 @@
 - `npm run db` - start Postgres and apply migrations through
   `target/release/curved migrate` (`CURVED_CLI_BIN` overrides the binary).
 - `npm run dev` - run the Vite dev server on port 5173 and proxy `/api` to
-  `http://127.0.0.1:4747`; start `npm start` in another terminal.
+  `http://127.0.0.1:4747`; run `target/release/curved serve` in another
+  terminal.
 - `npm run build` - typecheck, then build the SPA into `web/dist`.
-- `npm start` - run the Node HTTP server and SPA on `PORT` (default 4747);
-  requires `CURVED_UI_TOKEN`. Run `npm run build` first for the SPA. The B0
-  acceptance stack runs it beside `target/release/curved serve` and Caddy.
+- `target/release/curved serve` - run the whole web application (API, SPA, SSE,
+  passkeys, webhook) on `PORT` (default 4747); requires `CURVED_UI_TOKEN`. The
+  release binary embeds `web/dist`. `curved serve` never migrates; run
+  `curved migrate` first.
 - `./scripts/init.sh` - print the last ten commits, install, build the Rust
   binary, database, check, build.
 - `./scripts/clean-state.sh` - end-of-session gate.
@@ -59,54 +61,48 @@
   `deploy/restore.sh` against stub binaries, with no Docker, database, or
   network. See [Backups and restore](operations.md#backups-and-restore).
 - `npm test` - tests run against the isolated `curved_test` database.
-- `npm run parity` - replay the golden transcripts through the Rust CLI and
-  MCP binaries and the Node HTTP seam. This is the CI gate; it never rewrites a
-  file. See [Parity harness](parity.md).
-- `npm run parity:generate` - regenerate the MCP golden from the Rust
-  implementation and the HTTP goldens from the current Node oracle
-  (`PARITY_UPDATE=1`). The CLI corpus is frozen and is left untouched. Only run
-  it for an intended contract change, and commit the reviewed golden diff with
-  that change.
-- `npm run check` - typecheck, the architecture check (import direction and
-  contract declarations), the documentation link/anchor/path check, then the
-  tests.
+- `npm run parity` - replay every frozen golden through the Rust binary. This
+  is the CI gate; it never rewrites a file. See [Parity harness](parity.md).
+- `npm run parity:generate` - regenerate the MCP and HTTP goldens
+  (`PARITY_UPDATE=1`) for an intended contract change; the CLI corpus stays
+  frozen. Only run it for that change, and commit the reviewed golden diff with
+  it.
+- `npm run check` - typecheck, the web architecture and contract-declaration
+  check, the documentation link/anchor/path check, then the tests.
 
 ## Parity harness
 
-The harness in `test/parity/` freezes the reference behavior for the Rust port.
-`npm run parity` replays the checked-in goldens: the CLI corpus and the MCP
-corpus against the Rust `curved` binary (`curved mcp` for the latter), and the
-HTTP corpora against the Node implementation that still serves that seam. CI
-runs it as the `Parity` job on every push and pull request to `working` or
-`main`, and `deploy` needs it, so a red replay blocks a promotion.
+The harness in `test/parity/` freezes the reference behavior and replays it
+against the shipped binary. `npm run parity` replays every checked-in golden
+through Rust only: the CLI corpus and the MCP corpus against the `curved` binary
+(`curved mcp` for the latter), and the HTTP, edge, and SSE corpora against
+`curved serve`. There is no Node process in the harness, no mixed-owner replay,
+and no upstream selector. CI runs it as the `Parity` job on every push and pull
+request to `working` or `main`, and `deploy` needs it, so a red replay blocks a
+promotion.
 
-The CLI goldens were recorded from the Node CLI before it was retired in the
-Phase A cutover and are now frozen reference data; `npm run parity:generate`
-leaves them untouched. The MCP golden is recorded from the reviewed Rust
-implementation and replayed against it. Regenerate the MCP and HTTP goldens
-only for an intended contract change:
+The CLI, MCP, HTTP, edge, and SSE goldens are frozen reference data. Regenerate
+the MCP and HTTP goldens only for an intended contract change:
 
 1. Make the behavior change in the same pull request.
-2. Run `npm run parity:generate` locally: the MCP golden is recorded from the
-   Rust `curved mcp` process, the HTTP goldens from the Node oracle.
+2. Run `npm run parity:generate` locally; it records the MCP and HTTP corpora
+   from the Rust implementation and leaves the CLI corpus untouched.
 3. Review the golden diff (`git diff test/parity/golden`) and commit it with the
    change. A golden that moves without a contract change is a defect.
 4. Run `npm run parity` to confirm the replay is green.
 
 Never hand-edit a golden. The full layout, normalization rules, divergence
-allowlist, and binary selectors are in [Parity harness](parity.md).
+allowlist, and selectors are in [Parity harness](parity.md).
 
 ## Rust workspace
 
-The Rust workspace under `crates/` and `xtask/` holds the ported core and the
-`curved` binary: the pure domain rules, the application ports and use cases, the
-Postgres repositories and transaction store, the crypto helpers, the LISTEN event
-hub, the embedded migration runner behind `curved migrate`, and the CLI itself.
-Since the Phase A cutover the binary serves every CLI path. At B0
-`curved serve` starts the Rust listener beside Node with no public route, and
-`curved healthcheck` checks a Postgres ping plus that listener; public HTTP
-routes stay on Node until B1 and later, and `curved mcp` serves the MCP tools
-natively since B6. See
+The Rust workspace under `crates/` and `xtask/` is the whole server. It holds
+the pure domain rules, the application ports and use cases, the Postgres
+repositories and transaction store, the crypto and WebAuthn engines, the LISTEN
+event hub, the embedded migration runner behind `curved migrate`, the axum app
+with the embedded SPA behind `curved serve`, the MCP server, the CLI, and the
+composition roots. `curved serve` owns every public route; there is no Node
+process in the runtime. See
 [Rust architecture](rust-rewrite/07-rust-architecture.md). Rust gates run
 locally with:
 
@@ -119,31 +115,7 @@ locally with:
 - `cargo build --workspace --release`
 
 The same commands, including `cargo xtask contract --check`, run in the `Rust`
-CI job. Node remains required for the SPA build and the existing Node gates.
-
-## Rolling back the Phase A cutover
-
-Phase A is one commit: the TypeScript CLI was deleted, `package.json` lost its
-`cli` script, `migrate` became `curved migrate`, and the local gates began
-selecting the Rust binary. Rollback is code-only; the database, the migrations,
-and the data are untouched. Both implementations speak the same schema and the
-same API, so there is no migration or data action.
-
-1. Revert the cutover commit on `working`: `git revert <cutover-sha>` (use
-   `-m 1` if it is a merge commit), and push the revert through the normal pull
-   request path.
-2. Restore the `cli` script in `package.json`:
-   `"cli": "node src/composition/cli.ts"`, so the reverted tree resolves the old
-   entrypoint again.
-3. Point the machine-local `~/.local/bin/curved` wrapper's CLI branch back at
-   Node (`node "$CURVED_CHECKOUT/src/composition/cli.ts"`) and leave its MCP
-   branch on the Rust `curved mcp`. The wrapper is machine-local and not managed
-   by this repository, so this step is manual on each workstation.
-4. Rerun the CLI golden corpus against the restored Node CLI and confirm it is
-   green.
-
-No migration or data action: the schema and every row are identical across the
-cutover, and the Rust `curved migrate` output already matches the frozen corpus.
+CI job. Node remains required only to build the SPA and run the web-side checks.
 
 ## Branch flow
 
@@ -155,20 +127,21 @@ change lands through a pull request; never commit directly to either branch.
    `<KEY>-<slug>` branch name, and the pull request title starts with the key.
 2. Push the branch and open the pull request against `working`, not `main`:
    `gh pr create --base working --head <KEY>-<slug>`.
-3. `.github/workflows/auto-merge.yml` waits for the required `Verify` check on
-   `working`, merges the feature pull request with a merge commit, deletes the
-   merged branch, and opens the promotion pull request (or leaves the open one
-   in place to pick up the commits). Do not merge the feature pull request by
-   hand or enable GitHub auto-merge; a new push supersedes the in-flight run.
+3. `.github/workflows/auto-merge.yml` waits for the required `Verify`, `Parity`,
+   and `Rust` checks on `working`, merges the feature pull request with a merge
+   commit, deletes the merged branch, and opens the promotion pull request (or
+   leaves the open one in place to pick up the commits). Do not merge the
+   feature pull request by hand or enable GitHub auto-merge; a new push
+   supersedes the in-flight run.
 4. The promotion pull request (`working` -> `main`) is the human gate. Only a
    human merges it, and `main` accepts merge commits only: never squash or
    rebase it, approve it, or enable auto-merge on it.
 5. If the promotion pull request is missing after a feature merge, run
    `gh workflow run promote.yml --ref working`.
 
-`main` is what deploys: the human promotion merge triggers `Verify` and then
-`deploy` (see [Releasing](operations.md#releasing)). An administrator configures
-the repository once with `scripts/configure-github.sh` (see
+`main` is what deploys: the human promotion merge triggers the required checks
+and then `deploy` (see [Releasing](operations.md#releasing)). An administrator
+configures the repository once with `scripts/configure-github.sh` (see
 [Integration and promotion](operations.md#integration-and-promotion)).
 
 ## Acceptance gate
@@ -177,14 +150,13 @@ the repository once with `scripts/configure-github.sh` (see
 `bash scripts/acceptance.sh`, which starts Postgres with
 `bash scripts/db.sh --no-migrate` (readiness only, so the local `curved` database
 gets no migrations), rebuilds `web/dist` with `npm run build:web` so the browser
-leg exercises the tree under test, then builds the Rust CLI with
+leg exercises the tree under test, then builds the Rust binary with
 `cargo build --workspace --release --locked` (the release binary embeds that
 tree), and finally hands off to `node scripts/acceptance.mjs`. The script
 exports `CURVED_CLI_BIN` (default `target/release/curved`), so the throwaway
-database migration and every CLI leg drive the Rust binary while the
-orchestrator itself stays on Node. The
-orchestrator also starts `target/release/curved serve` and the pinned Caddy
-image, so HTTP, SSE, and browser traffic crosses the mixed stack.
+database migration and every CLI leg drive the Rust binary. The orchestrator
+starts one `curved serve` and the pinned Caddy image, which forwards all
+traffic to it, so HTTP, SSE, and browser traffic crosses the real proxy.
 
 The orchestrator creates one throwaway database,
 `curved_acceptance_<pid>_<epoch>`, from `DATABASE_URL` (falling back to the repo
@@ -211,17 +183,14 @@ The orchestrator creates one throwaway database,
 - `mcp` - the twelve tools over NDJSON stdio, checked against the expected
   `tools/list` names, including `create_feature`, `list_features`,
   `add_relation`, and `remove_relation`.
-- `server` - the orchestrator starts Node `app` (`npm start`) and Rust
-  `app-rs` (`target/release/curved serve`) on free ports, plus the pinned
-  `caddy:2.10-alpine` image over `--network host` with a plain
-  `http://localhost:<port>` site importing `deploy/routes.caddy`, so Caddy sends
-  `GET /api/events` to `EVENTS_UPSTREAM` (`app-rs` by default). Every HTTP, SSE,
-  and browser request goes through Caddy, and the stack waits for
+- `server` - the orchestrator starts `target/release/curved serve` on a free
+  port, plus the pinned `caddy:2.10-alpine` image over `--network host` with a
+  plain `http://localhost:<port>` site that proxies everything to it. Every
+  HTTP, SSE, and browser request goes through Caddy, and the stack waits for
   `/api/projects` to answer 401 without a bearer and 200 with one before
   starting the browser.
 - `http+sse` - the UI bearer and the session cookie, the `ready` and
-  `issues_changed` frames from the `EVENTS_UPSTREAM` owner (`app-rs` by
-  default), the feature routes on
+  `issues_changed` frames from `curved serve`, the feature routes on
   their own `HFE` project (create as a human, list with and without `?status=`,
   `PATCH` to `in_progress`, an agent create, an agent `PATCH` answered
   `403 forbidden_transition`, a malformed number answered `404`, and
@@ -270,9 +239,9 @@ The orchestrator creates one throwaway database,
   comment box each carry a preview toggle.
 
 Prerequisites: Docker with Postgres from `docker compose up -d`, the pinned
-`caddy:2.10-alpine` image for the mixed stack (Docker pulls it), and Chromium
-found on `PATH` as `chromium`, `chromium-browser`, `google-chrome`, or
-`google-chrome-stable`, or named by `CHROMIUM_BIN`.
+`caddy:2.10-alpine` image (Docker pulls it), and Chromium found on `PATH` as
+`chromium`, `chromium-browser`, `google-chrome`, or `google-chrome-stable`, or
+named by `CHROMIUM_BIN`.
 
 Flags reach `node scripts/acceptance.mjs` through
 `npm run acceptance -- <flag>`:
@@ -280,12 +249,6 @@ Flags reach `node scripts/acceptance.mjs` through
 - `--skip-browser` - skip the browser leg, for a machine without Chromium.
 - `--keep` - keep the throwaway database and print its name instead of dropping
   it.
-- `--reads-node`, `--session-node`, `--writes-node`, `--issues-node`,
-  `--agent-node`, `--webhook-node`, and `--events-node` - assert one slice's
-  rollback direction instead of default Rust ownership; the matching
-  `READS_UPSTREAM=app:4747` through `EVENTS_UPSTREAM=app:4747` environment
-  variable has the same effect. `--events-node` requires the Node owner to send
-  a fresh `ready` frame and `issues_changed` frames on `/api/events`.
 
 The browser leg writes run-scoped screenshots to the system temp directory
 (`curved-acceptance-<run id>-board.png`, `-detail.png`, `-second-tab.png`,

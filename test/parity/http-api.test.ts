@@ -1,44 +1,28 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
-import { createDatabase } from "../../src/adapters/postgres/pool.ts";
-import { createPorts } from "../../src/adapters/postgres/ports.ts";
-import { createAgent } from "../../src/application/agents.ts";
-import { createIssue } from "../../src/application/issues.ts";
-import { createProject } from "../../src/application/projects.ts";
-import {
-  rustServerCommand,
-  startServer,
-  type ServerHandle,
-} from "./lib/command.ts";
+import { startServer } from "./lib/command.ts";
 import {
   resetParityDatabase,
   withParityDatabase,
 } from "./lib/db.ts";
-import { checkJsonGolden, PARITY_UPDATE } from "./lib/golden.ts";
+import { checkJsonGolden } from "./lib/golden.ts";
 import {
   captureResponse,
-  diff,
   type CapturedResponse,
 } from "./lib/normalize.ts";
+import {
+  seedAgent,
+  seedIssue,
+  seedPasskey,
+  seedProject,
+  withSeed,
+} from "./lib/seed.ts";
 
 const UI_TOKEN = "parity-ui-token";
 const WEBHOOK_SECRET = "parity-webhook-secret";
 
-/** Golden step ids for the four B4 issue writes, by action family. */
-const ISSUE_WRITE_STEP = /^issues\.(?:create|patch|labels|unblock)\./;
-
-/** Golden step ids for the B5 agent flow: issue actions and claims. */
-const AGENT_FLOW_STEP =
-  /^(?:issues\.(?:transition|comments|relations|block|release)|claims\.next)\./;
-
-/** Golden step ids for the B7 GitHub webhook slice. */
-const WEBHOOK_STEP = /^webhook\./;
-
-/** Golden step ids for the B10 passkey slice. */
-const PASSKEY_STEP = /^passkeys\./;
-
-/** The exact signature header value Node and Rust both verify. */
+/** The exact signature header value the server verifies. */
 function githubSignature(rawBody: string): string {
   const digest = createHmac("sha256", WEBHOOK_SECRET)
     .update(rawBody, "utf8")
@@ -82,10 +66,6 @@ interface ProjectResponse {
   project: { priority: number | null; archivedAt: string | null };
 }
 
-interface ProjectListResponse {
-  projects: { key: string }[];
-}
-
 interface PasskeyListResponse {
   passkeys: { id: string; usable: boolean }[];
 }
@@ -100,192 +80,31 @@ interface RawCall {
 }
 
 /**
- * The B4 issue writes: POST on exactly `/api/issues`, PATCH on
- * `/api/issues/<one segment>`, and POST on `/api/issues/<one segment>/labels`
- * or `/api/issues/<one segment>/unblock`. This is the exact segment mirror of
- * the `@issue_create`, `@issue_patch`, and `@issue_actions` matchers in
- * `deploy/routes.caddy`, so an extra segment, any other action, or any other
- * method under `/api/issues` stays on the Node fallback.
- */
-function isIssueWriteRequest(method: string, target: string): boolean {
-  const path = target.split("?", 1)[0] ?? target;
-  // ["", "api", "issues", <key?>, <action?>] for a rooted path.
-  const segments = path.split("/");
-  if (segments[0] !== "" || segments[1] !== "api" || segments[2] !== "issues") {
-    return false;
-  }
-  const key = segments[3];
-  if (segments.length === 3) {
-    return method === "POST";
-  }
-  if (segments.length === 4) {
-    return method === "PATCH" && key !== undefined && key !== "";
-  }
-  if (segments.length === 5) {
-    return (
-      method === "POST" &&
-      key !== undefined &&
-      key !== "" &&
-      (segments[4] === "labels" || segments[4] === "unblock")
-    );
-  }
-  return false;
-}
-
-/**
- * The B5 agent flow: POST on `/api/issues/<one segment>/transition`,
- * `comments`, `relations`, `block`, or `release`, DELETE on
- * `/api/issues/<one segment>/relations/<one segment>`, and POST on exactly
- * `/api/claims/next`. This is the exact segment mirror of the `@agent_flow`,
- * `@agent_flow_delete`, and `@claims` matchers in `deploy/routes.caddy`: a
- * deeper path, any other action (`labels` and `unblock` belong to the B4 issue
- * writes), and any other method under `/api/issues` stay with their earlier
- * owner, so deeper segments Node happens to ignore never reach Rust.
- */
-function isAgentFlowRequest(method: string, target: string): boolean {
-  const path = target.split("?", 1)[0] ?? target;
-  // ["", "api", "issues"|"claims", <key?>, <action?>] for a rooted path.
-  const segments = path.split("/");
-  if (segments[0] !== "" || segments[1] !== "api") {
-    return false;
-  }
-  if (segments.length === 4 && segments[2] === "claims") {
-    return method === "POST" && segments[3] === "next";
-  }
-  if (segments[2] !== "issues") {
-    return false;
-  }
-  const key = segments[3];
-  if (key === undefined || key === "") {
-    return false;
-  }
-  if (segments.length === 5) {
-    return (
-      method === "POST" &&
-      (segments[4] === "transition" ||
-        segments[4] === "comments" ||
-        segments[4] === "relations" ||
-        segments[4] === "block" ||
-        segments[4] === "release")
-    );
-  }
-  if (segments.length === 6) {
-    return (
-      method === "DELETE" &&
-      segments[4] === "relations" &&
-      segments[5] !== undefined &&
-      segments[5] !== ""
-    );
-  }
-  return false;
-}
-
-/**
- * A request owned by the native Rust service behind Caddy: a GET whose path is
- * in the read cluster (B1), POST/DELETE on exactly `/api/session` (B2), a
- * POST/PATCH/DELETE on exactly `/api/projects` or under `/api/projects/` (B3),
- * one of the four issue writes (B4), an agent-flow issue action or claim (B5),
- * a POST on exactly `/webhooks/github` (B7), or any request on `/api/passkeys`,
- * `/api/passkeys/...`, `/api/session/passkey`, or `/api/session/passkey/...`
- * (B10). Everything else in the frozen dialogue still goes to Node, including
- * non-POST methods on the webhook path and the trailing-slash
- * `/webhooks/github/` form, mirroring the POST-only `@webhook` matcher. Keep
- * this list in sync with the `@reads`, `@session`, `@writes`, `@issue_create`,
- * `@issue_patch`, `@issue_actions`, `@agent_flow`, `@agent_flow_delete`,
- * `@claims`, `@webhook`, `@passkeys`, and `@passkey_session` matchers in
- * `deploy/routes.caddy`. The Rust handler's own non-POST webhook contract is
- * covered by `crates/curved/tests/http_webhook.rs`, not this harness.
- */
-function isRustRequest(method: string, target: string): boolean {
-  const path = target.split("?", 1)[0] ?? target;
-  // The B10 matchers are path-only, so every method on the passkey paths is
-  // Rust-owned; the handlers themselves answer the method/segment 404s.
-  if (
-    path === "/api/passkeys" ||
-    path.startsWith("/api/passkeys/") ||
-    path === "/api/session/passkey" ||
-    path.startsWith("/api/session/passkey/")
-  ) {
-    return true;
-  }
-  if (path === "/api/session") {
-    return method === "POST" || method === "DELETE";
-  }
-  if (method === "GET") {
-    return (
-      path === "/api/me" ||
-      path === "/api/ready" ||
-      path === "/api/projects" ||
-      path.startsWith("/api/projects/") ||
-      path === "/api/issues" ||
-      path.startsWith("/api/issues/")
-    );
-  }
-  if (isIssueWriteRequest(method, target)) {
-    return true;
-  }
-  if (isAgentFlowRequest(method, target)) {
-    return true;
-  }
-  if (method === "POST" && path === "/webhooks/github") {
-    return true;
-  }
-  return (
-    (method === "POST" || method === "PATCH" || method === "DELETE") &&
-    (path === "/api/projects" || path.startsWith("/api/projects/"))
-  );
-}
-
-interface ScenarioOptions {
-  /**
-   * Routes all native slices (reads, session, project, issue writes, the agent
-   * flow, the GitHub webhook POST deliveries, and the passkey routes) to Rust;
-   * the non-POST webhook route-404 remains a Node request, as in deployment.
-   */
-  rustOwned: boolean;
-}
-
-/** Reads a project list body's keys for archived-inclusion assertions. */
-function projectKeys(captured: CapturedResponse): string[] {
-  const parsed = JSON.parse(captured.body) as ProjectListResponse;
-  return parsed.projects.map((project) => project.key);
-}
-
-/**
- * One deterministic HTTP scenario against the real server and a parity
+ * One deterministic HTTP scenario against the Rust server and a parity
  * database. Every request's status, allowlisted headers, and normalized body
- * are recorded in order so the golden freezes the whole dialogue. In
- * mixed-owner mode the same dialogue runs with its GET read cluster, the
- * POST/DELETE `/api/session` ids, the project and feature write ids, the four
- * B4 issue write ids, the B5 agent-flow ids, and the B7 webhook ids served by
- * the Rust binary while both processes share one throwaway database, so the
- * writes that precede a read are visible to the native service.
+ * are recorded in order so the golden freezes the whole dialogue.
  */
-async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
+async function runHttpApiScenario(): Promise<void> {
   await withParityDatabase(async (database) => {
     await resetParityDatabase(database);
 
-    const seedDb = createDatabase(database.url);
-    const ports = createPorts(seedDb);
-    let agentToken: string;
-    try {
-      await createProject(ports, { key: "TAC", name: "Tactics" });
-      await createProject(ports, { key: "DEL", name: "Delete me" });
-      const alice = await createAgent(ports, "alice");
-      agentToken = alice.token;
-      await createIssue(ports, {
+    const agentToken = await withSeed(database, async (client) => {
+      await seedProject(client, "TAC", "Tactics");
+      await seedProject(client, "DEL", "Delete me");
+      const alice = await seedAgent(client, "alice");
+      await seedIssue(client, {
         project: "TAC",
         title: "Blocked work",
         status: "todo",
         priority: 1,
       });
-      await createIssue(ports, {
+      await seedIssue(client, {
         project: "TAC",
         title: "Review work",
         status: "todo",
         priority: 2,
       });
-      await createIssue(ports, {
+      await seedIssue(client, {
         project: "TAC",
         title: "Release work",
         status: "todo",
@@ -294,19 +113,17 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
       // One current-domain credential backs the passkey list, the login
       // options allowlist, and the successful delete. Its public key is never
       // used: the dialogue covers deterministic flows only, no real ceremony.
-      await ports.passkeys.create({
+      await seedPasskey(client, {
         id: "cred-1",
-        publicKey: new Uint8Array([1, 2, 3]),
-        counter: 0,
+        publicKey: [1, 2, 3],
         transports: ["internal"],
         deviceType: "singleDevice",
         backedUp: false,
         nickname: "Phone",
         rpId: "localhost",
       });
-    } finally {
-      await seedDb.close();
-    }
+      return alice.token;
+    });
 
     const serverEnv = {
       DATABASE_URL: database.url,
@@ -316,22 +133,9 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
     };
     const server = await startServer({ env: serverEnv });
 
-    let rustServer: ServerHandle | undefined;
     try {
-      if (options.rustOwned) {
-        rustServer = await startServer({
-          env: serverEnv,
-          command: rustServerCommand(),
-        });
-      }
       const steps: Step[] = [];
       let cookiePair = "";
-      let rustRequests = 0;
-      let issueWriteRequests = 0;
-      let agentFlowRequests = 0;
-      let webhookRequests = 0;
-      let webhookNodeRequests = 0;
-      let passkeyRequests = 0;
 
       function authHeaders(lane: AuthLane): Record<string, string> {
         switch (lane) {
@@ -361,23 +165,7 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
           headers["content-type"] = "application/json";
           payload = JSON.stringify(body);
         }
-        const target =
-          rustServer !== undefined && isRustRequest(method, path)
-            ? rustServer
-            : server;
-        if (target === rustServer) {
-          rustRequests += 1;
-          if (ISSUE_WRITE_STEP.test(id)) {
-            issueWriteRequests += 1;
-          }
-          if (AGENT_FLOW_STEP.test(id)) {
-            agentFlowRequests += 1;
-          }
-          if (PASSKEY_STEP.test(id)) {
-            passkeyRequests += 1;
-          }
-        }
-        const response = await fetch(`${target.baseUrl}${path}`, {
+        const response = await fetch(`${server.baseUrl}${path}`, {
           method,
           headers,
           body: payload,
@@ -393,7 +181,15 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
           const parsed = JSON.parse(captured.body) as ErrorResponse;
           assert.equal(parsed.error.code, expectedCode, `${id}: error code`);
         }
-        steps.push({ id, method, path, auth: lane, ...captured });
+        steps.push({
+          id,
+          method,
+          path,
+          auth: lane,
+          status: captured.status,
+          headers: captured.headers,
+          body: captured.body,
+        });
         return { captured, setCookie };
       }
 
@@ -448,21 +244,7 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
           headers["x-hub-signature-256"] =
             options.signature ?? githubSignature(rawBody);
         }
-        const target =
-          rustServer !== undefined && isRustRequest(method, path)
-            ? rustServer
-            : server;
-        if (WEBHOOK_STEP.test(id)) {
-          if (target === rustServer) {
-            webhookRequests += 1;
-          } else {
-            webhookNodeRequests += 1;
-          }
-        }
-        if (target === rustServer) {
-          rustRequests += 1;
-        }
-        const response = await fetch(`${target.baseUrl}${path}`, {
+        const response = await fetch(`${server.baseUrl}${path}`, {
           method,
           headers,
           body: method === "POST" ? rawBody : undefined,
@@ -481,78 +263,16 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
             `${id}: error code`,
           );
         }
-        steps.push({ id, method, path, auth: "none", ...captured });
-        return captured;
-      }
-
-      /**
-       * Sends one request to a specific server without recording a golden
-       * step. Used for the direct Node-vs-Rust differential checks.
-       */
-      async function directCall(
-        target: ServerHandle,
-        method: string,
-        path: string,
-        lane: AuthLane,
-        body?: unknown,
-      ): Promise<CapturedResponse> {
-        const headers = authHeaders(lane);
-        let payload: string | undefined;
-        if (body !== undefined) {
-          headers["content-type"] = "application/json";
-          payload = JSON.stringify(body);
-        }
-        const response = await fetch(`${target.baseUrl}${path}`, {
+        steps.push({
+          id,
           method,
-          headers,
-          body: payload,
+          path,
+          auth: "none",
+          status: captured.status,
+          headers: captured.headers,
+          body: captured.body,
         });
-        return captureResponse(response);
-      }
-
-      /** Runs one Node write through the real HTTP path with a status check. */
-      async function nodeWrite(
-        id: string,
-        method: string,
-        path: string,
-        lane: AuthLane,
-        body: unknown,
-        expectedStatus: number,
-      ): Promise<CapturedResponse> {
-        const captured = await directCall(server, method, path, lane, body);
-        assert.equal(
-          captured.status,
-          expectedStatus,
-          `${id}: expected status ${expectedStatus}`,
-        );
         return captured;
-      }
-
-      /**
-       * Gets the same read from both servers and asserts normalized parity.
-       * Status, allowlisted headers, and the normalized JSON body must match;
-       * no golden file is consulted. Returns the Rust capture.
-       */
-      async function compareRead(
-        id: string,
-        path: string,
-        lane: AuthLane,
-      ): Promise<CapturedResponse> {
-        const rust = rustServer;
-        assert.ok(rust !== undefined, `${id}: the Rust server must be running`);
-        const [nodeCaptured, rustCaptured] = await Promise.all([
-          directCall(server, "GET", path, lane),
-          directCall(rust, "GET", path, lane),
-        ]);
-        assert.equal(rustCaptured.status, nodeCaptured.status, `${id}: status`);
-        assert.deepEqual(
-          rustCaptured.headers,
-          nodeCaptured.headers,
-          `${id}: headers`,
-        );
-        const difference = diff(nodeCaptured.body, rustCaptured.body);
-        assert.equal(difference, null, `${id}: body\n${difference}`);
-        return rustCaptured;
       }
 
       // Identity: human bearer, agent bearer, unauthenticated.
@@ -1289,19 +1009,21 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
         "illegal_transition",
       );
 
-      // GitHub webhook slice (B7): Node records these from its oracle. In the
-      // mixed-owner replay the POST deliveries are Rust-owned while the final
-      // non-POST route-404 stays on the Node fallback, mirroring the POST-only
-      // `@webhook` matcher. The git actor may only move In Progress -> In
-      // Review -> Done, so move TAC-4 to In Progress through the existing
+      // GitHub webhook slice (B7): every delivery goes to the Rust server.
+      // The git actor may only move In Progress -> In Review -> Done, so move
+      // TAC-4 to In Progress through the existing
       // transition route first. This setup is state, not a webhook exchange,
       // so it is not recorded: the golden gains only the `webhook.*` steps.
-      const webhookSetup = await directCall(
-        server,
-        "POST",
-        "/api/issues/TAC-4/transition",
-        "human-bearer",
-        { to: "in_progress" },
+      const webhookSetup = await fetch(
+        `${server.baseUrl}/api/issues/TAC-4/transition`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${UI_TOKEN}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ to: "in_progress" }),
+        },
       );
       assert.equal(
         webhookSetup.status,
@@ -1425,75 +1147,6 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
         method: "GET",
         expectedCode: "not_found",
       });
-
-      if (options.rustOwned) {
-        // Direct Node-vs-Rust differential reads for cases the frozen golden
-        // does not cover. These never append steps and never touch a golden.
-        await compareRead(
-          "reads.passkeys.available",
-          "/api/passkeys/available",
-          "none",
-        );
-        await compareRead(
-          "reads.issues.status-todo",
-          "/api/issues?status=todo",
-          "human-bearer",
-        );
-        await compareRead(
-          "reads.features.status-planned",
-          "/api/projects/TAC/features?status=planned",
-          "human-bearer",
-        );
-        // TAC-4 carries the dialogue's labels and comment; TAC-1 carries its
-        // relation add and remove events.
-        await compareRead(
-          "reads.issues.detail-after-labels-comments",
-          "/api/issues/TAC-4",
-          "human-bearer",
-        );
-        await compareRead(
-          "reads.issues.detail-after-relations",
-          "/api/issues/TAC-1",
-          "human-bearer",
-        );
-
-        // Archived-project inclusion: create and archive a throwaway project
-        // through Node's write route, then read both servers.
-        await nodeWrite(
-          "reads.projects.archive.create",
-          "POST",
-          "/api/projects",
-          "human-bearer",
-          { key: "ARC", name: "Archive me" },
-          201,
-        );
-        await nodeWrite(
-          "reads.projects.archive.archive",
-          "PATCH",
-          "/api/projects/ARC",
-          "human-bearer",
-          { archived: true },
-          200,
-        );
-        const archivedView = await compareRead(
-          "reads.projects.include-archived",
-          "/api/projects?includeArchived=true",
-          "human-bearer",
-        );
-        const defaultView = await compareRead(
-          "reads.projects.default-after-archive",
-          "/api/projects",
-          "human-bearer",
-        );
-        assert.ok(
-          projectKeys(archivedView).includes("ARC"),
-          "includeArchived=true must list the archived project",
-        );
-        assert.ok(
-          !projectKeys(defaultView).includes("ARC"),
-          "the default project list must omit the archived project",
-        );
-      }
 
       // Passkey slice (B10). The seeded credential is current-domain, so the
       // availability flag is true, login options allowlist it, and the
@@ -1697,90 +1350,13 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
         "not_authenticated",
       );
 
-      if (options.rustOwned) {
-        assert.ok(
-          rustRequests > 0,
-          "the replay must send at least one request to the Rust server",
-        );
-        const issueWriteSteps = steps.filter((step) =>
-          ISSUE_WRITE_STEP.test(step.id),
-        );
-        assert.ok(
-          issueWriteSteps.length > 0,
-          "the dialogue must record at least one issue write",
-        );
-        assert.equal(
-          issueWriteRequests,
-          issueWriteSteps.length,
-          "every B4 issue write in the dialogue must be served by Rust",
-        );
-        const agentFlowSteps = steps.filter((step) =>
-          AGENT_FLOW_STEP.test(step.id),
-        );
-        assert.ok(
-          agentFlowSteps.length > 0,
-          "the dialogue must record at least one agent-flow request",
-        );
-        assert.equal(
-          agentFlowRequests,
-          agentFlowSteps.length,
-          "every B5 agent-flow request in the dialogue must be served by Rust",
-        );
-        const webhookSteps = steps.filter((step) =>
-          WEBHOOK_STEP.test(step.id),
-        );
-        const webhookPostSteps = webhookSteps.filter(
-          (step) => step.method === "POST" && step.path === "/webhooks/github",
-        );
-        assert.ok(
-          webhookPostSteps.length > 0,
-          "the dialogue must record at least one webhook POST",
-        );
-        assert.equal(
-          webhookRequests,
-          webhookPostSteps.length,
-          "every B7 webhook POST in the dialogue must be served by Rust",
-        );
-        assert.equal(
-          webhookNodeRequests,
-          webhookSteps.filter(
-            (step) => step.method !== "POST" && step.path === "/webhooks/github",
-          ).length,
-          "the non-POST webhook route 404 must stay on the Node fallback",
-        );
-        const passkeySteps = steps.filter((step) =>
-          PASSKEY_STEP.test(step.id),
-        );
-        assert.ok(
-          passkeySteps.length > 0,
-          "the dialogue must record at least one passkey request",
-        );
-        assert.equal(
-          passkeyRequests,
-          passkeySteps.length,
-          "every B10 passkey request in the dialogue must be served by Rust",
-        );
-      }
       await checkJsonGolden("http-api.json", { requests: steps });
     } finally {
-      await rustServer?.close();
       await server.close();
     }
-  }, { label: options.rustOwned ? "http_api_mixed_owner" : "http_api" });
+  }, { label: "http_api" });
 }
 
 test("http api parity scenario", async () => {
-  await runHttpApiScenario({ rustOwned: false });
+  await runHttpApiScenario();
 });
-
-test(
-  "http api mixed-owner parity",
-  {
-    skip: PARITY_UPDATE
-      ? "the golden is recorded from the Node oracle only"
-      : false,
-  },
-  async () => {
-    await runHttpApiScenario({ rustOwned: true });
-  },
-);

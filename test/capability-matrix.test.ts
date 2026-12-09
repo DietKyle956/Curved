@@ -98,8 +98,8 @@ test("the capability matrix CLI table matches the help catalog", () => {
 });
 
 test("the capability matrix MCP table matches the registered tools", () => {
-  const server = readRepoFile("src/adapters/mcp/server.ts");
-  const tools = [...server.matchAll(/server\.registerTool\(\s*"([a-z_]+)"/g)].map(
+  const server = readRepoFile("crates/curved-mcp/src/specs.rs");
+  const tools = [...server.matchAll(/\bname:\s*"([a-z_]+)"/g)].map(
     (match) => match[1]!,
   );
   assert.equal(tools.length, 12, "the MCP server no longer registers twelve tools");

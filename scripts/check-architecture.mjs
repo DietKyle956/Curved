@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// Architecture check for the curved contract (ARCH.md section 9): import
-// direction rules plus the single-source rule for shared contract symbols.
-// Plain Node ESM, no dependencies: one rule table, one resolver, one walker.
+// Architecture check for the curved web contract (ARCH.md section 9): import
+// direction rules inside web/src plus the single-source rule for shared
+// contract symbols. Plain Node ESM, no dependencies: one rule table, one
+// resolver, one walker.
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
-const SKIP_DIRS = new Set(["node_modules", "dist", "test"]);
-const SERVER_EXTENSIONS = [".ts"];
+const SKIP_DIRS = new Set(["node_modules", "dist"]);
 const WEB_EXTENSIONS = [".ts", ".tsx"];
 
 // A static import/export (`from "x"`), a side-effect import (`import "x"`),
@@ -45,11 +45,6 @@ const CONTRACT_DECLARATION_PATTERN = new RegExp(
   "g",
 );
 
-const ADAPTERS_PREFIX = "src/adapters/";
-const SANCTIONED_ADAPTER_PEERS = {
-  http: new Set(["github", "sse", "static"]),
-};
-
 function under(target, prefix) {
   return target.startsWith(prefix);
 }
@@ -58,63 +53,9 @@ function isPackage(target, name) {
   return target === name || target.startsWith(`${name}/`);
 }
 
-function isNodeBuiltin(target) {
-  return target.startsWith("node:");
-}
-
-// The first directory under src/adapters/, or null for a shared root-level file.
-function adapterPeer(target) {
-  if (!target.startsWith(ADAPTERS_PREFIX)) return null;
-  const rest = target.slice(ADAPTERS_PREFIX.length).split("/");
-  return rest.length > 1 ? rest[0] : null;
-}
-
+// Layer rules only constrain imports that resolve inside the web tree; an
+// import that escapes it is reported separately as web-backend-import.
 const RULES = [
-  {
-    name: "domain-boundary",
-    applies: (file) => under(file, "src/domain/"),
-    forbids: (file, target) =>
-      under(target, "src/application/") ||
-      under(target, "src/adapters/") ||
-      under(target, "src/composition/") ||
-      isPackage(target, "pg") ||
-      isNodeBuiltin(target) ||
-      isPackage(target, "react") ||
-      isPackage(target, "react-dom"),
-  },
-  {
-    name: "application-boundary",
-    applies: (file) => under(file, "src/application/"),
-    forbids: (file, target) =>
-      under(target, "src/adapters/") ||
-      under(target, "src/composition/") ||
-      isPackage(target, "pg") ||
-      isNodeBuiltin(target) ||
-      isPackage(target, "react") ||
-      isPackage(target, "react-dom"),
-  },
-  {
-    name: "adapter-boundary",
-    applies: (file) => under(file, ADAPTERS_PREFIX),
-    forbids: (file, target) => {
-      if (under(target, "src/composition/")) return true;
-      const from = adapterPeer(file);
-      const to = adapterPeer(target);
-      if (from === null || to === null || from === to) return false;
-      return !SANCTIONED_ADAPTER_PEERS[from]?.has(to);
-    },
-  },
-  {
-    name: "pg-import",
-    applies: (file) =>
-      under(file, "src/") && !under(file, "src/adapters/postgres/"),
-    forbids: (file, target) => isPackage(target, "pg"),
-  },
-  {
-    name: "web-backend-import",
-    applies: (file) => under(file, "web/src/"),
-    forbids: (file, target) => under(target, "src/"),
-  },
   {
     name: "web-domain-layer",
     applies: (file) => under(file, "web/src/domain/"),
@@ -201,16 +142,22 @@ function toPosix(path) {
   return path.split(sep).join("/");
 }
 
-// Relative specifiers become posix paths relative to the root; bare
-// specifiers stay package names. Anything that escapes the root is ignored.
+// Relative specifiers resolve against the importing file; bare specifiers stay
+// package names. `escapesWeb` marks any relative import that lands outside the
+// `web/` tree, including paths that leave the root entirely: web code may
+// never reach back into the retired backend or tooling.
 function resolveTarget(root, file, specifier) {
-  if (!specifier.startsWith(".")) return specifier;
-  const absolute = resolve(dirname(file), specifier);
-  const rel = relative(root, absolute);
-  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    return null;
+  if (!specifier.startsWith(".")) {
+    return { target: specifier, escapesWeb: false };
   }
-  return toPosix(rel);
+  const absolute = resolve(dirname(file), specifier);
+  const rel = toPosix(relative(root, absolute));
+  const insideRoot =
+    rel !== "" && rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
+  if (!insideRoot) {
+    return { target: null, escapesWeb: true };
+  }
+  return { target: rel, escapesWeb: !under(rel, "web/") };
 }
 
 function main(argv) {
@@ -222,17 +169,20 @@ function main(argv) {
     return;
   }
 
-  const files = [
-    ...walk(join(root, "src"), SERVER_EXTENSIONS),
-    ...walk(join(root, "web", "src"), WEB_EXTENSIONS),
-  ];
+  const files = walk(join(root, "web", "src"), WEB_EXTENSIONS);
   const violations = [];
 
   for (const file of files) {
     const path = toPosix(relative(root, file));
     const source = readFileSync(file, "utf8");
     for (const specifier of extractSpecifiers(source)) {
-      const target = resolveTarget(root, file, specifier);
+      const { target, escapesWeb } = resolveTarget(root, file, specifier);
+      if (escapesWeb) {
+        violations.push(
+          `${path}: forbidden import "${specifier}" (web-backend-import)`,
+        );
+        continue;
+      }
       if (target === null) continue;
       for (const rule of RULES) {
         if (!rule.applies(path)) continue;
@@ -243,7 +193,7 @@ function main(argv) {
         }
       }
     }
-    if (under(path, "web/src/") && path !== CONTRACT_MODULE) {
+    if (path !== CONTRACT_MODULE) {
       const declared = new Set();
       for (const match of source.matchAll(CONTRACT_DECLARATION_PATTERN)) {
         declared.add(match[1]);

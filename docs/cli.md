@@ -39,6 +39,17 @@ Bare `curved help`, `curved --help`, and `curved -h` print the top-level usage.
 
 - `curved migrate` - apply pending migrations and print the applied versions as
   one comma-separated line, or `already up to date` when nothing was pending.
+- `curved serve` - run the HTTP server on `PORT` (default 4747): every `/api`
+  route, the SPA and static assets, `GET /api/events`, the passkey routes, and
+  `POST /webhooks/github`. It requires `CURVED_UI_TOKEN` and never migrates.
+- `curved mcp` - serve the twelve MCP tools over JSON-RPC stdio; reads
+  `DATABASE_URL` and `CURVED_AGENT_TOKEN` and exits 0 on stdin EOF or a signal.
+- `curved healthcheck` - ping Postgres and connect to the local listener; needs
+  no UI token and exits nonzero on either failure.
+- `curved version` - print the package version and the git revision embedded at
+  build time, `0.1.0+<sha>`.
+- `curved hmac` - sign the bytes on stdin with `GITHUB_WEBHOOK_SECRET` and print
+  `sha256=<hex>`, the value of the `x-hub-signature-256` header.
 - `curved project add <KEY> <name...> [--summary <text>]
   [--description <text>] [--status <status>] [--priority <1-4>] [--start <date>]
   [--target <date>]` - create a project; status defaults to `planned`.

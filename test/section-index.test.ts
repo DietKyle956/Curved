@@ -13,7 +13,6 @@ const INDEX_LINE_LIMIT = 20;
 const TARGETS = [
   "web/src/application/workspace.ts",
   "scripts/acceptance-browser.mjs",
-  "src/adapters/http/app.ts",
   "web/src/ui/IssueDetail.tsx",
 ];
 

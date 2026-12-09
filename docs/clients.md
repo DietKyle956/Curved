@@ -2,8 +2,10 @@
 
 ## Web client
 
-`npm run build` produces `web/dist`, and `npm start` serves it on the same origin
-as the API. Open `http://127.0.0.1:4747` and sign in with a passkey, or use the
+`npm run build` produces `web/dist`; build the binary after it
+(`cargo build --workspace --release --locked`) and run `target/release/curved
+serve`, which serves that embedded build on the same origin as the API. Open
+`http://127.0.0.1:4747` and sign in with a passkey, or use the
 UI-token form under the "Use a UI token" divider to sign in and add the first
 passkey (Face ID, Touch ID, or a security key). The session cookie holds an
 opaque server-side session and keeps it for 30 days. The first run starts with
@@ -35,8 +37,9 @@ The palette and all screens are client-side routes under `/p/<project>`; the
 server falls back to `index.html` for reloads. The theme is the fixed warm
 near-black palette; there is no light mode by design.
 
-For development, run `npm start` on 4747 and `npm run dev` on 5173. Vite proxies
-`/api` to the API server, so the session cookie and JSON calls work unchanged.
+For development, run `target/release/curved serve` on 4747 and `npm run dev` on
+5173. Vite proxies `/api` to the server, so the session cookie and JSON calls
+work unchanged.
 
 ## MCP server (stdio)
 
@@ -96,14 +99,13 @@ Start `deploy/agent-tunnel.sh` first, so `127.0.0.1:55433` answers:
 }
 ```
 
-`curved mcp` is the product entry point; the binary talks to Postgres directly.
-The former Node adapter (`node src/composition/mcp.ts`, `npm run mcp`) survives
-only as the legacy parity oracle until CRV-50 retires Node, and is not the
-entrypoint clients should configure. `deploy/agent-preflight.sh` proves a
-checkout at the deployed `main` commit matches `/srv/curved/release-state`
-before the tools run; a `working` or feature-branch checkout can be ahead of the
-deployed release, so run preflight from the promoted commit or pass `--checkout`,
-and `deploy/provisioning.md` section 19 has the full sequence.
+`curved mcp` is the only MCP entry point; the binary talks to Postgres directly,
+and there is no Node adapter to configure. `deploy/agent-preflight.sh` proves a
+checkout at the deployed `main` commit matches both `/srv/curved/release-state`
+and the sha embedded in the running container's `curved version` before the
+tools run; a `working` or feature-branch checkout can be ahead of the deployed
+release, so run preflight from the promoted commit or pass `--checkout`, and
+`deploy/provisioning.md` section 19 has the full sequence.
 
 Tools:
 

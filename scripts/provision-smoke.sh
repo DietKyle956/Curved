@@ -11,7 +11,8 @@
 # containers so the new log defaults take effect while the idempotent re-run
 # starts them without recreation, the verifier's internal and public happy
 # paths (docker, backup, and keepalive checks, certificate, redirect, HSTS,
-# compression, Caddy issuance, https API, and webhook), three verifier negatives
+# compression, Caddy issuance, https API, and a webhook HMAC computed with
+# `docker compose exec -T app /curved hmac`), three verifier negatives
 # (wrong data root, disabled prune timer, disabled keepalive timer),
 # four backup verifier negatives (missing directory, stale set, corrupt
 # checksum, inactive timer), six edge verifier negatives (unverified public
@@ -50,9 +51,11 @@ deploy/keepalive.sh, the 0700 backup directory with enabled daily backup units
 policy, one ext4 fstab entry, checkout, generated environment with no secret on
 stdout, one compose up that recreates containers so the new log defaults apply,
 an idempotent re-run that rewrites nothing, does not restart docker, and does
-not recreate containers, the verifier's internal happy path (docker, backup,
-and keepalive checks, certificate, redirect, absent HSTS, compression, Caddy
-issuance, and HTTPS API), a wrong docker data root rejected, a disabled prune
+not recreate containers, the verifier's internal happy path (a single healthy
+`app` service beside db and caddy, docker, backup, and keepalive checks,
+certificate, redirect, absent HSTS, compression, Caddy issuance, HTTPS API,
+and a webhook HMAC computed by `/curved hmac` in the app container), a wrong
+docker data root rejected, a disabled prune
 timer rejected, a disabled keepalive timer rejected, a missing backup directory
 rejected, a stale nightly set rejected, a corrupt checksum rejected, an
 inactive backup timer rejected, an internal deployment sending HSTS rejected, a
@@ -664,9 +667,12 @@ cat > "$HARNESS_DIR/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 # docker stub: reports the data root from /etc/docker/daemon.json, refuses a
 # compose up unless that root is on the data volume, models compose
-# version/up (counted)/ps (healthy), answers an in-container `exec` with a
-# well-formed webhook signature, and serves caddy issuance logs that match
-# the public or internal environment (a marker drops the ACME issuer line).
+# version/up (counted)/ps (one healthy app service beside db and caddy),
+# answers `compose exec -T app /curved hmac` with a well-formed webhook
+# signature (and records the exec argv), rejects any other exec so a Node
+# signature path cannot slip through, and serves caddy issuance logs
+# that match the public or internal environment (a marker drops the ACME
+# issuer line).
 set -euo pipefail
 state=/run/smoke
 
@@ -698,13 +704,43 @@ if [ "${1:-}" != compose ]; then
   exit 1
 fi
 shift
-# Model the in-container HMAC helper: any exec prints a well-formed signature.
+# Model the in-container HMAC helper: the verifier must run
+# `compose exec -T app /curved hmac` and send the delivery body on stdin.
+# Any other exec (including a Node one-liner) records the wrong argv and fails.
+exec_seen=0
+exec_args=""
+exec_app=0
+exec_hmac=0
+exec_node=0
+prev=""
 for arg in "$@"; do
-  if [ "$arg" = exec ]; then
+  if [ "$exec_seen" -eq 1 ]; then
+    exec_args="${exec_args:+$exec_args }$arg"
+    case "$arg" in
+      app) exec_app=1 ;;
+      node|nodejs) exec_node=1 ;;
+      hmac)
+        if [ "$prev" = /curved ]; then
+          exec_hmac=1
+        fi
+        ;;
+    esac
+  elif [ "$arg" = exec ]; then
+    exec_seen=1
+  fi
+  prev=$arg
+done
+if [ "$exec_seen" -eq 1 ]; then
+  printf '%s\n' "$exec_args" > "$state/webhook-exec"
+  if [ "$exec_app" -eq 1 ] && [ "$exec_hmac" -eq 1 ] && [ "$exec_node" -eq 0 ]; then
     printf 'sha256=%064d\n' 0
     exit 0
   fi
-done
+  : > "$state/webhook-exec-wrong"
+  printf 'docker: unsupported exec [%s]; the webhook HMAC must come from app /curved hmac\n' \
+    "$exec_args" >&2
+  exit 1
+fi
 case "${1:-}" in
   version)
     printf 'Docker Compose version v2.29.7\n'
@@ -1442,6 +1478,10 @@ for prefix in docker-root docker-config docker-mount-dependency docker-prune-tim
 done
 pass "verify-host docker checks (data root, config, mount dependency, prune timer)"
 
+grep -Fxq 'PASS stack: db and app are running healthy and caddy is running' "$verify_out" \
+  || fail "verify-host did not report the single app service healthy beside db and caddy"
+pass "verify-host stack check (single healthy app service beside db and caddy)"
+
 for prefix in backup-dir backup-timer backup-freshness backup-integrity; do
   grep -q "^PASS $prefix:" "$verify_out" \
     || fail "verify-host printed no PASS $prefix: line on the happy path"
@@ -1462,6 +1502,22 @@ grep -Fxq 'PASS hsts: https://curved.test/ sends no Strict-Transport-Security he
 grep -Fxq 'PASS caddy-issuance: caddy logged a certificate obtained for curved.test' "$verify_out" \
   || fail "verify-host did not report internal Caddy issuance"
 pass "verify-host edge checks (certificate, redirect, HSTS, compression, issuance, https API)"
+
+# The webhook HMAC must come from the image binary in the app service, never
+# from a Node one-liner.
+[ -f "$STATE/webhook-exec" ] \
+  || fail "verify-host never computed the webhook HMAC inside the app container"
+webhook_exec=$(cat "$STATE/webhook-exec")
+grep -Eq '(^| )app( |$)' <<<"$webhook_exec" \
+  || fail "the webhook HMAC exec did not target the app service: [$webhook_exec]"
+grep -Eq '(^| )/curved hmac( |$)' <<<"$webhook_exec" \
+  || fail "the webhook HMAC exec did not run /curved hmac: [$webhook_exec]"
+if grep -Eq '(^| )node(js)?( |$)' <<<"$webhook_exec"; then
+  fail "the webhook HMAC exec still uses Node: [$webhook_exec]"
+fi
+[ ! -e "$STATE/webhook-exec-wrong" ] \
+  || fail "verify-host issued an unsupported docker compose exec for the webhook HMAC"
+pass "webhook HMAC computed by docker compose exec -T app /curved hmac (no Node)"
 
 # 5. Negative: docker must report the data-volume root.
 touch "$STATE/docker-root-wrong"

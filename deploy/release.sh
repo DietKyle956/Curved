@@ -3,8 +3,8 @@
 #
 # The flow is: bring the database up, take a pre-deploy backup of Postgres and
 # (when Caddy runs) its volumes, build the image for the current HEAD, apply
-# migrations once through a one-shot container, recreate both app services,
-# start and explicitly reload Caddy, prove each app process is healthy, then
+# migrations once through a one-shot container, recreate the app service,
+# start and explicitly reload Caddy, prove the app process is healthy, then
 # prove the public HTTPS API answers with the configured UI token. Only a
 # release that passes (or one whose probe was explicitly or first-time skipped)
 # moves curved:latest and records the release state.
@@ -79,8 +79,8 @@ Rollback options:
 
 Deploy runs, in order: database up and healthy, a pre-deploy backup of Postgres
 and (when Caddy runs) its volumes, build curved:<short>, one-shot migrations,
-recreation of both app services (app and app-rs) and their health, Caddy start
-plus an explicit reload, the internal healthcheck of each app process, the
+recreation of the app service (app) and its health, Caddy start plus an
+explicit reload, the internal healthcheck of the app process, the
 public probe, then the curved:latest tag and the state file. A failed backup
 stops before the build; a failed migration stops immediately and leaves the
 previous app serving. Rollback takes no backup, never runs migrations, and warns
@@ -231,6 +231,13 @@ DOMAIN="${CURVED_DOMAIN:-localhost}"
 
 COMPOSE=(docker compose -p "$PROJECT_NAME" --env-file "$ENV_FILE" -f "$COMPOSE_FILE")
 
+# The image build embeds this commit (`curved version`); Compose interpolates
+# build.args from this exported environment, and the release state records the
+# same full sha.
+CURVED_GIT_SHA=$(git rev-parse --verify HEAD 2>/dev/null) \
+  || fail "could not resolve HEAD with git rev-parse"
+export CURVED_GIT_SHA
+
 write_state() {
   local tag=$1
   local sha=$2
@@ -376,7 +383,7 @@ deploy() {
     || fail "the pre-deploy backup failed; no migration, container, image tag, or state change happened"
 
   info "building $image"
-  CURVED_IMAGE="$image" "${COMPOSE[@]}" build app \
+  CURVED_IMAGE="$image" CURVED_GIT_SHA="$CURVED_GIT_SHA" "${COMPOSE[@]}" build app \
     || fail "building $image failed"
 
   info "applying migrations with $image"
@@ -387,9 +394,9 @@ deploy() {
     exit 1
   fi
 
-  info "recreating the app services with $image"
-  CURVED_IMAGE="$image" "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout 600 app app-rs \
-    || fail "the app containers did not become healthy"
+  info "recreating the app service with $image"
+  CURVED_IMAGE="$image" "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout 600 app \
+    || fail "the app container did not become healthy"
 
   info "reloading caddy"
   "${COMPOSE[@]}" up -d --no-deps caddy \
@@ -397,18 +404,16 @@ deploy() {
   "${COMPOSE[@]}" exec -T caddy caddy reload --config /etc/caddy/Caddyfile \
     || fail "caddy did not reload its configuration"
 
-  info "probing the internal health of both app processes"
+  info "probing the internal health of the app process"
   "${COMPOSE[@]}" exec -T app /curved healthcheck \
     || fail "the app healthcheck failed; no image tag or state change happened"
-  "${COMPOSE[@]}" exec -T app-rs /curved healthcheck \
-    || fail "the app-rs healthcheck failed; no image tag or state change happened"
 
   probe_gate
 
   info "tagging curved:latest"
   docker tag "$image" curved:latest || fail "could not tag curved:latest"
 
-  write_state "$image" "$short"
+  write_state "$image" "$CURVED_GIT_SHA"
   printf 'release: ok %s\n' "$short"
 }
 
@@ -421,6 +426,11 @@ rollback() {
     *) image="curved:$image" ;;
   esac
   sha=${image#curved:}
+  # Prefer the full commit for the state file when the checkout can resolve
+  # the tag's short sha; agents accept a 7-40 hex sha either way.
+  if ROLLBACK_FULL=$(git rev-parse --verify --quiet "${sha}^{commit}" 2>/dev/null); then
+    sha=$ROLLBACK_FULL
+  fi
 
   docker image inspect "$image" >/dev/null 2>&1 \
     || fail "image $image is not present on this host; build or pull it first"
@@ -428,8 +438,8 @@ rollback() {
   warn "a rollback only swaps the image; if the newer release applied a migration that is not backward compatible, restore the database instead"
   info "rolling back to $image"
 
-  CURVED_IMAGE="$image" "${COMPOSE[@]}" up -d --no-deps --wait app app-rs \
-    || fail "the app containers did not become healthy"
+  CURVED_IMAGE="$image" "${COMPOSE[@]}" up -d --no-deps --wait app \
+    || fail "the app container did not become healthy"
 
   "${COMPOSE[@]}" up -d --no-deps caddy \
     || fail "the caddy container did not start"
