@@ -49,9 +49,12 @@ Prerequisites:
 3. An agent identity: `curved agent add <name>` prints a `crv_` token once.
    Export it as `CURVED_AGENT_TOKEN`; only its hash is stored, so save it.
 
-Start the server with `npm run mcp`, which is `node src/composition/mcp.ts`.
-stdout belongs to the JSON-RPC protocol; logs go to stderr. Writing anything else
-to stdout corrupts the stream.
+Start the server with `curved mcp` (the Rust binary at `target/release/curved`
+from a checkout, or the installed `curved` on `PATH`). It reads `DATABASE_URL`
+and `CURVED_AGENT_TOKEN` from the environment and serves the twelve tools over
+stdio; it exits 0 on stdin EOF, `SIGINT`, or `SIGTERM`. stdout belongs to the
+JSON-RPC protocol; logs go to stderr. Writing anything else to stdout corrupts
+the stream.
 
 Harness config example:
 
@@ -59,8 +62,8 @@ Harness config example:
 {
   "mcpServers": {
     "curved": {
-      "command": "node",
-      "args": ["/absolute/path/to/curved/src/composition/mcp.ts"],
+      "command": "/absolute/path/to/curved/target/release/curved",
+      "args": ["mcp"],
       "env": {
         "DATABASE_URL": "postgres://curved:curved@localhost:55432/curved",
         "CURVED_AGENT_TOKEN": "crv_..."
@@ -82,9 +85,8 @@ Start `deploy/agent-tunnel.sh` first, so `127.0.0.1:55433` answers:
 {
   "mcpServers": {
     "curved": {
-      "command": "npm",
-      "args": ["run", "mcp"],
-      "cwd": "/absolute/path/to/curved",
+      "command": "curved",
+      "args": ["mcp"],
       "env": {
         "DATABASE_URL": "postgres://curved:<password>@127.0.0.1:55433/curved",
         "CURVED_AGENT_TOKEN": "crv_..."
@@ -94,12 +96,14 @@ Start `deploy/agent-tunnel.sh` first, so `127.0.0.1:55433` answers:
 }
 ```
 
-`npm run mcp` and `node src/composition/mcp.ts` are the same entry point, so
-either command works. `deploy/agent-preflight.sh` proves a checkout at the
-deployed `main` commit matches `/srv/curved/release-state` before the tools run;
-a `working` or feature-branch checkout can be ahead of the deployed release, so
-run preflight from the promoted commit or pass `--checkout`, and
-`deploy/provisioning.md` section 19 has the full sequence.
+`curved mcp` is the product entry point; the binary talks to Postgres directly.
+The former Node adapter (`node src/composition/mcp.ts`, `npm run mcp`) survives
+only as the legacy parity oracle until CRV-50 retires Node, and is not the
+entrypoint clients should configure. `deploy/agent-preflight.sh` proves a
+checkout at the deployed `main` commit matches `/srv/curved/release-state`
+before the tools run; a `working` or feature-branch checkout can be ahead of the
+deployed release, so run preflight from the promoted commit or pass `--checkout`,
+and `deploy/provisioning.md` section 19 has the full sequence.
 
 Tools:
 

@@ -2453,27 +2453,28 @@ with `cargo build --workspace --release --locked` and found at
 cargo build --workspace --release --locked
 target/release/curved version
 target/release/curved ready
-npm run mcp
+target/release/curved mcp
 ```
 
 `curved version` prints the package version plus the commit baked at build time,
 so it proves the binary came from this checkout. `curved ready` lists the ready
 queue plus the agent's busy issue. Set `CURVED_CLI_BIN` to the binary path when a
 harness such as the parity replay should spawn this build instead of searching
-`PATH`. `npm run mcp` serves the twelve tools over stdio (`add_relation`,
+`PATH`. `target/release/curved mcp` (installed as `curved mcp`) serves the
+twelve tools over stdio (`add_relation`,
 `claim_next`, `comment`, `create_feature`, `create_issue`, `get_issue`,
 `list_features`, `list_ready`, `mark_blocked`, `release_claim`,
-`remove_relation`, `submit_for_review`) and resolves the agent from
-`CURVED_AGENT_TOKEN` on every call. A client config that starts it, with the
-same tunnel and token:
+`remove_relation`, `submit_for_review`), reads `DATABASE_URL` and
+`CURVED_AGENT_TOKEN`, and exits 0 on stdin EOF or a signal. The old Node
+adapter (`npm run mcp`) remains only as the parity oracle. A client config that
+starts it, with the same tunnel and token:
 
 ```json
 {
   "mcpServers": {
     "curved": {
-      "command": "npm",
-      "args": ["run", "mcp"],
-      "cwd": "/path/to/curved",
+      "command": "/path/to/curved/target/release/curved",
+      "args": ["mcp"],
       "env": {
         "DATABASE_URL": "postgres://curved:<password>@localhost:55433/curved",
         "CURVED_AGENT_TOKEN": "crv_..."

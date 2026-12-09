@@ -49,7 +49,7 @@ export interface ServerHandle {
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..");
 const CLI_DEFAULT_BIN = resolve(REPO_ROOT, "target", "release", "curved");
-const MCP_DEFAULT_ARGS = ["src/composition/mcp.ts"];
+const MCP_DEFAULT_ARGS = ["mcp"];
 const SERVER_DEFAULT_ARGS = ["src/composition/server.ts"];
 const DEFAULT_CLI_TIMEOUT_MS = 30_000;
 const DEFAULT_MCP_TIMEOUT_MS = 15_000;
@@ -133,8 +133,20 @@ export function cliCommand(): CommandSpec {
   );
 }
 
+/**
+ * MCP over stdio runs the Rust CLI's `mcp` subcommand
+ * (`target/release/curved`) by default. `CURVED_MCP_BIN` overrides the binary
+ * and `CURVED_MCP_ARGS` overrides the `["mcp"]` argv, so
+ * `CURVED_MCP_BIN=node CURVED_MCP_ARGS=src/composition/mcp.ts` still targets
+ * the legacy Node oracle.
+ */
 export function mcpCommand(): CommandSpec {
-  return commandSpec("CURVED_MCP_BIN", "CURVED_MCP_ARGS", MCP_DEFAULT_ARGS);
+  return commandSpec(
+    "CURVED_MCP_BIN",
+    "CURVED_MCP_ARGS",
+    MCP_DEFAULT_ARGS,
+    CLI_DEFAULT_BIN,
+  );
 }
 
 export function serverCommand(): CommandSpec {
@@ -302,8 +314,9 @@ export async function migrateDatabase(databaseUrl: string): Promise<void> {
 }
 
 /**
- * Runs MCP over stdio, writes each input line plus a newline, ends stdin, and
- * splits stdout into lines without trailing empties. Exit 0 is required unless
+ * Runs MCP over stdio through `mcpCommand()` (the Rust `curved mcp` by
+ * default), writes each input line plus a newline, ends stdin, and splits
+ * stdout into lines without trailing empties. Exit 0 is required unless
  * `expectExit` is false.
  */
 export async function runMcp(

@@ -122,9 +122,10 @@ fails when one does not. [ARCH.md](ARCH.md) is the contract.
 
 The CLI is the Rust `curved` binary, built from the workspace under `crates/`
 with `cargo build --workspace --release --locked` and found at
-`target/release/curved`. It talks to Postgres directly; MCP, the public HTTP
-routes, and the SPA stay on Node for now, with the Rust server running beside it
-for the B0 healthcheck and the routes that follow.
+`target/release/curved`. It talks to Postgres directly, and `curved mcp` serves
+the MCP tools over stdio natively. The public HTTP routes and the SPA stay on
+Node for now, with the Rust server running beside it for the B0 healthcheck and
+the routes that follow.
 
 ## Quick start
 

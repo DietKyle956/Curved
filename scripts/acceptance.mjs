@@ -1598,8 +1598,13 @@ async function cliLeg(databaseUrl) {
 
 async function mcpLeg(databaseUrl, alphaToken) {
   const leg = "mcp";
+  /** MCP over stdio is the Rust CLI's `mcp` subcommand since CRV-45. */
+  const mcpBin =
+    process.env.CURVED_MCP_BIN?.trim() ||
+    process.env.CURVED_CLI_BIN?.trim() ||
+    resolve(ROOT, "target", "release", "curved");
   const child = supervise(
-    spawn(process.execPath, ["src/composition/mcp.ts"], {
+    spawn(mcpBin, ["mcp"], {
       cwd: ROOT,
       env: {
         ...process.env,

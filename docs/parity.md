@@ -9,8 +9,9 @@ directly.
 
 The CLI corpus was recorded from the Node CLI before the Phase A cutover retired
 it, and is now frozen reference data replayed against the Rust `curved` binary.
-The MCP and HTTP corpora are still generated from Node while those seams remain
-Node, but the HTTP corpus is also replayed with the B1 read cluster, the B2
+The MCP corpus is now recorded from the Rust implementation (`curved mcp`) and
+replayed against it; the HTTP corpus is still generated from Node while that
+seam remains Node, but is also replayed with the B1 read cluster, the B2
 session slice, the B3 project and feature write slice, the B4 issue write slice,
 and the B5 agent flow (issue transition, comments, relations, block, release,
 and claim-next) served by Rust (see
@@ -78,16 +79,16 @@ escapes the golden root.
 ## Commands
 
 - `npm run parity` replays every case against the current implementation: the
-  CLI corpus through the Rust binary, the MCP and HTTP corpora through Node, and
-  the HTTP read, session, project/feature write, issue write, and agent-flow
-  slices through the mixed-owner replay. This is the gate; it never rewrites a
-  file.
+  CLI corpus through the Rust binary, the MCP corpus through the Rust `curved
+  mcp` process, the HTTP corpus through Node, and the HTTP read, session,
+  project/feature write, issue write, and agent-flow slices through the
+  mixed-owner replay. This is the gate; it never rewrites a file.
 - `npm run parity:generate` sets `PARITY_UPDATE=1` for the same run and
-  regenerates the MCP and HTTP goldens from the Node oracle; the mixed-owner
-  replay is skipped in that mode because the goldens are recorded from Node
-  only. The CLI corpus is frozen and the generator leaves
-  `test/parity/golden/cli.json` untouched; the generator is deleted once Node is
-  retired.
+  regenerates the HTTP goldens from the Node oracle and the MCP golden from the
+  Rust implementation; the mixed-owner replay is skipped in that mode because
+  the HTTP goldens are recorded from Node only. The CLI corpus is frozen and the
+  generator leaves `test/parity/golden/cli.json` untouched; the generator is
+  deleted once Node is retired.
 
 Both scripts run `node --test --test-concurrency=1 test/parity/*.test.ts`, so
 parity cases share one process order and one database server.
@@ -293,7 +294,7 @@ another build without changing test code:
 | Variable | Selects | Default |
 |---|---|---|
 | `CURVED_CLI_BIN`, `CURVED_CLI_ARGS` | the CLI binary and its leading argv | `target/release/curved` and empty argv |
-| `CURVED_MCP_BIN`, `CURVED_MCP_ARGS` | the MCP stdio binary and its leading argv | `node` and `src/composition/mcp.ts` |
+| `CURVED_MCP_BIN`, `CURVED_MCP_ARGS` | the MCP stdio binary and its leading argv | `target/release/curved` and `["mcp"]` |
 | `CURVED_SERVER_BIN`, `CURVED_SERVER_ARGS` | the HTTP server binary and its leading argv | `node` and `src/composition/server.ts` |
 | `CURVED_RS_BIN`, `CURVED_RS_ARGS` | the Rust server used by the mixed-owner replay, and its leading argv | `CURVED_CLI_BIN` (default `target/release/curved`) and `serve` |
 
@@ -301,9 +302,12 @@ The `*_ARGS` values accept a JSON array of strings or a whitespace-separated
 list; an empty value falls back to the default argv. Unset `CURVED_CLI_ARGS`
 means empty leading argv, the Rust binary's calling convention, so
 `CURVED_CLI_BIN` alone replaces the binary and appends no retired entrypoint
-argument. The MCP and Node server selectors stay on their Node defaults until
-the Phase B slices that port them (MCP at B6); the mixed-owner replay always
-starts the Rust server through `CURVED_RS_BIN`/`CURVED_RS_ARGS`. Child
+argument. The MCP selector now defaults to the Rust binary (`["mcp"]`); set
+`CURVED_MCP_BIN=node` and `CURVED_MCP_ARGS='["src/composition/mcp.ts"]'` to
+replay against the legacy Node oracle until CRV-50 retires it. The Node server
+selector stays on its Node default until the Phase B slices that port it; the
+mixed-owner replay always starts the Rust server through
+`CURVED_RS_BIN`/`CURVED_RS_ARGS`. Child
 processes receive a minimal environment (process basics plus `DATABASE_URL`, the
 Curved tokens and WebAuthn settings, and caller overrides), and `PORT` is never
 inherited because the server helper reserves its own loopback port.
@@ -319,18 +323,23 @@ and runs `npm run parity` with `CURVED_CLI_BIN` pointing at
 promotion merge before it reaches the host. `working` branch protection requires
 both `Verify` and `Parity` (see `scripts/configure-github.sh`).
 
-Regeneration follows the same review path as code, for the MCP and HTTP corpora
-that still come from Node:
+Regeneration follows the same review path as code. The MCP golden is recorded
+from the Rust implementation now that B6 landed; the HTTP corpus still comes
+from Node:
 
-1. Change the contract and the corresponding Node behavior in one pull request.
-2. Run `npm run parity:generate` locally against the Node oracle and review the
-   MCP and HTTP golden diff. The generator is the only writer; never edit a
-   golden by hand, and it never rewrites the frozen CLI corpus.
+1. Change the contract and the corresponding implementation in one pull request.
+2. Run `npm run parity:generate` locally and review the MCP and HTTP golden
+   diff. The MCP golden is recorded from the Rust `curved mcp` process; the
+   HTTP golden still comes from the Node oracle. The generator is the only
+   writer; never edit a golden by hand, and it never rewrites the frozen CLI
+   corpus.
 3. Commit the regenerated goldens with the contract change. A golden change
    without a contract change is a defect, not an update.
 4. `npm run parity` must pass on the replay before the pull request merges.
 
 The CLI goldens are immutable reference data now that the Node CLI is retired:
 the replay against the Rust binary is the whole guard for that surface, and no
-generator ships to rewrite `test/parity/golden/cli.json`. The MCP and HTTP
-corpora freeze the same way as their Phase B slices land.
+generator ships to rewrite `test/parity/golden/cli.json`. The MCP corpus is
+frozen to the reviewed Rust-recorded transcript and replayed against the Rust
+implementation; the HTTP corpus freezes the same way once its Phase B slices
+land.
