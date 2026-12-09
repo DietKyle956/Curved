@@ -17,7 +17,7 @@ The product constraints themselves (status machine, one active claim per agent
 per project, append-only history) are in `AGENTS.md` and `initial_idea.md`. This file is about
 where their implementation lives.
 
-B1/B2/B3/B4/B5 transition state: the production stack runs two backend
+B1/B2/B3/B4/B5/B7 transition state: the production stack runs two backend
 processes from one image while route ownership moves to Rust. Route ownership
 lives in the single checked-in `deploy/routes.caddy` snippet imported by
 `deploy/Caddyfile`. The B1 matcher (`@reads`) sends GET `/api/me`,
@@ -39,23 +39,29 @@ and unblock are native. B5 adds the agent flow: `@agent_flow` sends `POST` on
 `@agent_flow_delete` sends `DELETE` on `/api/issues/*/relations/*`, and
 `@claims` sends `POST /api/claims/next`, all to
 `{$AGENT_UPSTREAM:app-rs:4747}`, so transition, comments, relation add/remove,
-block, release, and claim-next are native. The bare fallback sends everything
-else to `{$APP_UPSTREAM:app:4747}`: Node still owns the webhook, `/api/events`
-(handled by `deploy/Caddyfile`), static assets, and the passkey routes other
-than availability, including `/api/session/passkey*`. The native side is the
+block, release, and claim-next are native. B7 adds the `@webhook` matcher, which
+sends `POST` on exactly `/webhooks/github` to
+`{$WEBHOOK_UPSTREAM:app-rs:4747}`, so the GitHub webhook is native while every
+other method on that path and the trailing-slash form `/webhooks/github/` keep
+the fallback owner. The bare fallback sends everything else to
+`{$APP_UPSTREAM:app:4747}`: Node still owns `/api/events` (handled by
+`deploy/Caddyfile`), static assets, and the passkey routes other than
+availability, including `/api/session/passkey*`. The native side is the
 `curved-http` crate: `crates/curved-http/src/app.rs` is the dispatcher, and the
 project, feature, issue write, and agent-flow handlers live in
 `crates/curved-http/src/routes/projects.rs`,
 `crates/curved-http/src/routes/features.rs`,
 `crates/curved-http/src/routes/issues.rs`, and
-`crates/curved-http/src/routes/claims.rs` beside the B1 read modules;
+`crates/curved-http/src/routes/claims.rs` beside the B1 read modules, with the
+webhook handler in `crates/curved-http/src/webhook.rs`;
 `crates/curved-composition/src/serve.rs` is the `curved serve` entrypoint. A
 slice rollback is an upstream change plus a Caddy recreate, independently per
 slice: `READS_UPSTREAM=app:4747` reverts reads, `SESSION_UPSTREAM=app:4747`
 reverts session create and logout, `WRITES_UPSTREAM=app:4747` reverts
 project and feature writes, `ISSUES_UPSTREAM=app:4747` reverts issue create,
-patch, label replacement, and unblock, and `AGENT_UPSTREAM=app:4747` reverts
-the agent flow, each in the environment or `deploy/.env`.
+patch, label replacement, and unblock, `AGENT_UPSTREAM=app:4747` reverts the
+agent flow, and `WEBHOOK_UPSTREAM=app:4747` reverts the GitHub webhook, each in
+the environment or `deploy/.env`.
 Schema setup belongs to the Rust workspace:
 `crates/curved-postgres/src/migrate.rs` owns the embedded runner, the
 `schema_migrations` ledger SQL, and `MIGRATION_LOCK_KEY`, and

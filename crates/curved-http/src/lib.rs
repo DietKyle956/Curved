@@ -10,5 +10,6 @@ pub mod auth;
 pub mod body;
 pub mod error;
 pub mod routes;
+pub mod webhook;
 
 pub use app::{AppState, create_app, serve};

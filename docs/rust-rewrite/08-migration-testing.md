@@ -225,7 +225,7 @@ which route failed.
 | B4 | Issue writes I | `POST/PATCH /issues`, labels, unblock | `test/issues.test.ts`, `test/labels.test.ts`, `test/specs.test.ts` | issues, issue_events, labels, issue_labels | spec creation/PATCH rules; PATCH rejects `project`; label replacement |
 | B5 | Agent flow | transition, comments, relations, block, release, claims | `test/transitions.test.ts`, `test/comments.test.ts`, `test/relations.test.ts`, `test/blocking.test.ts`, `test/agents.test.ts:360-414` | issues, issue_events, issue_relations, agents | actor matrix; `agent_busy`; idempotent relations; 50-run claim race |
 | B6 | MCP stdio | `curved mcp`, 12 tools; wrapper `mcp` branch switches | `test/mcp.test.ts`, core suites | agents, projects, issues, events, relations, features | Landed: NDJSON transcript identical; Rust-recorded golden frozen; token errors exact; Node adapter is oracle-only until CRV-50 |
-| B7 | Webhook | `POST /webhooks/github` | `test/github.test.ts:211+` | issues, issue_events | raw-body HMAC, replay ignored, `git` actor, 503 without secret |
+| B7 | Webhook | `POST /webhooks/github` | `test/github.test.ts:211+` | issues, issue_events | Landed: exact-path `POST` only (404 otherwise, before the secret), `503 webhook_not_configured` without a secret and before the body, 1 MiB cap, HMAC over the UTF-8 re-encoding with constant-time compare, replay ignored, `git` actor; Caddy matcher defaults to `app-rs` with `WEBHOOK_UPSTREAM=app:4747` rollback |
 | B8 | SSE | `GET /api/events` | `test/sse.test.ts`, `test/event-hub.test.ts` | `LISTEN issues_changed`, triggers | cookie-only; ready/ping; reconnect across a Caddy reload |
 | B9 | Static | non-API GET/HEAD | `test/http.test.ts:1670-1716` | `web/dist` | byte-identical assets, cache headers, 503, traversal |
 | B10 | Passkeys | `/api/passkeys*`, `/api/session/passkey*` | `test/passkeys.test.ts` | passkey_credentials, webauthn_challenges, auth_sessions | full browser registration + login; RP-ID binding |
@@ -563,7 +563,7 @@ should only need verification, not edits.
 | M6 Writes | Project/feature and issue writes native | `npm run parity -- --slice writes`; invariants suites |
 | M7 Agent flow | Transition, comments, relations, block/release, claims native; race corpus green | `npm run parity -- --slice agent --race 50` |
 | M8 MCP | Done (B6): 12 tools native; Rust-recorded transcript frozen; wrapper `mcp` switched | `npm run parity -- --slice mcp`; acceptance |
-| M9 Webhook | Signed/unsigned/replay/merged parity | `npm run parity -- --slice webhook`; `npm run smoke:webhook` |
+| M9 Webhook | Done (B7): `curved serve` owns `POST /webhooks/github`; signed/unsigned/replay/merged parity; Node fallback proves via `--webhook-node` and `WEBHOOK_UPSTREAM=app:4747` | `npm run parity -- --slice webhook`; `npm run smoke:webhook` |
 | M10 SSE | `ready`/`issues_changed`/ping parity; reconnect across reload | `npm run parity -- --slice sse`; `npm run smoke:compose` |
 | M11 Static | Assets byte-identical; cache/503/traversal parity | `npm run parity -- --slice static`; browser gate |
 | M12 Passkeys | Registration/login/removal parity; RP-ID binding | `npm run acceptance` (browser) |

@@ -893,6 +893,138 @@
       "status": 409
     },
     {
+      "auth": "none",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_authenticated\",\n    \"message\": \"webhook signature mismatch\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "webhook.unsigned",
+      "method": "POST",
+      "path": "/webhooks/github",
+      "status": 401
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_authenticated\",\n    \"message\": \"webhook signature mismatch\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "webhook.wrong-signature",
+      "method": "POST",
+      "path": "/webhooks/github",
+      "status": 401
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"error\": {\n    \"code\": \"validation\",\n    \"message\": \"webhook body must be valid JSON\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "webhook.malformed-json",
+      "method": "POST",
+      "path": "/webhooks/github",
+      "status": 400
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"ok\": true,\n  \"ignored\": true\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "webhook.push-ignored",
+      "method": "POST",
+      "path": "/webhooks/github",
+      "status": 200
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"ok\": true,\n  \"ignored\": true\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "webhook.opened-draft-ignored",
+      "method": "POST",
+      "path": "/webhooks/github",
+      "status": 200
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"ok\": true\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "webhook.opened",
+      "method": "POST",
+      "path": "/webhooks/github",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issue\": {\n    \"id\": 4,\n    \"key\": \"TAC-4\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 4,\n    \"title\": \"First issue updated\",\n    \"description\": \"A first issue\",\n    \"status\": \"in_review\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"done\",\n      \"in_progress\"\n    ],\n    \"priority\": 2,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [\n      \"bug\",\n      \"ui\"\n    ],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  },\n  \"events\": [\n    {\n      \"id\": 4,\n      \"issueId\": 4,\n      \"kind\": \"created\",\n      \"actorType\": \"human\",\n      \"fromStatus\": null,\n      \"toStatus\": \"backlog\",\n      \"body\": null,\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 6,\n      \"issueId\": 4,\n      \"kind\": \"labels\",\n      \"actorType\": \"human\",\n      \"fromStatus\": null,\n      \"toStatus\": null,\n      \"body\": \"{\\\"labels\\\":[\\\"bug\\\",\\\"ui\\\"]}\",\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 7,\n      \"issueId\": 4,\n      \"kind\": \"comment\",\n      \"actorType\": \"human\",\n      \"fromStatus\": null,\n      \"toStatus\": null,\n      \"body\": \"Looks good to me\",\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 18,\n      \"issueId\": 4,\n      \"kind\": \"status\",\n      \"actorType\": \"human\",\n      \"fromStatus\": \"backlog\",\n      \"toStatus\": \"todo\",\n      \"body\": null,\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 19,\n      \"issueId\": 4,\n      \"kind\": \"status\",\n      \"actorType\": \"human\",\n      \"fromStatus\": \"todo\",\n      \"toStatus\": \"in_progress\",\n      \"body\": null,\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 20,\n      \"issueId\": 4,\n      \"kind\": \"status\",\n      \"actorType\": \"git\",\n      \"fromStatus\": \"in_progress\",\n      \"toStatus\": \"in_review\",\n      \"body\": \"pull request #46 opened\",\n      \"createdAt\": \"<timestamp>\"\n    }\n  ],\n  \"children\": []\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "webhook.opened.view",
+      "method": "GET",
+      "path": "/api/issues/TAC-4",
+      "status": 200
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"ok\": true,\n  \"ignored\": true\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "webhook.replay",
+      "method": "POST",
+      "path": "/webhooks/github",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issue\": {\n    \"id\": 4,\n    \"key\": \"TAC-4\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 4,\n    \"title\": \"First issue updated\",\n    \"description\": \"A first issue\",\n    \"status\": \"in_review\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"done\",\n      \"in_progress\"\n    ],\n    \"priority\": 2,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [\n      \"bug\",\n      \"ui\"\n    ],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  },\n  \"events\": [\n    {\n      \"id\": 4,\n      \"issueId\": 4,\n      \"kind\": \"created\",\n      \"actorType\": \"human\",\n      \"fromStatus\": null,\n      \"toStatus\": \"backlog\",\n      \"body\": null,\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 6,\n      \"issueId\": 4,\n      \"kind\": \"labels\",\n      \"actorType\": \"human\",\n      \"fromStatus\": null,\n      \"toStatus\": null,\n      \"body\": \"{\\\"labels\\\":[\\\"bug\\\",\\\"ui\\\"]}\",\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 7,\n      \"issueId\": 4,\n      \"kind\": \"comment\",\n      \"actorType\": \"human\",\n      \"fromStatus\": null,\n      \"toStatus\": null,\n      \"body\": \"Looks good to me\",\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 18,\n      \"issueId\": 4,\n      \"kind\": \"status\",\n      \"actorType\": \"human\",\n      \"fromStatus\": \"backlog\",\n      \"toStatus\": \"todo\",\n      \"body\": null,\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 19,\n      \"issueId\": 4,\n      \"kind\": \"status\",\n      \"actorType\": \"human\",\n      \"fromStatus\": \"todo\",\n      \"toStatus\": \"in_progress\",\n      \"body\": null,\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 20,\n      \"issueId\": 4,\n      \"kind\": \"status\",\n      \"actorType\": \"git\",\n      \"fromStatus\": \"in_progress\",\n      \"toStatus\": \"in_review\",\n      \"body\": \"pull request #46 opened\",\n      \"createdAt\": \"<timestamp>\"\n    }\n  ],\n  \"children\": []\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "webhook.replay.view",
+      "method": "GET",
+      "path": "/api/issues/TAC-4",
+      "status": 200
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"ok\": true\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "webhook.closed-merged",
+      "method": "POST",
+      "path": "/webhooks/github",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"issue\": {\n    \"id\": 4,\n    \"key\": \"TAC-4\",\n    \"projectId\": 1,\n    \"projectKey\": \"TAC\",\n    \"number\": 4,\n    \"title\": \"First issue updated\",\n    \"description\": \"A first issue\",\n    \"status\": \"done\",\n    \"isSpec\": false,\n    \"allowedTransitions\": [\n      \"todo\"\n    ],\n    \"priority\": 2,\n    \"parentId\": null,\n    \"parentKey\": null,\n    \"blockedReason\": null,\n    \"claimedBy\": null,\n    \"labels\": [\n      \"bug\",\n      \"ui\"\n    ],\n    \"relations\": {\n      \"blocks\": [],\n      \"blockedBy\": []\n    },\n    \"createdAt\": \"<timestamp>\",\n    \"updatedAt\": \"<timestamp>\"\n  },\n  \"events\": [\n    {\n      \"id\": 4,\n      \"issueId\": 4,\n      \"kind\": \"created\",\n      \"actorType\": \"human\",\n      \"fromStatus\": null,\n      \"toStatus\": \"backlog\",\n      \"body\": null,\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 6,\n      \"issueId\": 4,\n      \"kind\": \"labels\",\n      \"actorType\": \"human\",\n      \"fromStatus\": null,\n      \"toStatus\": null,\n      \"body\": \"{\\\"labels\\\":[\\\"bug\\\",\\\"ui\\\"]}\",\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 7,\n      \"issueId\": 4,\n      \"kind\": \"comment\",\n      \"actorType\": \"human\",\n      \"fromStatus\": null,\n      \"toStatus\": null,\n      \"body\": \"Looks good to me\",\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 18,\n      \"issueId\": 4,\n      \"kind\": \"status\",\n      \"actorType\": \"human\",\n      \"fromStatus\": \"backlog\",\n      \"toStatus\": \"todo\",\n      \"body\": null,\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 19,\n      \"issueId\": 4,\n      \"kind\": \"status\",\n      \"actorType\": \"human\",\n      \"fromStatus\": \"todo\",\n      \"toStatus\": \"in_progress\",\n      \"body\": null,\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 20,\n      \"issueId\": 4,\n      \"kind\": \"status\",\n      \"actorType\": \"git\",\n      \"fromStatus\": \"in_progress\",\n      \"toStatus\": \"in_review\",\n      \"body\": \"pull request #46 opened\",\n      \"createdAt\": \"<timestamp>\"\n    },\n    {\n      \"id\": 21,\n      \"issueId\": 4,\n      \"kind\": \"status\",\n      \"actorType\": \"git\",\n      \"fromStatus\": \"in_review\",\n      \"toStatus\": \"done\",\n      \"body\": \"pull request #46 closed\",\n      \"createdAt\": \"<timestamp>\"\n    }\n  ],\n  \"children\": []\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "webhook.closed.view",
+      "method": "GET",
+      "path": "/api/issues/TAC-4",
+      "status": 200
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_found\",\n    \"message\": \"route not found\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "webhook.route-not-found",
+      "method": "GET",
+      "path": "/webhooks/github",
+      "status": 404
+    },
+    {
       "auth": "human-cookie",
       "body": "",
       "headers": {

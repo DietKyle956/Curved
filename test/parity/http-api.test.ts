@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import { createDatabase } from "../../src/adapters/postgres/pool.ts";
 import { createPorts } from "../../src/adapters/postgres/ports.ts";
@@ -31,6 +32,17 @@ const ISSUE_WRITE_STEP = /^issues\.(?:create|patch|labels|unblock)\./;
 const AGENT_FLOW_STEP =
   /^(?:issues\.(?:transition|comments|relations|block|release)|claims\.next)\./;
 
+/** Golden step ids for the B7 GitHub webhook slice. */
+const WEBHOOK_STEP = /^webhook\./;
+
+/** The exact signature header value Node and Rust both verify. */
+function githubSignature(rawBody: string): string {
+  const digest = createHmac("sha256", WEBHOOK_SECRET)
+    .update(rawBody, "utf8")
+    .digest("hex");
+  return `sha256=${digest}`;
+}
+
 type AuthLane = "agent" | "human-bearer" | "human-cookie" | "none";
 
 interface Step extends CapturedResponse {
@@ -46,6 +58,17 @@ interface ErrorResponse {
 
 interface IssueResponse {
   issue: { key: string; status: string };
+}
+
+interface IssueTimelineResponse {
+  issue: { key: string; status: string };
+  events: {
+    kind: string;
+    actorType: string;
+    fromStatus: string | null;
+    toStatus: string | null;
+    body: string | null;
+  }[];
 }
 
 interface FeatureResponse {
@@ -150,14 +173,19 @@ function isAgentFlowRequest(method: string, target: string): boolean {
  * A request owned by the native Rust service behind Caddy: a GET whose path is
  * in the read cluster (B1), POST/DELETE on exactly `/api/session` (B2), a
  * POST/PATCH/DELETE on exactly `/api/projects` or under `/api/projects/` (B3),
- * one of the four issue writes (B4), or an agent-flow issue action or claim
- * (B5). Everything else in the frozen dialogue still goes to Node. Keep this
- * list in sync with the `@reads`, `@session`, `@writes`, `@issue_create`,
- * `@issue_patch`, `@issue_actions`, `@agent_flow`, `@agent_flow_delete`, and
- * `@claims` matchers in `deploy/routes.caddy`.
+ * one of the four issue writes (B4), an agent-flow issue action or claim (B5),
+ * or any method on exactly `/webhooks/github` (B7). Everything else in the
+ * frozen dialogue still goes to Node, including the trailing-slash
+ * `/webhooks/github/` form. Keep this list in sync with the `@reads`,
+ * `@session`, `@writes`, `@issue_create`, `@issue_patch`, `@issue_actions`,
+ * `@agent_flow`, `@agent_flow_delete`, `@claims`, and `@webhook` matchers in
+ * `deploy/routes.caddy`.
  */
 function isRustRequest(method: string, target: string): boolean {
   const path = target.split("?", 1)[0] ?? target;
+  if (path === "/webhooks/github") {
+    return true;
+  }
   if (path === "/api/session") {
     return method === "POST" || method === "DELETE";
   }
@@ -186,8 +214,8 @@ function isRustRequest(method: string, target: string): boolean {
 
 interface ScenarioOptions {
   /**
-   * Routes all native slices (reads, session, project, issue writes, and the
-   * agent flow) to Rust.
+   * Routes all native slices (reads, session, project, issue writes, the agent
+   * flow, and the GitHub webhook) to Rust.
    */
   rustOwned: boolean;
 }
@@ -204,9 +232,9 @@ function projectKeys(captured: CapturedResponse): string[] {
  * are recorded in order so the golden freezes the whole dialogue. In
  * mixed-owner mode the same dialogue runs with its GET read cluster, the
  * POST/DELETE `/api/session` ids, the project and feature write ids, the four
- * B4 issue write ids, and the B5 agent-flow ids served by the Rust binary while
- * both processes share one throwaway database, so the writes that precede a
- * read are visible to the native service.
+ * B4 issue write ids, the B5 agent-flow ids, and the B7 webhook ids served by
+ * the Rust binary while both processes share one throwaway database, so the
+ * writes that precede a read are visible to the native service.
  */
 async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
   await withParityDatabase(async (database) => {
@@ -263,6 +291,8 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
       let rustRequests = 0;
       let issueWriteRequests = 0;
       let agentFlowRequests = 0;
+      let webhookRequests = 0;
+      let webhookNodeRequests = 0;
 
       function authHeaders(lane: AuthLane): Record<string, string> {
         switch (lane) {
@@ -343,6 +373,73 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
           expectedStatus,
           expectedCode,
         );
+        return captured;
+      }
+
+      /**
+       * Sends one GitHub webhook delivery with a raw body and an exact HMAC
+       * signature, recording the exchange as a golden step. The signature is
+       * computed over the literal body string, so a malformed-JSON step signs
+       * the bytes it sends. Pass `signature: null` to omit the header entirely
+       * and a string to send a deliberately wrong one.
+       */
+      async function webhookCall(
+        id: string,
+        event: string,
+        rawBody: string,
+        expectedStatus: number,
+        options: {
+          signature?: string | null;
+          method?: string;
+          expectedCode?: string;
+        } = {},
+      ): Promise<CapturedResponse> {
+        const method = options.method ?? "POST";
+        const path = "/webhooks/github";
+        const headers: Record<string, string> = {
+          "x-github-event": event,
+        };
+        if (method === "POST") {
+          headers["content-type"] = "application/json";
+        }
+        if (options.signature !== null) {
+          headers["x-hub-signature-256"] =
+            options.signature ?? githubSignature(rawBody);
+        }
+        const target =
+          rustServer !== undefined && isRustRequest(method, path)
+            ? rustServer
+            : server;
+        if (WEBHOOK_STEP.test(id)) {
+          if (target === rustServer) {
+            webhookRequests += 1;
+          } else {
+            webhookNodeRequests += 1;
+          }
+        }
+        if (target === rustServer) {
+          rustRequests += 1;
+        }
+        const response = await fetch(`${target.baseUrl}${path}`, {
+          method,
+          headers,
+          body: method === "POST" ? rawBody : undefined,
+        });
+        assert.equal(
+          response.status,
+          expectedStatus,
+          `${id}: expected status ${expectedStatus}`,
+        );
+        const captured = await captureResponse(response);
+        if (options.expectedCode !== undefined) {
+          const parsed = JSON.parse(captured.body) as ErrorResponse;
+          assert.equal(
+            parsed.error.code,
+            options.expectedCode,
+            `${id}: error code`,
+          );
+        }
+        steps.push({ id, method, path, auth: "none", ...captured });
         return captured;
       }
 
@@ -1150,6 +1247,142 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
         "illegal_transition",
       );
 
+      // GitHub webhook slice (B7): Node records these from its oracle, and the
+      // mixed-owner replay routes every `/webhooks/github` call to Rust. The
+      // git actor may only move In Progress -> In Review -> Done, so move
+      // TAC-4 to In Progress through the existing transition route first. This
+      // setup is state, not a webhook exchange, so it is not recorded: the
+      // golden gains only the `webhook.*` steps.
+      const webhookSetup = await directCall(
+        server,
+        "POST",
+        "/api/issues/TAC-4/transition",
+        "human-bearer",
+        { to: "in_progress" },
+      );
+      assert.equal(
+        webhookSetup.status,
+        200,
+        "webhook setup: TAC-4 must move to In Progress",
+      );
+
+      const openedBody = JSON.stringify({
+        action: "opened",
+        number: 46,
+        pull_request: {
+          action: "opened",
+          draft: false,
+          merged: false,
+          head: { ref: "feature/TAC-4" },
+          title: "TAC-4 wire the webhook",
+        },
+      });
+      const closedBody = JSON.stringify({
+        action: "closed",
+        number: 46,
+        pull_request: {
+          action: "closed",
+          draft: false,
+          merged: true,
+          head: { ref: "feature/TAC-4" },
+          title: "TAC-4 wire the webhook",
+        },
+      });
+
+      // Unsigned and wrong-signature deliveries are rejected before parsing.
+      await webhookCall("webhook.unsigned", "pull_request", openedBody, 401, {
+        signature: null,
+        expectedCode: "not_authenticated",
+      });
+      await webhookCall("webhook.wrong-signature", "pull_request", openedBody, 401, {
+        signature: `sha256=${"0".repeat(64)}`,
+        expectedCode: "not_authenticated",
+      });
+
+      // A correctly signed body that is not JSON is a validation failure.
+      await webhookCall("webhook.malformed-json", "pull_request", '{"action":', 400, {
+        expectedCode: "validation",
+      });
+
+      // Non-pull_request events and draft pull requests are ignored.
+      await webhookCall(
+        "webhook.push-ignored",
+        "push",
+        JSON.stringify({ ref: "refs/heads/main" }),
+        200,
+      );
+      await webhookCall(
+        "webhook.opened-draft-ignored",
+        "pull_request",
+        JSON.stringify({
+          action: "opened",
+          number: 46,
+          pull_request: {
+            action: "opened",
+            draft: true,
+            merged: false,
+            head: { ref: "feature/TAC-4" },
+            title: "TAC-4 wire the webhook",
+          },
+        }),
+        200,
+      );
+
+      // Opened non-draft moves In Progress -> In Review as the git actor.
+      await webhookCall("webhook.opened", "pull_request", openedBody, 200);
+      const openedView = await call(
+        "webhook.opened.view",
+        "GET",
+        "/api/issues/TAC-4",
+        "human-bearer",
+        undefined,
+        200,
+      );
+      const openedTimeline = JSON.parse(openedView.body) as IssueTimelineResponse;
+      assert.equal(openedTimeline.issue.status, "in_review");
+      const openedEvent = openedTimeline.events.at(-1);
+      assert.equal(openedEvent?.actorType, "git");
+      assert.equal(openedEvent?.toStatus, "in_review");
+      assert.equal(openedEvent?.body, "pull request #46 opened");
+
+      // A replay is ignored: still In Review with no additional event.
+      await webhookCall("webhook.replay", "pull_request", openedBody, 200);
+      const replayView = await call(
+        "webhook.replay.view",
+        "GET",
+        "/api/issues/TAC-4",
+        "human-bearer",
+        undefined,
+        200,
+      );
+      const replayTimeline = JSON.parse(replayView.body) as IssueTimelineResponse;
+      assert.equal(replayTimeline.issue.status, "in_review");
+      assert.deepEqual(replayTimeline.events, openedTimeline.events);
+
+      // Closed merged moves In Review -> Done as the git actor.
+      await webhookCall("webhook.closed-merged", "pull_request", closedBody, 200);
+      const closedView = await call(
+        "webhook.closed.view",
+        "GET",
+        "/api/issues/TAC-4",
+        "human-bearer",
+        undefined,
+        200,
+      );
+      const closedTimeline = JSON.parse(closedView.body) as IssueTimelineResponse;
+      assert.equal(closedTimeline.issue.status, "done");
+      assert.equal(closedTimeline.events.length, openedTimeline.events.length + 1);
+      const closedEvent = closedTimeline.events.at(-1);
+      assert.equal(closedEvent?.actorType, "git");
+      assert.equal(closedEvent?.toStatus, "done");
+      assert.equal(closedEvent?.body, "pull request #46 closed");
+
+      // Non-POST on the exact path is the route-not-found body, not the SPA.
+      await webhookCall("webhook.route-not-found", "push", "", 404, {
+        method: "GET",
+        expectedCode: "not_found",
+      });
+
       if (options.rustOwned) {
         // Direct Node-vs-Rust differential reads for cases the frozen golden
         // does not cover. These never append steps and never touch a golden.
@@ -1272,6 +1505,26 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
           agentFlowRequests,
           agentFlowSteps.length,
           "every B5 agent-flow request in the dialogue must be served by Rust",
+        );
+        const webhookSteps = steps.filter((step) =>
+          WEBHOOK_STEP.test(step.id),
+        );
+        const webhookDeliveries = webhookSteps.filter(
+          (step) => step.path === "/webhooks/github",
+        );
+        assert.ok(
+          webhookDeliveries.length > 0,
+          "the dialogue must record at least one webhook delivery",
+        );
+        assert.equal(
+          webhookRequests,
+          webhookDeliveries.length,
+          "every B7 webhook delivery in the dialogue must be served by Rust",
+        );
+        assert.equal(
+          webhookNodeRequests,
+          0,
+          "the Node server must not serve any B7 webhook request",
         );
       }
       await checkJsonGolden("http-api.json", { requests: steps });

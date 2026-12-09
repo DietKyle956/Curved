@@ -59,6 +59,7 @@ pub async fn fresh_db(label: &str) -> TestDb {
 pub struct ServerOptions {
     pub ui_token: String,
     pub cookie_secure: Option<String>,
+    pub webhook_secret: Option<String>,
 }
 
 impl Default for ServerOptions {
@@ -66,6 +67,7 @@ impl Default for ServerOptions {
         Self {
             ui_token: UI_TOKEN.to_owned(),
             cookie_secure: None,
+            webhook_secret: None,
         }
     }
 }
@@ -100,6 +102,9 @@ impl Server {
             .stderr(Stdio::piped());
         if let Some(value) = &options.cookie_secure {
             command.env("COOKIE_SECURE", value);
+        }
+        if let Some(value) = &options.webhook_secret {
+            command.env("GITHUB_WEBHOOK_SECRET", value);
         }
         let mut child = command.spawn().expect("spawn curved serve");
 

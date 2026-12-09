@@ -20,8 +20,8 @@
 # /api/projects, and POST, PATCH, and DELETE under /api/projects/*, go to
 # `WRITES_UPSTREAM`. GET on those paths still matches `@reads` above, so reads
 # keep the B1 owner. These writes are project create, patch, and delete plus
-# feature create and move; claim writes, the remaining issue actions, the agent
-# flow, and the webhook stay with the Node fallback.
+# feature create and move; claim writes and the remaining issue actions stay
+# with the Node fallback.
 #
 # B4: issue create, patch, label replacement, and unblock are served by the Rust
 # service. POST on exactly /api/issues, PATCH on /api/issues/*, and POST on
@@ -55,6 +55,15 @@
 #
 # Agent flow ownership reverts the same way, independently of the others:
 #   AGENT_UPSTREAM=app:4747 docker compose -p curved-prod \
+#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+#
+# B7: the GitHub webhook is served by the Rust service. POST on exactly
+# /webhooks/github goes to `WEBHOOK_UPSTREAM`; every other method on that path,
+# the trailing-slash form (/webhooks/github/), and everything else stay with
+# the Node fallback.
+#
+# Webhook ownership reverts the same way, independently of the others:
+#   WEBHOOK_UPSTREAM=app:4747 docker compose -p curved-prod \
 #     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
 @reads {
 	method GET
@@ -136,6 +145,16 @@ handle @agent_flow_delete {
 }
 handle @claims {
 	reverse_proxy {$AGENT_UPSTREAM:app-rs:4747}
+}
+
+# B7: the GitHub webhook; POST on the exact path only, so a trailing slash
+# keeps the B0 fallback owner.
+@webhook {
+	method POST
+	path /webhooks/github
+}
+handle @webhook {
+	reverse_proxy {$WEBHOOK_UPSTREAM:app-rs:4747}
 }
 
 # B0 default: Node owns every request the matchers above do not claim.

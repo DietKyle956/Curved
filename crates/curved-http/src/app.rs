@@ -23,6 +23,9 @@ use crate::routes::{self, RequestContext};
 
 const API_PREFIX: &str = "/api/";
 
+/// The exact webhook path; a trailing slash is a different, unknown route.
+const WEBHOOK_PATH: &str = "/webhooks/github";
+
 /// Process-wide HTTP state. Ports are trait objects so the adapter layer never
 /// names PostgreSQL; the UI token and the resolved WebAuthn RP ID come from
 /// composition.
@@ -30,6 +33,9 @@ const API_PREFIX: &str = "/api/";
 pub struct AppState {
     pub ports: Arc<dyn Ports>,
     pub ui_token: String,
+    /// `GITHUB_WEBHOOK_SECRET` exactly as configured; a blank value leaves the
+    /// webhook route unavailable.
+    pub webhook_secret: String,
     /// Lowercase RP ID from configuration; legacy and other-domain passkeys
     /// are counted, not treated as usable.
     pub rp_id: String,
@@ -54,7 +60,8 @@ pub async fn serve(listener: TcpListener, app: Router) -> std::io::Result<()> {
         .await
 }
 
-/// Entrypoint for every request: `/api` and `/api/...` use the API dispatcher;
+/// Entrypoint for every request: the exact `/webhooks/github` path uses the
+/// webhook handler, `/api` and `/api/...` use the API dispatcher, and
 /// everything else is the constant route 404 in this slice.
 async fn fallback(State(state): State<AppState>, request: Request) -> Response {
     // `Request<Body>` is not `Sync`, so a shared reference cannot be held
@@ -62,6 +69,9 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
     // where only a route that parses JSON takes it.
     let (parts, body) = request.into_parts();
     let path = parts.uri.path();
+    if path == WEBHOOK_PATH {
+        return finish(crate::webhook::handle(&state, &parts, body).await);
+    }
     if path == "/api" || path.starts_with(API_PREFIX) {
         handle_api(state, &parts, body).await
     } else {

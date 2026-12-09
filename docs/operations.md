@@ -84,9 +84,12 @@ B5 adds the agent flow: `@agent_flow` (`POST` on
 (`DELETE` on `/api/issues/*/relations/*`), and `@claims` (`POST
 /api/claims/next`), all proxied to `AGENT_UPSTREAM` (default `app-rs:4747`),
 which owns transition, comments, relation add/remove, block, release, and
-claim-next; and a bare fallback is proxied to `APP_UPSTREAM` (Node), so the
-routes outside those matchers, the webhook, `/api/events`, static assets, and
-the passkey routes other than availability, including the
+claim-next; B7 adds a `@webhook` matcher for `POST` on exactly
+`/webhooks/github`, proxied to `WEBHOOK_UPSTREAM` (default `app-rs:4747`), so
+the GitHub webhook is native while every other method on that path and the
+trailing-slash form stay with the fallback; and a bare fallback is proxied to
+`APP_UPSTREAM` (Node), so the routes outside those matchers, `/api/events`,
+static assets, and the passkey routes other than availability, including the
 `/api/session/passkey*` routes until B10, stay on `app`. Only
 Caddy faces the network, and Postgres is reachable only from
 loopback on the host. The development `docker-compose.yml` at the repository
@@ -106,7 +109,8 @@ automatically: the same file feeds variable interpolation and the containers.
 Fill `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `CURVED_UI_TOKEN`,
 `GITHUB_WEBHOOK_SECRET`, `CURVED_DOMAIN`, `ACME_EMAIL`, and
 `CURVED_HSTS_MAX_AGE`, and keep `COOKIE_SECURE=1` for the HTTPS stack. The file
-also carries optional host-port and image overrides, plus commented
+also carries optional host-port and image overrides, commented route-ownership
+upstream overrides (`READS_UPSTREAM` through `WEBHOOK_UPSTREAM`), and commented
 `CURVED_WEBAUTHN_ORIGINS` and `CURVED_WEBAUTHN_RP_ID` overrides. Passkey origins
 default to `https://$CURVED_DOMAIN` and the RP ID to that hostname, so an
 existing `deploy/.env` needs no new key. The file is gitignored, so secrets stay
@@ -157,7 +161,8 @@ docker compose -f deploy/docker-compose.yml down
 `CURVED_UI_TOKEN` against `/api/projects`, so `healthy` means the API answers
 real requests, not merely that the port is open. `app-rs` reports healthy when
 `curved healthcheck` completes its Postgres ping and loopback listener check; it
-serves the Caddy read, session, write, issue write, and agent-flow matchers.
+serves the Caddy read, session, write, issue write, agent-flow, and webhook
+matchers.
 `logs -f app` follows the Node server and `logs -f app-rs` the Rust one; swap in
 `db` or `caddy` for the others. Compose sets `CURVED_REQUEST_LOG=1` on both app
 services, so each request logs one plain line, `<METHOD> <path-without-query>
@@ -171,8 +176,9 @@ the issue write matchers: `POST /api/issues`, `PATCH /api/issues/<key>`, `POST
 `app-rs:4747`), and `AGENT_UPSTREAM` the one that serves the agent-flow
 matchers: `POST` on `/api/issues/<key>/transition`, `/comments`, `/relations`,
 `/block`, and `/release`, `DELETE /api/issues/<key>/relations/<blocking>`, and
-`POST /api/claims/next` (default `app-rs:4747`). Pointing a write upstream back
-at Node reverts that slice without touching the snippet:
+`POST /api/claims/next` (default `app-rs:4747`), and `WEBHOOK_UPSTREAM` the one
+that serves `POST /webhooks/github` (default `app-rs:4747`). Pointing a write
+upstream back at Node reverts that slice without touching the snippet:
 
 ```sh
 WRITES_UPSTREAM=app:4747 docker compose -p curved-prod \
@@ -192,6 +198,16 @@ Agent-flow ownership reverts independently again:
 AGENT_UPSTREAM=app:4747 docker compose -p curved-prod \
   --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
 ```
+
+Webhook ownership reverts independently of every other slice:
+
+```sh
+WEBHOOK_UPSTREAM=app:4747 docker compose -p curved-prod \
+  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+```
+
+Only `POST` on the exact path moves with this knob; `/webhooks/github/` and
+non-POST methods stay on the Node fallback.
 
 `READS_UPSTREAM=app:4747 scripts/compose-smoke.sh`
 proves the read rollback direction with the same assertions. Reverting a single
@@ -219,13 +235,19 @@ after enabling it, a gzip-compressed JS asset, `401` then `200` on
 `/api/projects`, the `Secure` session cookie, project and issue creation,
 `/api/ready`, issue detail, `/api/issues`, an SSE `ready` frame plus an
 `issues_changed` frame for the project within 5s, `401` for an unsigned
-`POST /webhooks/github`, the loopback-only Postgres bind, both `app` and
+`POST /webhooks/github`, `404` for the trailing-slash `POST /webhooks/github/`
+and the non-POST `GET /webhooks/github` on the Node fallback, the
+loopback-only Postgres bind, both `app` and
 `app-rs` healthy, and that neither app service publishes a host port. It also
 proves ownership from the request logs: `/api/me`, project detail, `/api/ready`,
 and issue detail appear only in the `READS_UPSTREAM` app's log (app-rs by
-default), `POST /webhooks/github 401` only in `app`'s, and the direct owner probe
-only in `app-rs`'s. The project list is not asserted because the Node healthcheck
-polls it. `npm run smoke:compose -- --keep` keeps the smoke image for inspection.
+default), `POST /webhooks/github 401` only in the `WEBHOOK_UPSTREAM` app's
+(app-rs by default), the trailing-slash and non-POST lines only in `app`'s,
+and the direct owner probe only in `app-rs`'s. A webhook leg then points
+`WEBHOOK_UPSTREAM` at the other app, recreates Caddy, and proves the flipped
+owner logged the new line before restoring the configured owner. The project
+list is not asserted because the Node healthcheck polls it.
+`npm run smoke:compose -- --keep` keeps the smoke image for inspection.
 
 ## Provisioning the Oracle host
 

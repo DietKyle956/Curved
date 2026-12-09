@@ -115,7 +115,7 @@ CLI and HTTP API.
 | `GET /api/ready` | H+A | Returns the ready queue and the caller's busy keys, optionally scoped to one project. | `ready` | `list_ready` |
 | `POST /api/claims/next` | A | Claims the next ready issue, optionally scoped to one project. | `claim` | `claim_next` |
 | `GET /api/events` | Session | Streams `ready`, `issues_changed`, and a 25 second ping as server-sent events to a human browser session. | - | - |
-| `POST /webhooks/github` | Git | Moves issues from signed GitHub pull request deliveries. | - | - |
+| `POST /webhooks/github` | Git | Moves issues from signed GitHub pull request deliveries; served by Rust `curved serve` behind `WEBHOOK_UPSTREAM` (default `app-rs:4747`), with Node the fallback until B11. | - | - |
 
 ## Surface-only operations
 
@@ -133,7 +133,9 @@ column.
   an agent credential, and `git-branch` derives a branch name. None has an HTTP
   or MCP route; `help` is local presentation.
 - GitHub webhook: `POST /webhooks/github` sits outside `/api` and authenticates
-  only as an HMAC-signed GitHub delivery.
+  only as an HMAC-signed GitHub delivery. Rust `curved serve` serves it through
+  `WEBHOOK_UPSTREAM` (default `app-rs:4747`); setting
+  `WEBHOOK_UPSTREAM=app:4747` reverts it to Node until B11.
 
 ## MCP freeze
 

@@ -1,9 +1,12 @@
 # API and webhooks
 
 `node src/composition/server.ts` (or `npm start`) serves the JSON API under
-`/api`, the GitHub webhook at `/webhooks/github`, and the SPA for every other
-path. In the production stack Caddy splits the API between this Node process and
-the Rust `app-rs` service by slice (see `docs/operations.md`); the request and
+`/api` and the SPA for every other path; locally it also answers
+`POST /webhooks/github`. In the production stack Caddy splits the surface between
+this Node process and the Rust `app-rs` service by slice (see
+`docs/operations.md`); `POST /webhooks/github` defaults to `curved serve` on
+`app-rs` through the `WEBHOOK_UPSTREAM` matcher (default `app-rs:4747`), and
+`WEBHOOK_UPSTREAM=app:4747` returns it to Node until B11. The request and
 response contract below is the same on both sides.
 
 ## Prerequisites
@@ -15,8 +18,9 @@ response contract below is the same on both sides.
    without it and exits 1 with
    `CURVED_UI_TOKEN is required to start the HTTP server`.
 4. Agent tokens for `crv_` bearers: `curved agent add <name>`.
-5. For the GitHub webhook: export `GITHUB_WEBHOOK_SECRET`, the same secret you
-   give the repository webhook. `POST /webhooks/github` answers
+5. For the GitHub webhook: export `GITHUB_WEBHOOK_SECRET` for the process that
+   serves the route (`curved serve` in production), the same secret you give the
+   repository webhook. `POST /webhooks/github` answers
    `503 webhook_not_configured` until it is set.
 6. For passkeys, optional overrides: `CURVED_WEBAUTHN_ORIGINS` takes
    comma-separated origins and `CURVED_WEBAUTHN_RP_ID` takes the relying party
@@ -229,7 +233,7 @@ Issues in archived projects are never ready.
 | `GET` | `/api/ready` | human or agent | `{ ready, busy }`; `busy` is a string array of the caller's held keys, one per occupied project (empty for a human); optional `project` filter scopes `busy` to that project (malformed key is `validation`, unknown key is `not_found`); archived projects contribute no rows |
 | `POST` | `/api/claims/next` | agent only | `{ issue }`; optional `project` filter (malformed key is `validation`, unknown key is `not_found`) |
 | `GET` | `/api/events` | human session cookie only | `text/event-stream`; `ready`, `issues_changed` (project id as `data`), and a 25 second `ping` |
-| `POST` | `/webhooks/github` | `x-hub-signature-256` HMAC of the raw body | Outside `/api`; `{"ok":true}` when an issue moved, `{"ok":true,"ignored":true}` otherwise |
+| `POST` | `/webhooks/github` | `x-hub-signature-256` HMAC of the raw body | Outside `/api`; served by `curved serve` via `WEBHOOK_UPSTREAM` (default `app-rs:4747`); `{"ok":true}` when an issue moved, `{"ok":true,"ignored":true}` otherwise |
 
 Mutating `/api` requests with a body must send `Content-Type: application/json`;
 anything else is `400 validation`. An empty body reads as `{}`. The API sends no
@@ -253,14 +257,26 @@ text naming `web/dist` and the build command.
 ## GitHub webhook
 
 `POST /webhooks/github` lets GitHub move issues, so a merged pull request retires
-the issue without a human touching the board. The route sits outside `/api` and
-shares no credential with it: it reads no cookie and no bearer header and
-authenticates only as a GitHub delivery, accepted only when the
-`x-hub-signature-256` header equals the HMAC-SHA256 of the raw request body keyed
-by `GITHUB_WEBHOOK_SECRET`. The raw body is read and checked before anything is
-parsed, and it is rejected above 1 MiB. A missing or mismatched signature is
-`401 not_authenticated`, and the route responds `{"ok":true}` when it moved an
-issue and `{"ok":true,"ignored":true}` otherwise, so GitHub never retries.
+the issue without a human touching the board. The Rust `curved serve` (`app-rs`)
+serves it by default: Caddy sends `POST /webhooks/github` to
+`{$WEBHOOK_UPSTREAM:app-rs:4747}`, and `WEBHOOK_UPSTREAM=app:4747` returns the
+route to the Node server until B11 (`npm run acceptance -- --webhook-node` proves
+that fallback). The route sits outside `/api` and shares no credential with it:
+it reads no cookie and no bearer header and authenticates only as a GitHub
+delivery, accepted only when the `x-hub-signature-256` header equals the
+HMAC-SHA256 of the request body keyed by `GITHUB_WEBHOOK_SECRET`.
+
+The checks run in a fixed order. Only `POST` on the exact path reaches the route;
+any other method, and a trailing slash, falls through to the 404 before the
+secret or the body is touched. A blank or whitespace-only
+`GITHUB_WEBHOOK_SECRET` answers `503 webhook_not_configured` without reading the
+body. Otherwise the route reads the full body, rejects a payload above 1 MiB
+(counted in UTF-16 code units, `400`), verifies the signature over the UTF-8
+re-encoding of the lossy-decoded body with a constant-time compare
+(`401 not_authenticated` on a missing or mismatched header), and only then
+parses the JSON (`400` with `webhook body must be valid JSON`). The route
+responds `{"ok":true}` when it moved an issue and `{"ok":true,"ignored":true}`
+otherwise, so GitHub never retries.
 
 The live repository hook posts to
 `https://curv3d.duckdns.org/webhooks/github` (hook id 715784553, event
@@ -281,9 +297,8 @@ delivery is `401`, and a correctly signed unknown-key delivery is
 
 The `x-github-event` header must read `pull_request`; deliveries carrying any
 other event value are ignored. `GITHUB_WEBHOOK_SECRET` must be exported for the
-server process; until it is, the route answers `503 webhook_not_configured`. A
-missing or wrong signature is `401 not_authenticated`, and a body that is not
-valid JSON is `400 validation`.
+process that serves the route (`curved serve` in production); until it is, the
+route answers `503 webhook_not_configured`.
 
 Only `pull_request` events act, and the payload's `action` with the
 `pull_request` object's `draft` and `merged` decide the move. A non-draft

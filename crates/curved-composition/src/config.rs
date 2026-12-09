@@ -31,6 +31,8 @@ pub struct Config {
     pub port: u16,
     /// `CURVED_UI_TOKEN` exactly as given; empty means unconfigured.
     pub ui_token: String,
+    /// `GITHUB_WEBHOOK_SECRET` exactly as given; empty means unconfigured.
+    pub webhook_secret: String,
     /// True when `CURVED_REQUEST_LOG` is exactly `1`.
     pub request_log: bool,
     /// Lowercase WebAuthn RP ID resolved from the origins and its override.
@@ -50,6 +52,9 @@ impl Config {
             database_url: read_database_url(),
             port: read_port()?,
             ui_token: env::var_os("CURVED_UI_TOKEN")
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            webhook_secret: env::var_os("GITHUB_WEBHOOK_SECRET")
                 .map(|value| value.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             request_log: env::var_os("CURVED_REQUEST_LOG").as_deref() == Some(OsStr::new("1")),
