@@ -1,222 +1,26 @@
 # Route ownership map, imported by deploy/Caddyfile.
 #
-# This snippet is the single route table: add one handle block per native slice,
-# most-specific first (nested prefixes before broader ones, /api/events before
-# /api/*), and keep a bare handle last as the default owner. A flip is a change
-# here plus `caddy reload`; rollback is the previous revision of this file plus
-# a reload, or an upstream env change where the slice already has one.
+# There is one owner: the `app` service, a single `/curved serve` process that
+# serves the API, the GitHub webhook, the SPA shell, and static assets. Route
+# ownership is therefore not split by path; the one matcher that exists is
+# server-sent events, which needs an unbuffered proxy, and every other request
+# falls through to the bare handle below.
 #
-# B1: the read cluster is served by the Rust service. GET requests for exactly
-# the paths below go to `READS_UPSTREAM`; every other method on those paths
-# stay with the Node fallback.
-#
-# B2: session create and logout are served by the Rust service. POST and DELETE
-# on exactly /api/session go to `SESSION_UPSTREAM`; the passkey session routes
-# (/api/session/passkey*) belong to the B10 passkey slice below, and every
-# other method on the exact /api/session path stays with the Node fallback.
-#
-# B3: project and feature writes are served by the Rust service. POST on exactly
-# /api/projects, and POST, PATCH, and DELETE under /api/projects/*, go to
-# `WRITES_UPSTREAM`. GET on those paths still matches `@reads` above, so reads
-# keep the B1 owner. These writes are project create, patch, and delete plus
-# feature create and move; claim writes and the remaining issue actions stay
-# with the Node fallback.
-#
-# B4: issue create, patch, label replacement, and unblock are served by the Rust
-# service. POST on exactly /api/issues, PATCH on /api/issues/*, and POST on
-# /api/issues/*/labels and /api/issues/*/unblock go to `ISSUES_UPSTREAM`; the
-# agent flow below owns transition, comments, relations, block, release, and
-# /api/claims/next, while issue reads still match `@reads` above.
-#
-# Reads are not tied to a file edit: READS_UPSTREAM defaults to the Rust
-# service, and pointing it back at Node reverts ownership in one command:
-#   READS_UPSTREAM=app:4747 docker compose -p curved-prod \
-#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
-#
-# Session ownership reverts the same way, independently of reads:
-#   SESSION_UPSTREAM=app:4747 docker compose -p curved-prod \
-#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
-#
-# Project and feature write ownership reverts the same way again:
-#   WRITES_UPSTREAM=app:4747 docker compose -p curved-prod \
-#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
-#
-# Issue write ownership reverts the same way, independently of the others:
-#   ISSUES_UPSTREAM=app:4747 docker compose -p curved-prod \
-#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
-#
-# B5: the agent flow is served by the Rust service. POST on
-# /api/issues/*/transition, comments, relations, block, and release, DELETE on
-# /api/issues/*/relations/*, and POST on exactly /api/claims/next go to
-# `AGENT_UPSTREAM`. Node's action branches ignore deeper segments, but the
-# matchers stay exact so every request Node would answer with its constant 404
-# keeps its earlier owner; labels and unblock stay on `ISSUES_UPSTREAM` (B4).
-#
-# Agent flow ownership reverts the same way, independently of the others:
-#   AGENT_UPSTREAM=app:4747 docker compose -p curved-prod \
-#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
-#
-# B7: the GitHub webhook is served by the Rust service. POST on exactly
-# /webhooks/github goes to `WEBHOOK_UPSTREAM`; every other method on that path,
-# the trailing-slash form (/webhooks/github/), and everything else stay with
-# the Node fallback.
-#
-# Webhook ownership reverts the same way, independently of the others:
-#   WEBHOOK_UPSTREAM=app:4747 docker compose -p curved-prod \
-#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
-#
-# Event-stream ownership (B8, below) reverts the same way, independently:
-#   EVENTS_UPSTREAM=app:4747 docker compose -p curved-prod \
-#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
-
-# B8: server-sent events are served by the Rust service. GET on exactly
-# /api/events goes to EVENTS_UPSTREAM; every other method on that path and the
-# trailing-slash form (/api/events/) stay with the Node fallback.
+# `APP_UPSTREAM` is the only seam: it defaults to the app service and exists so
+# a host-port override can point Caddy elsewhere (for example a local smoke
+# stack). Both handles share it. There is no per-slice rollback recipe: the
+# previous revision of this file plus a reload is the rollback.
 @events {
 	method GET
 	path /api/events
 }
 handle @events {
-	reverse_proxy {$EVENTS_UPSTREAM:app-rs:4747} {
+	reverse_proxy {$APP_UPSTREAM:app:4747} {
 		flush_interval -1
 	}
 }
 
-# B10: the passkey resource and both passkey session routes are served by the
-# Rust service for every method. The matcher claims the whole resource because
-# the Rust dispatcher owns the method and shape 404s, and it must precede
-# `@reads`, which would otherwise claim GET /api/passkeys/available. The
-# passkey session matcher precedes `@session` so the nested paths are
-# unambiguous; the exact-path session matcher below does not overlap it.
-#
-# Passkey ownership reverts the same way, independently of the others:
-#   PASSKEYS_UPSTREAM=app:4747 docker compose -p curved-prod \
-#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
-@passkeys {
-	path /api/passkeys /api/passkeys/*
-}
-handle @passkeys {
-	reverse_proxy {$PASSKEYS_UPSTREAM:app-rs:4747}
-}
-
-@passkey_session {
-	path /api/session/passkey /api/session/passkey/*
-}
-handle @passkey_session {
-	reverse_proxy {$PASSKEYS_UPSTREAM:app-rs:4747}
-}
-
-@reads {
-	method GET
-	path /api/me /api/ready /api/projects /api/projects/* /api/issues /api/issues/*
-}
-handle @reads {
-	reverse_proxy {$READS_UPSTREAM:app-rs:4747}
-}
-
-# B2: create and logout only; /api/session/passkey* belongs to B10 above.
-@session {
-	method POST DELETE
-	path /api/session
-}
-handle @session {
-	reverse_proxy {$SESSION_UPSTREAM:app-rs:4747}
-}
-
-# B3: project create/patch/delete and feature create/move; GET stays on @reads.
-@writes {
-	method POST PATCH DELETE
-	path /api/projects /api/projects/*
-}
-handle @writes {
-	reverse_proxy {$WRITES_UPSTREAM:app-rs:4747}
-}
-
-# B4: issue create, patch, label replacement, and unblock; the agent flow below
-# and GET stay on their own owners.
-@issue_create {
-	method POST
-	path /api/issues
-}
-handle @issue_create {
-	reverse_proxy {$ISSUES_UPSTREAM:app-rs:4747}
-}
-
-@issue_patch {
-	method PATCH
-	path_regexp ^/api/issues/[^/]+$
-}
-handle @issue_patch {
-	reverse_proxy {$ISSUES_UPSTREAM:app-rs:4747}
-}
-
-@issue_actions {
-	method POST
-	path_regexp ^/api/issues/[^/]+/(labels|unblock)$
-}
-handle @issue_actions {
-	reverse_proxy {$ISSUES_UPSTREAM:app-rs:4747}
-}
-
-# B5: issue transition, comments, relations add/remove, block, release, and
-# claims. A matcher accepts one path_regexp, so the POST actions and the DELETE
-# relation get separate matchers: `@agent_flow` for POST on the action paths,
-# `@agent_flow_delete` for DELETE on a single relation, and `@claims` for
-# claims-next. This keeps the ownership exact: deeper segments and method
-# mismatches stay on their earlier owner.
-@agent_flow {
-	method POST
-	path_regexp ^/api/issues/[^/]+/(transition|comments|relations|block|release)$
-}
-handle @agent_flow {
-	reverse_proxy {$AGENT_UPSTREAM:app-rs:4747}
-}
-
-@agent_flow_delete {
-	method DELETE
-	path_regexp ^/api/issues/[^/]+/relations/[^/]+$
-}
-handle @agent_flow_delete {
-	reverse_proxy {$AGENT_UPSTREAM:app-rs:4747}
-}
-
-@claims {
-	method POST
-	path /api/claims/next
-}
-handle @claims {
-	reverse_proxy {$AGENT_UPSTREAM:app-rs:4747}
-}
-
-# B7: the GitHub webhook; POST on the exact path only, so a trailing slash
-# keeps the B0 fallback owner.
-@webhook {
-	method POST
-	path /webhooks/github
-}
-handle @webhook {
-	reverse_proxy {$WEBHOOK_UPSTREAM:app-rs:4747}
-}
-
-# B9: the browser shell and static assets are served by the Rust service. GET
-# and HEAD on every path outside /api, /api/*, and the exact /webhooks/github
-# path go to `STATIC_UPSTREAM`; non-GET/HEAD methods, /api and /api/*, and the
-# exact /webhooks/github path stay with the Node fallback below. `not path`
-# negates the union of its arguments, so /apiX is not /api and still reaches the
-# SPA.
-#
-# Static ownership reverts the same way, independently of the others:
-#   STATIC_UPSTREAM=app:4747 docker compose -p curved-prod \
-#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
-@static {
-	method GET HEAD
-	not path /api /api/* /webhooks/github
-}
-handle @static {
-	reverse_proxy {$STATIC_UPSTREAM:app-rs:4747}
-}
-
-# B0 default: Node owns every request the matchers above do not claim.
+# Default owner: the single app service answers everything that is not SSE.
 handle {
 	reverse_proxy {$APP_UPSTREAM:app:4747}
 }

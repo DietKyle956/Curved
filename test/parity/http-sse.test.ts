@@ -1,12 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  rustServerCommand,
-  startServer,
-  type ServerHandle,
-} from "./lib/command.ts";
+import { startServer, type ServerHandle } from "./lib/command.ts";
 import { resetParityDatabase, withParityDatabase } from "./lib/db.ts";
-import { checkJsonGolden, PARITY_UPDATE } from "./lib/golden.ts";
+import { checkJsonGolden } from "./lib/golden.ts";
 import {
   captureResponse,
   normalizeHeaders,
@@ -325,58 +321,21 @@ test("http sse parity", async () => {
         CURVED_UI_TOKEN: UI_TOKEN,
         COOKIE_SECURE: "false",
       };
-      const nodeServer = await startServer({ env: serverEnv });
-      let rustServer: ServerHandle | undefined;
+      const server = await startServer({ env: serverEnv });
       try {
-        if (!PARITY_UPDATE) {
-          rustServer = await startServer({
-            env: serverEnv,
-            command: rustServerCommand(),
-          });
-        }
+        const result = await runCases(server, database);
+        await assertAgainstGolden("rust", result.transcript);
 
-        // PARITY_UPDATE records the golden from the Node oracle only, so the
-        // Rust comparison is skipped while the native SSE route is landing.
-        const node = await runCases(nodeServer, database);
-        if (PARITY_UPDATE) {
-          await assertAgainstGolden("node", node.transcript);
-          return;
-        }
-        await assertAgainstGolden("node", node.transcript);
-
-        const rust = rustServer;
-        assert.ok(rust !== undefined, "the Rust server must be running");
-        const rustResult = await runCases(rust, database);
-        await assertAgainstGolden("rust", rustResult.transcript);
-
-        // Guard against a mis-selected run passing vacuously: the stream case
-        // must have read its frames from each server, not from a cached copy.
+        // Guard against a vacuous pass: the stream case must have read its
+        // two frames from the server under test, not from a cached copy.
         assert.equal(
-          node.streamBaseUrl,
-          nodeServer.baseUrl,
-          "node stream case did not hit the Node server",
+          result.streamBaseUrl,
+          server.baseUrl,
+          "stream case did not hit the Rust server",
         );
-        assert.equal(
-          rustResult.streamBaseUrl,
-          rust.baseUrl,
-          "rust stream case did not hit the Rust server",
-        );
-        assert.notEqual(
-          node.streamBaseUrl,
-          rustResult.streamBaseUrl,
-          "both stream cases hit the same server",
-        );
-        assert.equal(node.streamFrames, 2, "node stream case read two frames");
-        assert.equal(
-          rustResult.streamFrames,
-          2,
-          "rust stream case read two frames",
-        );
+        assert.equal(result.streamFrames, 2, "stream case read two frames");
       } finally {
-        if (rustServer !== undefined) {
-          await rustServer.close();
-        }
-        await nodeServer.close();
+        await server.close();
       }
     },
     { label: "http_sse" },

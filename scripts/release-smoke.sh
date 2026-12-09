@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Release gate: exercise deploy/release.sh end to end against stub binaries in a
 # throwaway PATH, so no Docker daemon, database, image build, or network is
-# touched. Covers deploy ordering, the pre-deploy backup (ordering before the
-# build and migrations, a published and verifiable set, and a failing backup
-# that changes nothing), migration failure isolation, internal healthcheck
+# touched. The stack is the single `app` service (plus db and caddy); every
+# recreate and stop names exactly one app service. Covers deploy ordering, the
+# pre-deploy backup
+# (ordering before the build and migrations, a published and verifiable set, and
+# a failing backup that changes nothing), the CURVED_GIT_SHA build argument, the
+# full-commit release state, migration failure isolation, internal healthcheck
 # failure isolation, first-release probe skip, probe failure on a later release,
 # a later passing release, the explicit probe skip, rollback, token secrecy, and
 # the no-teardown rule. It also covers the
@@ -37,6 +40,7 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 RELEASE="$ROOT_DIR/deploy/release.sh"
 COMPOSE_FILE="$ROOT_DIR/deploy/docker-compose.yml"
 SHORT="abc1234"
+FULL_SHA="abc1234def5678abc1234def5678abc1234def56"
 ROLLBACK_SHA="def5678"
 TOKEN="smoke-ui-token-9f2c4b7d1a6e"
 
@@ -71,6 +75,14 @@ set -euo pipefail
 case "$*" in
   "rev-parse --show-toplevel") printf '%s\n' "$STUB_REPO_DIR" ;;
   "rev-parse --short HEAD") printf '%s\n' "$STUB_SHORT_SHA" ;;
+  "rev-parse HEAD" | "rev-parse --verify HEAD" | "rev-parse --verify HEAD^{commit}")
+    printf '%s\n' "$STUB_FULL_SHA"
+    ;;
+  rev-parse*)
+    # A rollback tag that is not in the stub checkout: fail so the release
+    # falls back to the short sha recorded in the tag.
+    exit 1
+    ;;
 esac
 exit 0
 STUB
@@ -83,8 +95,8 @@ cat > "$STUB_DIR/docker" <<'STUB'
 # plus the Caddy CA extraction with deterministic bytes.
 set -uo pipefail
 line="$*"
-printf 'docker CURVED_IMAGE=%s %s\n' "${CURVED_IMAGE:-}" "$line" >> "$STUB_LOG/docker.log"
-printf 'docker CURVED_IMAGE=%s %s\n' "${CURVED_IMAGE:-}" "$line" >> "$STUB_LOG/order.log"
+printf 'docker CURVED_IMAGE=%s CURVED_GIT_SHA=%s %s\n' "${CURVED_IMAGE:-}" "${CURVED_GIT_SHA:-}" "$line" >> "$STUB_LOG/docker.log"
+printf 'docker CURVED_IMAGE=%s CURVED_GIT_SHA=%s %s\n' "${CURVED_IMAGE:-}" "${CURVED_GIT_SHA:-}" "$line" >> "$STUB_LOG/order.log"
 
 if [ -n "${SMOKE_DOCKER_FAIL:-}" ] && [[ "$line" == *"$SMOKE_DOCKER_FAIL"* ]]; then
   printf 'docker: simulated failure (%s)\n' "$SMOKE_DOCKER_FAIL" >&2
@@ -129,7 +141,7 @@ if [ "${1:-}" = "compose" ]; then
     *" exec -T caddy tar "*)
       printf 'SMOKE-CADDY-ARCHIVE-BYTES\n'
       ;;
-    *" exec -T app /curved healthcheck"* | *" exec -T app-rs /curved healthcheck"*)
+    *" exec -T app /curved healthcheck"*)
       : # a healthy process
       ;;
     *" exec -T caddy caddy reload"*)
@@ -204,6 +216,7 @@ chmod +x "$STUB_DIR/git" "$STUB_DIR/docker" "$STUB_DIR/curl" "$STUB_DIR/sleep"
 export PATH="$STUB_DIR:$PATH"
 export STUB_REPO_DIR="$TMP_DIR/repo"
 export STUB_SHORT_SHA="$SHORT"
+export STUB_FULL_SHA="$FULL_SHA"
 export RELEASE_PROBE_ATTEMPTS=3
 export RELEASE_PROBE_INTERVAL=0
 
@@ -303,7 +316,7 @@ require_line "build" " build app" "$D"
 build=$LINE
 require_line "migration run" "run --rm --no-deps -T app /curved migrate" "$D"
 migration=$LINE
-require_line "app up" "up -d --no-deps --wait --wait-timeout 600 app app-rs" "$D"
+require_line "app up" "up -d --no-deps --wait --wait-timeout 600 app" "$D"
 app_up=$LINE
 require_line "caddy up" "up -d --no-deps caddy" "$D"
 caddy_up=$LINE
@@ -311,8 +324,9 @@ require_line "caddy reload" "exec -T caddy caddy reload --config /etc/caddy/Cadd
 caddy_reload=$LINE
 require_line "app healthcheck" "exec -T app /curved healthcheck" "$D"
 healthcheck_app=$LINE
-require_line "app-rs healthcheck" "exec -T app-rs /curved healthcheck" "$D"
-healthcheck_rs=$LINE
+healthcheck_count=$(grep -cF -- 'exec -T app /curved healthcheck' "$D" || true)
+[ "$healthcheck_count" -eq 1 ] \
+  || fail "expected exactly one app healthcheck, saw $healthcheck_count"
 require_line "pre-deploy backup dump" "pg_dump" "$D"
 backup_dump=$LINE
 require_line "pre-deploy backup caddy check" "ps -q caddy" "$D"
@@ -330,17 +344,26 @@ assert_before "migrations precede the app recreation" "$migration" "$app_up"
 assert_before "the app recreation precedes the caddy start" "$app_up" "$caddy_up"
 assert_before "caddy starts before it reloads" "$caddy_up" "$caddy_reload"
 assert_before "the caddy reload precedes the app healthcheck" "$caddy_reload" "$healthcheck_app"
-assert_before "the app healthcheck precedes the app-rs healthcheck" "$healthcheck_app" "$healthcheck_rs"
-assert_before "both internal healthchecks precede curved:latest" "$healthcheck_rs" "$latest"
-pass "deploy order is db < backup < build < migrate < app up < reload/healthcheck < latest tag"
+assert_before "the app healthcheck precedes curved:latest" "$healthcheck_app" "$latest"
+assert_no_line "the app recreation names a single service" "app app" "$D"
+pass "deploy order is db < backup < build < migrate < app up < reload < one healthcheck < latest tag"
 
 build_line=$(grep -F -- ' build app' "$D" | head -n 1)
 case "$build_line" in
   *"CURVED_IMAGE=curved:$SHORT "*) ;;
   *) fail "the build does not target curved:$SHORT: $build_line" ;;
 esac
+case "$build_line" in
+  *"CURVED_GIT_SHA=$FULL_SHA "*) ;;
+  *"--build-arg CURVED_GIT_SHA=$FULL_SHA "*) ;;
+  *) fail "the build does not embed the full commit sha: $build_line" ;;
+esac
 [ "${#SHORT}" -eq 7 ] || fail "the fixture short sha is not seven characters"
-pass "the build targets curved:$SHORT"
+[ "${#FULL_SHA}" -eq 40 ] || fail "the fixture full sha is not forty characters"
+grep -qE '^[0-9a-f]{40}$' <<<"$FULL_SHA" || fail "the fixture full sha is not lowercase hex"
+grep -qF -- 'CURVED_GIT_SHA' "$COMPOSE_FILE" \
+  || fail "the compose file does not wire the CURVED_GIT_SHA build argument"
+pass "the build targets curved:$SHORT and embeds the full commit via CURVED_GIT_SHA"
 
 backup_link="$CURVED_BACKUP_DIR/pre-deploy/latest"
 [ -L "$backup_link" ] || fail "the happy release published no pre-deploy latest symlink"
@@ -373,9 +396,10 @@ tag_count=$(grep -cF -- 'tag curved:' "$D" || true)
 pass "only curved:$SHORT is tagged curved:latest, after the app is healthy"
 
 grep -q '^tag=curved:'"$SHORT"'$' "$STATE" || fail "state tag is not tag=curved:$SHORT"
-grep -q '^sha='"$SHORT"'$' "$STATE" || fail "state sha is not sha=$SHORT"
+grep -q '^sha='"$FULL_SHA"'$' "$STATE" || fail "state sha is not the full commit sha=$FULL_SHA"
+grep -qE '^sha=[0-9a-f]{40}$' "$STATE" || fail "state sha is not a full forty-character hex commit"
 grep -q '^at=.*Z$' "$STATE" || fail "state timestamp is not a UTC ISO-8601 value"
-pass "state records the released tag, sha, and UTC timestamp"
+pass "state records the released tag, the full 40-hex sha, and a UTC timestamp"
 
 require_line "probe header" "Authorization: Bearer $TOKEN" "$C"
 require_line "probe path" "https://release.test/api/projects" "$C"
@@ -420,7 +444,7 @@ out_contains "healthcheck failure" "the app healthcheck failed"
 D="$LOGDIR/docker.log"
 C="$LOGDIR/curl.log"
 require_line "migration ran" "run --rm --no-deps -T app /curved migrate" "$D"
-require_line "both app services were recreated" "up -d --no-deps --wait --wait-timeout 600 app app-rs" "$D"
+require_line "the app service was recreated" "up -d --no-deps --wait --wait-timeout 600 app" "$D"
 require_line "caddy reloaded before the healthcheck" "exec -T caddy caddy reload --config /etc/caddy/Caddyfile" "$D"
 require_line "healthcheck attempted" "exec -T app /curved healthcheck" "$D"
 assert_no_line "no latest tag after a failed healthcheck" "tag curved:" "$D"
@@ -546,7 +570,7 @@ require_line "public latest tag" "tag curved:$SHORT curved:latest" "$D"
 require_line "public probe path" "https://public.test/api/projects" "$C"
 assert_no_line "public probe keeps certificate verification on" " -k" "$C"
 grep -q '^tag=curved:'"$SHORT"'$' "$STATE" || fail "the public release did not write state"
-grep -q '^sha='"$SHORT"'$' "$STATE" || fail "the public release did not record the sha"
+grep -q '^sha='"$FULL_SHA"'$' "$STATE" || fail "the public release did not record the sha"
 pass "a public release passes the probe with a matching HSTS max-age"
 
 new_logdir public-nohsts
@@ -605,9 +629,9 @@ D="$LOGDIR/docker.log"
 C="$LOGDIR/curl.log"
 require_line "image inspect" "image inspect curved:$ROLLBACK_SHA" "$D"
 inspect_line=$LINE
-require_line "rollback image" "CURVED_IMAGE=curved:$ROLLBACK_SHA compose" "$D"
+require_line "rollback image" "CURVED_IMAGE=curved:$ROLLBACK_SHA CURVED_GIT_SHA=" "$D"
 rollback_image_line=$LINE
-require_line "rollback app up" "up -d --no-deps --wait app app-rs" "$D"
+require_line "rollback app up" "up -d --no-deps --wait app" "$D"
 rollback_app=$LINE
 require_line "rollback caddy up" "up -d --no-deps caddy" "$D"
 rollback_caddy=$LINE
@@ -619,9 +643,10 @@ assert_before "caddy starts before it reloads" "$rollback_caddy" "$rollback_relo
 assert_no_line "rollback runs no migrations" "/curved migrate" "$D"
 assert_no_line "rollback takes no pre-deploy backup" "pg_dump" "$D"
 assert_no_line "rollback does not move latest" "tag curved:" "$D"
+assert_no_line "rollback recreation names a single service" "app app" "$D"
 require_line "rollback probe header" "Authorization: Bearer $TOKEN" "$C"
 grep -q '^tag=curved:'"$ROLLBACK_SHA"'$' "$STATE" || fail "rollback state tag is wrong"
-grep -q '^sha='"$ROLLBACK_SHA"'$' "$STATE" || fail "rollback state sha is wrong"
+grep -qE '^sha='"$ROLLBACK_SHA"'[0-9a-f]*$' "$STATE" || fail "rollback state sha is not the rolled-back commit"
 out_contains "rollback warning" "restore the database"
 pass "rollback deploys the image, skips migrations and the backup, probes, and records the state"
 

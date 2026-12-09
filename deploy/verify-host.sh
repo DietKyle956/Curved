@@ -1042,8 +1042,9 @@ check_webhook() {
     return
   fi
   # The HMAC is computed inside the app container so the secret never reaches
-  # host argv or output.
-  sig=$(printf '%s' "$body" | docker compose -f "$compose_file" exec -T app node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const c=require("node:crypto");process.stdout.write("sha256="+c.createHmac("sha256",process.env.GITHUB_WEBHOOK_SECRET).update(d,"utf8").digest("hex"))})' 2>/dev/null) || sig=""
+  # host argv or output; `/curved hmac` reads the body on stdin and writes
+  # `sha256=<hex>`.
+  sig=$(printf '%s' "$body" | docker compose -f "$compose_file" exec -T app /curved hmac 2>/dev/null) || sig=""
   if [ -z "$sig" ]; then
     fail_list webhook "the app container produced no signature (is GITHUB_WEBHOOK_SECRET set in the app env?)"
     return

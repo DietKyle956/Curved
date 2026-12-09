@@ -12,7 +12,7 @@ DB_PORT="55432"
 DB_USER="curved"
 DB_NAME="curved"
 READY_TIMEOUT_SECONDS=60
-# Migrations run through the Rust CLI; the Node entry point is retired.
+# Migrations run through the Rust CLI at target/release/curved.
 CLI_BIN="${CURVED_CLI_BIN:-$ROOT_DIR/target/release/curved}"
 
 usage() {

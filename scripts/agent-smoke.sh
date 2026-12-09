@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Agent gate: exercise deploy/agent-tunnel.sh and deploy/agent-preflight.sh
 # against a stub ssh and a throwaway git fixture, so no Docker, database, or
-# network is touched beyond a loopback listener. Covers the 55432 refusal, the
-# strict SSH option set, the local/deployed parity comparison, the recovery
-# text, malformed and missing state, an unreadable state, the tunnel probe,
-# and the --dry-run paths that must not contact SSH.
+# network is touched beyond a loopback listener (python3 -m http.server or a
+# keep-open nc). Covers the 55432 refusal, the strict SSH option set, the
+# local/deployed parity comparison, the embedded `curved version` commit
+# check (match and mismatch), the recovery text, malformed and missing state,
+# an unreadable state, the tunnel probe, and the --dry-run paths that must not
+# contact SSH.
 #
 # Stub ssh knobs, set in the environment of a scenario:
 #   STUB_SSH_LOG   file the stub appends its argv to
 #   STUB_STATE     file whose contents the stub prints when argv contains cat
+#   STUB_VERSION   `curved version` output when argv runs /curved version
 #   STUB_SSH_EXIT  when set, the stub exits with this code instead
 #
 # Each assertion prints a PASS line; the first failure prints
@@ -59,20 +62,31 @@ STUB_SSH_LOG="$TMP_DIR/ssh.log"
 cat > "$STUB_DIR/ssh" <<'STUB'
 #!/usr/bin/env bash
 # Never touches the network. Logs argv and answers a `cat` request from the
-# state fixture, or exits with the requested code.
+# state fixture, or prints STUB_VERSION for a `/curved version` probe, or
+# exits with the requested code.
 printf '%s\n' "$*" >> "$STUB_SSH_LOG"
 if [ -n "${STUB_SSH_EXIT:-}" ]; then
   printf 'ssh: stub exiting %s\n' "$STUB_SSH_EXIT" >&2
   exit "$STUB_SSH_EXIT"
 fi
 has_cat=0
+has_version=0
+prev=""
 for arg in "$@"; do
-  if [ "$arg" = "cat" ]; then
-    has_cat=1
+  case "$arg" in
+    cat) has_cat=1 ;;
+    *"/curved version"*) has_version=1 ;;
+  esac
+  if [ "$prev" = /curved ] && [ "$arg" = version ]; then
+    has_version=1
   fi
+  prev=$arg
 done
 if [ "$has_cat" -eq 1 ] && [ -n "${STUB_STATE:-}" ] && [ -f "$STUB_STATE" ]; then
   cat -- "$STUB_STATE"
+fi
+if [ "$has_version" -eq 1 ]; then
+  printf '%s\n' "${STUB_VERSION:-}"
 fi
 exit 0
 STUB
@@ -92,6 +106,10 @@ git -C "$FIXTURE" -c user.name=smoke -c user.email=smoke@example.invalid \
 FIRST_FULL=$(git -C "$FIXTURE" rev-parse HEAD) || fail "could not resolve the fixture HEAD"
 FIRST_SHORT=$(git -C "$FIXTURE" rev-parse --short HEAD) \
   || fail "could not resolve the fixture short HEAD"
+# The image embeds the deployed commit; the stub reports it until a scenario
+# overrides STUB_VERSION.
+STUB_VERSION="0.1.0+$FIRST_SHORT"
+export STUB_VERSION
 
 RUN_OUT=""
 RUN_RC=0
@@ -190,49 +208,43 @@ pass "preflight fails when ssh cannot read the state"
 unset STUB_SSH_EXIT || true
 export STUB_STATE="$TMP_DIR/state-current"
 
-# --- Loopback listener fixture --------------------------------------------
-cat > "$TMP_DIR/port.js" <<'NODE'
-const net = require('node:net');
-const fs = require('node:fs');
-const mode = process.argv[2];
-const file = process.argv[3];
-if (mode === 'listen') {
-  const server = net.createServer((socket) => socket.end());
-  server.on('error', (err) => {
-    console.error(err.message);
-    process.exit(1);
-  });
-  server.listen(0, '127.0.0.1', () => {
-    fs.writeFileSync(file, String(server.address().port));
-  });
-  process.on('SIGTERM', () => server.close(() => process.exit(0)));
-} else {
-  const server = net.createServer();
-  server.on('error', (err) => {
-    console.error(err.message);
-    process.exit(1);
-  });
-  server.listen(0, '127.0.0.1', () => {
-    fs.writeFileSync(file, String(server.address().port));
-    server.close();
-  });
+# --- Loopback TCP fixtures (no Node) --------------------------------------
+# A failed loopback connect is the free-port probe. The live listener is
+# `python3 -m http.server` when available, else a keep-open nc; both are
+# host tools, so this gate never needs Node.
+port_is_open() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
-NODE
 
-wait_for_file() {
-  local file=$1 label=$2 tries=0
-  while [ ! -s "$file" ]; do
+wait_for_port() {
+  local port=$1 tries=0
+  while [ "$tries" -lt 200 ]; do
+    if port_is_open "$port"; then
+      return 0
+    fi
     tries=$((tries + 1))
-    [ "$tries" -lt 200 ] || fail "timed out waiting for $label"
     sleep 0.05
   done
+  return 1
 }
 
-FREE_PORT_FILE="$TMP_DIR/free.port"
-node "$TMP_DIR/port.js" free "$FREE_PORT_FILE" \
-  || fail "could not select a free loopback port"
-wait_for_file "$FREE_PORT_FILE" "a free port"
-FREE_PORT=$(cat "$FREE_PORT_FILE")
+pick_free_port() {
+  local port tries=0
+  while [ "$tries" -lt 200 ]; do
+    port=$(((RANDOM % 20000) + 40000))
+    tries=$((tries + 1))
+    case "$port" in
+      55432 | 55433) continue ;;
+    esac
+    if ! port_is_open "$port"; then
+      printf '%s\n' "$port"
+      return 0
+    fi
+  done
+  return 1
+}
+
+FREE_PORT=$(pick_free_port) || fail "could not select a free loopback port"
 case "$FREE_PORT" in
   '' | *[!0-9]*) fail "the free port fixture produced '$FREE_PORT'" ;;
 esac
@@ -241,6 +253,8 @@ esac
 
 # The current checkout HEAD is the second commit, so a passing state uses it.
 write_state "$SECOND_SHORT" "$STUB_STATE"
+STUB_VERSION="0.1.0+$SECOND_SHORT"
+export STUB_VERSION
 
 # --- Preflight --require-tunnel with no listener --------------------------
 run "$PREFLIGHT" --host host --checkout "$FIXTURE" --state-path "$STATE_PATH" \
@@ -251,15 +265,21 @@ out_has "deploy/agent-tunnel.sh" "preflight missing tunnel"
 pass "preflight --require-tunnel fails when nothing listens and names deploy/agent-tunnel.sh"
 
 # --- Preflight --require-tunnel against a real loopback listener ----------
-LISTENER_PORT_FILE="$TMP_DIR/listener.port"
-rm -f "$LISTENER_PORT_FILE"
-node "$TMP_DIR/port.js" listen "$LISTENER_PORT_FILE" &
-LISTENER_PID=$!
-wait_for_file "$LISTENER_PORT_FILE" "the loopback listener"
-LISTENER_PORT=$(cat "$LISTENER_PORT_FILE")
+LISTENER_PORT=$(pick_free_port) || fail "could not select a listener port"
 case "$LISTENER_PORT" in
   '' | *[!0-9]*) fail "the listener fixture produced '$LISTENER_PORT'" ;;
 esac
+if command -v python3 >/dev/null 2>&1; then
+  python3 -m http.server "$LISTENER_PORT" --bind 127.0.0.1 \
+    --directory "$TMP_DIR" >/dev/null 2>&1 &
+elif command -v nc >/dev/null 2>&1; then
+  nc -lk 127.0.0.1 "$LISTENER_PORT" >/dev/null 2>&1 &
+else
+  fail "no dependency-free TCP listener (python3 or nc) is available"
+fi
+LISTENER_PID=$!
+wait_for_port "$LISTENER_PORT" \
+  || fail "the loopback listener did not accept connections on 127.0.0.1:$LISTENER_PORT"
 
 run "$PREFLIGHT" --host host --checkout "$FIXTURE" --state-path "$STATE_PATH" \
   --require-tunnel --local-port "$LISTENER_PORT"
@@ -270,6 +290,32 @@ kill "$LISTENER_PID" 2>/dev/null || true
 wait "$LISTENER_PID" 2>/dev/null || true
 LISTENER_PID=""
 pass "preflight --require-tunnel passes against a live loopback listener"
+
+# --- Preflight embedded commit check --------------------------------------
+# The deployed state matches HEAD here, so only the image's embedded commit
+# differs: preflight must fail with the check-failed exit code (1).
+: > "$STUB_SSH_LOG"
+STUB_VERSION="0.1.0+$FIRST_SHORT"
+export STUB_VERSION
+run "$PREFLIGHT" --host host --checkout "$FIXTURE" --state-path "$STATE_PATH"
+[ "$RUN_RC" -eq 1 ] \
+  || fail "preflight exited $RUN_RC when the embedded commit differs, expected 1: $RUN_OUT"
+grep -qF -- 'exec -T app /curved version' "$STUB_SSH_LOG" \
+  || fail "preflight did not run /curved version in the app container"
+out_has "agent-preflight: error:" "preflight embedded mismatch"
+out_has "the running image was built from a different commit" "preflight embedded mismatch"
+pass "preflight fails when the image's embedded commit differs from the release state"
+
+STUB_VERSION="0.1.0+$SECOND_SHORT"
+export STUB_VERSION
+: > "$STUB_SSH_LOG"
+run "$PREFLIGHT" --host host --checkout "$FIXTURE" --state-path "$STATE_PATH"
+[ "$RUN_RC" -eq 0 ] \
+  || fail "preflight exited $RUN_RC when the embedded commit matches: $RUN_OUT"
+out_has "agent-preflight: ok" "preflight embedded match"
+grep -qF -- 'exec -T app /curved version' "$STUB_SSH_LOG" \
+  || fail "preflight did not run /curved version in the app container"
+pass "preflight passes when the image's embedded commit matches the release state"
 
 # --- Preflight refuses the local development port -------------------------
 run "$PREFLIGHT" --host host --local-port 55432

@@ -57,37 +57,6 @@ test("the repository follows the import-direction rules", async () => {
   assert.match(result.stdout, /architecture: ok/);
 });
 
-test("application code may not import an adapter", async () => {
-  await withFixture(
-    {
-      "src/application/bad.ts":
-        'import { createPorts } from "../adapters/postgres/ports.ts";\n',
-      "src/adapters/postgres/ports.ts":
-        "export const createPorts = () => ({});\n",
-    },
-    async (root) => {
-      const result = await runChecker(root);
-      assert.equal(result.code, 1);
-      assert.match(result.stderr, /application/);
-      assert.match(result.stderr, /src\/application\/bad\.ts/);
-    },
-  );
-});
-
-test("domain code may not import pg", async () => {
-  await withFixture(
-    {
-      "src/domain/bad.ts": 'import pg from "pg";\n',
-    },
-    async (root) => {
-      const result = await runChecker(root);
-      assert.equal(result.code, 1);
-      assert.match(result.stderr, /src\/domain\/bad\.ts/);
-      assert.match(result.stderr, /pg/);
-    },
-  );
-});
-
 test("web ui code may not import an adapter", async () => {
   await withFixture(
     {
@@ -99,6 +68,7 @@ test("web ui code may not import an adapter", async () => {
       const result = await runChecker(root);
       assert.equal(result.code, 1);
       assert.match(result.stderr, /web\/src\/ui\/bad\.ts/);
+      assert.match(result.stderr, /web-ui-layer/);
     },
   );
 });
@@ -119,7 +89,59 @@ test("web application code may not import an adapter", async () => {
   );
 });
 
-test("web domain code may not import any backend module", async () => {
+test("web adapter code may not import ui", async () => {
+  await withFixture(
+    {
+      "web/src/adapters/bad.ts":
+        'import { Button } from "../ui/button.tsx";\n',
+      "web/src/ui/button.tsx": "export const Button = () => null;\n",
+    },
+    async (root) => {
+      const result = await runChecker(root);
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, /web\/src\/adapters\/bad\.ts/);
+      assert.match(result.stderr, /web-adapter-layer/);
+    },
+  );
+});
+
+test("web domain code may not import react", async () => {
+  await withFixture(
+    {
+      "web/src/domain/bad.ts": 'import type { ReactNode } from "react";\n',
+    },
+    async (root) => {
+      const result = await runChecker(root);
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, /web\/src\/domain\/bad\.ts/);
+      assert.match(result.stderr, /web-domain-layer/);
+    },
+  );
+});
+
+test("web code may not import a module outside the web tree", async () => {
+  await withFixture(
+    {
+      "web/src/from-scripts.ts":
+        'import "../../scripts/check-docs.mjs";\n',
+      "web/src/from-test.ts": 'import "../../test/x.ts";\n',
+      "web/src/from-src.ts": 'import "../../src/x.ts";\n',
+    },
+    async (root) => {
+      const result = await runChecker(root);
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, /web\/src\/from-scripts\.ts/);
+      assert.match(result.stderr, /web\/src\/from-test\.ts/);
+      assert.match(result.stderr, /web\/src\/from-src\.ts/);
+      assert.equal(
+        (result.stderr.match(/web-backend-import/g) ?? []).length,
+        3,
+      );
+    },
+  );
+});
+
+test("web domain code may not import a backend module", async () => {
   await withFixture(
     {
       "web/src/domain/bad.ts":
@@ -129,21 +151,6 @@ test("web domain code may not import any backend module", async () => {
       const result = await runChecker(root);
       assert.equal(result.code, 1);
       assert.match(result.stderr, /web\/src\/domain\/bad\.ts/);
-      assert.match(result.stderr, /web-backend-import/);
-    },
-  );
-});
-
-test("web domain code may not import the backend project-key module either", async () => {
-  await withFixture(
-    {
-      "web/src/domain/bad-key.ts":
-        'import { PROJECT_KEY_PATTERN } from "../../../src/domain/keys.ts";\nexport const pattern = PROJECT_KEY_PATTERN;\n',
-    },
-    async (root) => {
-      const result = await runChecker(root);
-      assert.equal(result.code, 1);
-      assert.match(result.stderr, /web\/src\/domain\/bad-key\.ts/);
       assert.match(result.stderr, /web-backend-import/);
     },
   );
