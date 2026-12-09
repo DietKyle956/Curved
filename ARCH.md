@@ -67,6 +67,9 @@ so routing each whole resource is intentional. The engine is a stateless
 `curved_webauthn::Engine` implementing the `WebAuthnEngine` port: it generates
 the frozen options JSON and verifies Ed25519, ES256, RS256, and ML-DSA-44
 responses with `ed25519-dalek`, `p256`, `rsa`, `ml-dsa`, and `ciborium`.
+Registration accepts `none` and packed self-attestation (no `x5c` or
+`ecdaaKeyId`) and rejects every other format, because the options request
+attestation `none`.
 `webauthn-rs` is rejected because it requires a `Uuid` user id (which would
 change the frozen `user.id` `Y3VydmVkLWh1bWFu`), hardcodes
 `requireResidentKey(false)`, and serializes ceremony state (notably every

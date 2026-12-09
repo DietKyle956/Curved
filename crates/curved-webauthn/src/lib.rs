@@ -16,6 +16,11 @@
 //! responses are verified with the WebAuthn L2 checks the oracle relies on,
 //! using `ed25519-dalek`, `p256`, and `rsa` for signatures and `ciborium` for
 //! CBOR.
+//!
+//! Attestation support is deliberately narrow: registration options request
+//! `attestation: "none"`, so the verifier accepts the `none` format and packed
+//! self-attestation (`packed` with a `sig` and no `x5c` certificate chain).
+//! Every other format is rejected.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -29,6 +34,15 @@ use curved_domain::PasskeyDeviceType;
 use ed25519_dalek::Verifier as _;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+/// Relying-party display name presented by the authenticator.
+const RP_NAME: &str = "Curved";
+/// WebAuthn user handle name.
+const USER_NAME: &str = "curved";
+/// WebAuthn user display name.
+const USER_DISPLAY_NAME: &str = "Curved human";
+/// Base64url of `curved-human`, the frozen user handle the oracle sends.
+const USER_ID: &str = "Y3VydmVkLWh1bWFu";
 
 /// The real WebAuthn engine. It is stateless: every method derives everything
 /// it needs from the relying-party configuration, the supplied records, and
@@ -57,13 +71,13 @@ impl WebAuthnEngine for Engine {
         let options = json!({
             "challenge": challenge,
             "rp": {
-                "name": "Curved",
+                "name": RP_NAME,
                 "id": config.rp_id,
             },
             "user": {
-                "id": "Y3VydmVkLWh1bWFu",
-                "name": "curved",
-                "displayName": "Curved human",
+                "id": USER_ID,
+                "name": USER_NAME,
+                "displayName": USER_DISPLAY_NAME,
             },
             "pubKeyCredParams": [
                 { "alg": -48, "type": "public-key" },

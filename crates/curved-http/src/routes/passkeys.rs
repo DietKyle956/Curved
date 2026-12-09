@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::auth::serialize_session_cookie;
 use crate::body::{object_field, optional_string_field, read_json_body, string_field};
 use crate::error::{empty_response, json_response, route_not_found};
-use crate::routes::{RequestContext, decode_uri_component};
+use crate::routes::{ActorBody, RequestContext, SessionBody, decode_uri_component};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,18 +47,6 @@ struct PasskeysBody {
 #[derive(Serialize)]
 struct PasskeyBody {
     passkey: PasskeySummary,
-}
-
-#[derive(Serialize)]
-struct SessionBody {
-    actor: ActorBody,
-}
-
-#[derive(Serialize)]
-struct ActorBody {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    name: Option<String>,
 }
 
 pub async fn handle(ctx: &RequestContext<'_>) -> Option<AppResult<Response>> {
@@ -100,7 +88,7 @@ async fn handle_passkeys(ctx: &RequestContext<'_>) -> AppResult<Response> {
         return start_registration(ctx).await;
     }
     if ctx.action().is_none() && ctx.method() == Method::DELETE {
-        return delete(ctx).await;
+        return delete(ctx, key).await;
     }
     Ok(route_not_found())
 }
@@ -168,11 +156,8 @@ async fn register(ctx: &RequestContext<'_>) -> AppResult<Response> {
     ))
 }
 
-async fn delete(ctx: &RequestContext<'_>) -> AppResult<Response> {
+async fn delete(ctx: &RequestContext<'_>, raw: &str) -> AppResult<Response> {
     ctx.auth().await?.require_human()?;
-    let raw = ctx
-        .key()
-        .expect("the delete branch is only entered with a key segment");
     // Node's `decodeURIComponent` throws a `URIError` on a malformed escape,
     // which the outer handler renders as the fixed internal 500.
     let id = decode_uri_component(raw)

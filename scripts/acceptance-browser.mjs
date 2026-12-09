@@ -14,8 +14,8 @@
 // main: setup + projects | main, phase:"validate environment"@1565, phase:"sign in"@1615, phase:"check mobile board"@1621, phase:"archived project hidden from switcher"@1650, phase:"create project"@1745, phase:"edit project status"@1893, phase:"archive project for delete"@1991, phase:"delete project"@1999 | L1564-2015
 // main: project features | phase:"open seeded project overview"@2029, phase:"create throwaway project for feature cascade"@2171, phase:"delete project with feature"@2201, phase:"return to board"@2247 | L2016-2249
 // main: palette + issue | phase:"palette key search"@2255, phase:"close new issue dialog from new route"@2379, phase:"create issue"@2444, phase:"add block through relations dialog"@2575, phase:"remove blocker through relations dialog"@2625 | L2250-2667
-// main: realtime + passkeys | phase:"comment propagation"@2696, phase:"open parent from hierarchy"@2753, phase:"check spec detail"@2772, phase:"register passkey"@2830, phase:"passkey sign-in"@2890 | L2668-2937
-// entry point | line:"hard timeout after"@2944, line:"main().catch"@2947 | L2939-2949
+// main: realtime + passkeys | phase:"comment propagation"@2696, phase:"open parent from hierarchy"@2753, phase:"check spec detail"@2772, phase:"register passkey"@2830, phase:"passkey sign-in"@2890, phase:"delete passkey"@2903 | L2668-2982
+// entry point | line:"hard timeout after"@2989, line:"main().catch"@2992 | L2984-2994
 // Browser leg of the LAS-155 acceptance gate.
 //
 // A dependency-free Chromium driver over the DevTools Protocol. It signs in,
@@ -2897,6 +2897,50 @@ async function main() {
     `after passkey sign-in the page was at ${JSON.stringify(passkeyPath)}, expected the board at ${JSON.stringify(boardPath)}`,
   );
 
+  // Deletion is a real SPA path: the credential registered above is still on
+  // the account after sign-in, so the dialog must list it and remove it through
+  // the row's own button, leaving the empty state.
+  state.phase = "delete passkey";
+  await tabA.click(PASSKEYS_OPEN);
+  await tabA.waitFor(PASSKEY_ROW, 10_000);
+  const passkeyRowsBeforeDelete = await tabA.count(PASSKEY_ROW);
+  assert(
+    passkeyRowsBeforeDelete === 1,
+    `passkeys dialog listed ${passkeyRowsBeforeDelete} row(s) before delete, expected exactly 1`,
+  );
+  const removedPasskey = await tabA.evaluate(
+    `(() => {
+      const row = document.querySelector('[data-testid="passkey-row"]');
+      const button = row
+        ? Array.from(row.querySelectorAll("button")).find(
+            (candidate) => candidate.textContent.trim() === "Remove",
+          )
+        : null;
+      if (!button) {
+        return false;
+      }
+      button.click();
+      return true;
+    })()`,
+  );
+  assert(
+    removedPasskey === true,
+    "could not click the Remove button inside the passkey row",
+  );
+  await waitForSelectorGone(tabA, PASSKEY_ROW, 10_000);
+  const passkeyRowsAfterDelete = await tabA.count(PASSKEY_ROW);
+  assert(
+    passkeyRowsAfterDelete === 0,
+    `passkeys dialog still listed ${passkeyRowsAfterDelete} row(s) after delete, expected 0`,
+  );
+  const passkeyBodyAfterDelete = String(await tabA.bodyText());
+  assert(
+    !passkeyBodyAfterDelete.includes(passkeyNickname),
+    `after deleting the passkey the page still names ${JSON.stringify(passkeyNickname)}`,
+  );
+  await tabA.pressKey(ESCAPE_KEY);
+  await waitForSelectorGone(tabA, PASSKEYS_DIALOG, 5000);
+
   const summary = STATUSES.map((status) => `${status}=${counts.get(status)}`).join(
     " ",
   );
@@ -2932,6 +2976,7 @@ async function main() {
     `PASS browser: markdown rendered as elements end to end; project preview ${PROJECT_DESCRIPTION_PREVIEW} and overview ${PROJECT_DESCRIPTION_BODY} each showed an h1, "Bold" strong, https://example.com link and 2 list items; feature ${FEATURE_DESCRIPTION_BODY} showed strong ${JSON.stringify(featureDescriptionBody.strongs.join(", "))} and code ${JSON.stringify(featureDescriptionBody.codes.join(", "))}; issue ${ISSUE_DESCRIPTION_BODY} showed h2 "Task details", strong ${JSON.stringify(issueDescriptionBody.strongs.join(", "))} and code ${JSON.stringify(issueDescriptionBody.codes.join(", "))}; comment ${COMMENT_BODY} showed strong ${JSON.stringify(commentBodyStrongs.join(", "))}; both preview toggles round-tripped to write mode`,
     `PASS browser: passkey registered as ${JSON.stringify(passkeyNickname)} through virtual authenticator ${authenticatorId} (${passkeyRows} passkey row(s) in the dialog)`,
     `PASS browser: passkey sign-in reached the board at ${passkeyPath}`,
+    `PASS browser: passkey ${JSON.stringify(passkeyNickname)} removed through the dialog; 0 rows remain`,
   ];
   await success(lines);
 }

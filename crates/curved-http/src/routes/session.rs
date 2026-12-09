@@ -13,24 +13,11 @@ use curved_application::ports::SessionMethod;
 use curved_application::use_cases::sessions::{CreateSessionInput, create_session, delete_session};
 use curved_crypto::constant_time_equal;
 use curved_domain::{ErrorCode, ServiceError};
-use serde::Serialize;
 
 use crate::auth::{serialize_cleared_session_cookie, serialize_session_cookie};
 use crate::body::{optional_string_field, read_json_body};
 use crate::error::{empty_response, json_response, route_not_found};
-use crate::routes::RequestContext;
-
-#[derive(Serialize)]
-struct SessionBody {
-    actor: ActorBody,
-}
-
-#[derive(Serialize)]
-struct ActorBody {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    name: Option<String>,
-}
+use crate::routes::{ActorBody, RequestContext, SessionBody};
 
 pub async fn handle(ctx: &RequestContext<'_>) -> Option<AppResult<Response>> {
     if ctx.resource() != "session" {
