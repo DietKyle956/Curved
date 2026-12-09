@@ -29,6 +29,16 @@ struct TimelinePayload {
     children: Vec<IssueRef>,
 }
 
+fn timeline_payload(
+    timeline: curved_application::use_cases::issues::IssueTimeline,
+) -> TimelinePayload {
+    TimelinePayload {
+        issue: timeline.issue,
+        events: timeline.events,
+        children: timeline.children,
+    }
+}
+
 #[derive(Serialize)]
 struct ReadyQueuePayload {
     ready: Vec<Issue>,
@@ -159,11 +169,7 @@ pub async fn dispatch(
                 Some(agent.as_str()),
             )
             .await?;
-            Ok(TimelinePayload {
-                issue: timeline.issue,
-                events: timeline.events,
-                children: timeline.children,
-            })
+            Ok(timeline_payload(timeline))
         }),
         "comment" => tool!(
             validate::comment,
@@ -216,11 +222,7 @@ pub async fn dispatch(
                 Some(agent.as_str()),
             )
             .await?;
-            Ok(TimelinePayload {
-                issue: timeline.issue,
-                events: timeline.events,
-                children: timeline.children,
-            })
+            Ok(timeline_payload(timeline))
         }),
         "list_features" => tool!(validate::list_features, |input, agent| async move {
             // Reading features needs no actor, but the TypeScript handler still
