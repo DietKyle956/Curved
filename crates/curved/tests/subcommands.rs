@@ -113,13 +113,49 @@ fn hmac_rejects_arguments() {
 }
 
 #[test]
-fn reserved_subcommands_are_explicit_shells() {
-    // `serve` and `migrate` are implemented; `mcp` is still a typed shell.
-    let output = curved().arg("mcp").output().expect("run curved mcp");
+fn mcp_answers_initialize_and_exits_cleanly_on_stdin_eof() {
+    // `curved mcp` is a stdio server: one NDJSON initialize request in, one
+    // JSON response line out, then a clean exit on EOF. It must not print
+    // anything else on either stream.
+    let mut child = curved()
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn curved mcp");
 
-    assert_eq!(exit_code(&output), 1, "curved mcp exit code");
-    assert!(output.stdout.is_empty(), "curved mcp produced stdout");
-    assert_eq!(text(&output.stderr), "curved mcp: not implemented yet\n");
+    child
+        .stdin
+        .as_mut()
+        .expect("piped stdin")
+        .write_all(
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"curved-test\",\"version\":\"0.0.0\"}}}\n",
+        )
+        .expect("write initialize request");
+    drop(child.stdin.take());
+
+    let output = child.wait_with_output().expect("wait for curved mcp");
+
+    assert_eq!(exit_code(&output), 0, "curved mcp exit code");
+    assert_eq!(text(&output.stderr), "", "curved mcp stderr");
+
+    let stdout = text(&output.stdout);
+    let mut lines = stdout.lines();
+    let line = lines.next().expect("one initialize response line");
+    assert_eq!(lines.next(), None, "exactly one stdout line");
+
+    let response: serde_json::Value =
+        serde_json::from_str(line).expect("initialize response is JSON");
+    assert_eq!(response["jsonrpc"], "2.0");
+    assert_eq!(response["id"], 1);
+    assert_eq!(response["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(
+        response["result"]["capabilities"]["tools"]["listChanged"],
+        true
+    );
+    assert_eq!(response["result"]["serverInfo"]["name"], "curved");
+    assert_eq!(response["result"]["serverInfo"]["version"], "0.0.0");
 }
 
 #[test]
