@@ -99,6 +99,9 @@ async fn handle_api(state: AppState, parts: &Parts, body: Body) -> Response {
     // Node checks events, session, passkeys, me, projects (features nested),
     // issues, ready, then claims. Modules not in this slice return `None`, so
     // their paths keep the constant 404 without an auth lookup.
+    if let Some(result) = crate::sse::handle(&context).await {
+        return finish(result);
+    }
     if let Some(result) = routes::session::handle(&context).await {
         return finish(result);
     }

@@ -14,8 +14,9 @@ pub mod version;
 
 use std::sync::Arc;
 
-use curved_application::ports::{PortError, TokenCodec, WebAuthnEngine};
+use curved_application::ports::{EventHub, PortError, TokenCodec, WebAuthnEngine};
 use curved_postgres::bind::PgPorts;
+use curved_postgres::event_hub::PgEventHub;
 
 pub use cli::run_cli;
 pub use healthcheck::run_healthcheck;
@@ -29,6 +30,9 @@ pub use version::version_line;
 pub(crate) fn connect_ports(database_url: &str) -> Result<PgPorts, PortError> {
     let tokens = Arc::new(curved_crypto::Sha256TokenCodec::new()) as Arc<dyn TokenCodec>;
     let webauthn = Arc::new(curved_webauthn::UnavailableEngine) as Arc<dyn WebAuthnEngine>;
-    PgPorts::connect(database_url, tokens, None, webauthn)
+    // Construction opens no socket; the LISTEN connection starts on the first
+    // subscription, so CLI and MCP paths are unchanged.
+    let hub = Arc::new(PgEventHub::new(database_url)) as Arc<dyn EventHub>;
+    PgPorts::connect(database_url, tokens, Some(hub), webauthn)
         .map_err(|error| PortError::Backend(error.into()))
 }

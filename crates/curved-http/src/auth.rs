@@ -114,6 +114,20 @@ pub async fn resolve_actor(
         return Ok(AuthContext::agent(agent.name));
     }
 
+    resolve_session_actor(ports, headers).await
+}
+
+/// Resolves the identity from the session cookie only, never from
+/// `Authorization`.
+///
+/// `GET /api/events` uses this lane (`auth.ts:113-128`): a valid bearer is not
+/// enough, and a bearer-only request is the same `not_authenticated` 401 as a
+/// request with no credentials at all. The first `curved_session` cookie is
+/// hashed and matched against an unexpired session row.
+pub async fn resolve_session_actor(
+    ports: &dyn Ports,
+    headers: &HeaderMap,
+) -> AppResult<AuthContext> {
     let cookie_header = combined_header(headers, COOKIE);
     let Some(cookie) = first_cookie(cookie_header.as_deref(), SESSION_COOKIE_NAME) else {
         return Err(authentication_required());
