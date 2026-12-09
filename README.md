@@ -112,10 +112,13 @@ working               integration branch, Verify-gated
 ## How it works
 
 During the Rust transition the stack runs two backend processes over Postgres
-18 behind Caddy: the Node 26 `app` serving the JSON API, the SPA, the SSE stream,
-and the GitHub webhook, and the Rust `app-rs` running `/curved serve` with a
-healthcheck and no public route yet. The tree is layered: `src/domain/` holds
-pure rules, `src/application/` the SQL-free use cases and their ports,
+18 behind Caddy: the Node 26 `app` serving the routes outside the Rust slices,
+and the Rust `app-rs` running `/curved serve`, which serves the HTTP read,
+session, write, issue-write, and agent-flow slices plus `POST /webhooks/github`
+(Caddy sends the webhook to `WEBHOOK_UPSTREAM`, default `app-rs:4747`;
+`WEBHOOK_UPSTREAM=app:4747` reverts it until B11). The tree is layered:
+`src/domain/` holds pure rules, `src/application/` the SQL-free use cases and
+their ports,
 `src/adapters/` the HTTP, MCP, Postgres, and static boundaries, and
 `src/composition/` the entry points. Imports point inward, and `npm run check`
 fails when one does not. [ARCH.md](ARCH.md) is the contract.
