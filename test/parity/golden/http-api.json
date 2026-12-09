@@ -1025,6 +1025,181 @@
       "status": 404
     },
     {
+      "auth": "none",
+      "body": "{\n  \"available\": true,\n  \"otherDomain\": 0\n}\n",
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.available.public",
+      "method": "GET",
+      "path": "/api/passkeys/available",
+      "status": 200
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"passkeys\": [\n    {\n      \"id\": \"cred-1\",\n      \"nickname\": \"Phone\",\n      \"deviceType\": \"singleDevice\",\n      \"backedUp\": false,\n      \"rpId\": \"localhost\",\n      \"usable\": true,\n      \"createdAt\": \"<timestamp>\",\n      \"lastUsedAt\": null\n    }\n  ]\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.list.human",
+      "method": "GET",
+      "path": "/api/passkeys",
+      "status": 200
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"error\": {\n    \"code\": \"forbidden_transition\",\n    \"message\": \"this action is restricted to humans\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.list.agent",
+      "method": "GET",
+      "path": "/api/passkeys",
+      "status": 403
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_authenticated\",\n    \"message\": \"authentication required\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.list.unauth",
+      "method": "GET",
+      "path": "/api/passkeys",
+      "status": 401
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"challengeId\": \"<nonce>\",\n  \"options\": {\n    \"challenge\": \"<challenge>\",\n    \"rp\": {\n      \"name\": \"Curved\",\n      \"id\": \"localhost\"\n    },\n    \"user\": {\n      \"id\": \"Y3VydmVkLWh1bWFu\",\n      \"name\": \"curved\",\n      \"displayName\": \"Curved human\"\n    },\n    \"pubKeyCredParams\": [\n      {\n        \"alg\": -48,\n        \"type\": \"public-key\"\n      },\n      {\n        \"alg\": -8,\n        \"type\": \"public-key\"\n      },\n      {\n        \"alg\": -7,\n        \"type\": \"public-key\"\n      },\n      {\n        \"alg\": -257,\n        \"type\": \"public-key\"\n      }\n    ],\n    \"timeout\": 60000,\n    \"attestation\": \"none\",\n    \"excludeCredentials\": [\n      {\n        \"id\": \"cred-1\",\n        \"transports\": [\n          \"internal\"\n        ],\n        \"type\": \"public-key\"\n      }\n    ],\n    \"authenticatorSelection\": {\n      \"residentKey\": \"required\",\n      \"userVerification\": \"required\",\n      \"requireResidentKey\": true\n    },\n    \"extensions\": {\n      \"credProps\": true\n    },\n    \"hints\": []\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.options.human",
+      "method": "POST",
+      "path": "/api/passkeys/options",
+      "status": 200
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"error\": {\n    \"code\": \"forbidden_transition\",\n    \"message\": \"this action is restricted to humans\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.options.agent",
+      "method": "POST",
+      "path": "/api/passkeys/options",
+      "status": 403
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"validation\",\n    \"message\": \"passkey registration challenge is missing or expired\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.register.invalid-challenge",
+      "method": "POST",
+      "path": "/api/passkeys",
+      "status": 400
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"error\": {\n    \"code\": \"forbidden_transition\",\n    \"message\": \"this action is restricted to humans\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.register.agent",
+      "method": "POST",
+      "path": "/api/passkeys",
+      "status": 403
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"challengeId\": \"<nonce>\",\n  \"options\": {\n    \"rpId\": \"localhost\",\n    \"challenge\": \"<challenge>\",\n    \"allowCredentials\": [\n      {\n        \"id\": \"cred-1\",\n        \"transports\": [\n          \"internal\"\n        ],\n        \"type\": \"public-key\"\n      }\n    ],\n    \"timeout\": 60000,\n    \"userVerification\": \"required\",\n    \"hints\": [\n      \"client-device\"\n    ]\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.login-options.available",
+      "method": "POST",
+      "path": "/api/session/passkey/options",
+      "status": 200
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_authenticated\",\n    \"message\": \"passkey sign-in challenge is missing or expired\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.login.bad-assertion",
+      "method": "POST",
+      "path": "/api/session/passkey",
+      "status": 401
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"error\": {\n    \"code\": \"validation\",\n    \"message\": \"\\\"challengeId\\\" must be a string\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.login.missing-challenge-id",
+      "method": "POST",
+      "path": "/api/session/passkey",
+      "status": 400
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_authenticated\",\n    \"message\": \"passkey sign-in challenge is missing or expired\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.login.unknown-challenge",
+      "method": "POST",
+      "path": "/api/session/passkey",
+      "status": 401
+    },
+    {
+      "auth": "human-bearer",
+      "body": "",
+      "headers": {},
+      "id": "passkeys.delete.success",
+      "method": "DELETE",
+      "path": "/api/passkeys/cred-1",
+      "status": 204
+    },
+    {
+      "auth": "human-bearer",
+      "body": "{\n  \"error\": {\n    \"code\": \"not_found\",\n    \"message\": \"passkey not found\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.delete.unknown",
+      "method": "DELETE",
+      "path": "/api/passkeys/cred-missing",
+      "status": 404
+    },
+    {
+      "auth": "agent",
+      "body": "{\n  \"error\": {\n    \"code\": \"forbidden_transition\",\n    \"message\": \"this action is restricted to humans\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.delete.agent",
+      "method": "DELETE",
+      "path": "/api/passkeys/cred-1",
+      "status": 403
+    },
+    {
+      "auth": "none",
+      "body": "{\n  \"error\": {\n    \"code\": \"validation\",\n    \"message\": \"no passkey is registered for this domain\"\n  }\n}\n",
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "id": "passkeys.login-options.no-passkey",
+      "method": "POST",
+      "path": "/api/session/passkey/options",
+      "status": 400
+    },
+    {
       "auth": "human-cookie",
       "body": "",
       "headers": {

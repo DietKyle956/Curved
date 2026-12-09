@@ -67,7 +67,7 @@ Compose project `curved-prod`, with four services:
 
 Startup is health-gated in order: `db` healthy, then `app` and `app-rs`
 healthy, then `caddy`. At B1 the route snippet has a `@reads` GET matcher for
-`/api/me`, `/api/ready`, `/api/passkeys/available`, `/api/projects`,
+`/api/me`, `/api/ready`, `/api/projects`,
 `/api/projects/*`, `/api/issues`, and `/api/issues/*`, proxied to
 `READS_UPSTREAM` (default `app-rs:4747`); B2 adds a `@session` matcher for
 `POST` and `DELETE /api/session`, proxied to `SESSION_UPSTREAM` (default
@@ -100,10 +100,13 @@ belongs to the static slice); B9 adds an `@static` matcher for `GET` and `HEAD` 
 path outside `/api`, `/api/*`, and the exact `/webhooks/github`, proxied to
 `STATIC_UPSTREAM` (default `app-rs:4747`), so the SPA shell and assets are
 native while non-GET/HEAD methods and the API and webhook branches keep their
-owners; and a bare fallback is proxied to `APP_UPSTREAM` (Node), so
-the routes outside those matchers and the passkey routes other
-than availability, including the `/api/session/passkey*` routes until B10, stay
-on `app`. Only
+owners; B10 adds a `@passkeys` matcher for every method on `/api/passkeys` and
+`/api/passkeys/*` and a `@passkey_session` matcher for every method on
+`/api/session/passkey` and `/api/session/passkey/*`, both proxied to
+`PASSKEYS_UPSTREAM` (default `app-rs:4747`), so the passkey routes are native
+(the matchers precede `@reads` and `@session`, and the availability read no
+longer belongs to the read cluster); and a bare fallback is proxied to
+`APP_UPSTREAM` (Node), so the routes outside those matchers stay on `app`. Only
 Caddy faces the network, and Postgres is reachable only from
 loopback on the host. The development `docker-compose.yml` at the repository
 root is unchanged.
@@ -123,7 +126,7 @@ Fill `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `CURVED_UI_TOKEN`,
 `GITHUB_WEBHOOK_SECRET`, `CURVED_DOMAIN`, `ACME_EMAIL`, and
 `CURVED_HSTS_MAX_AGE`, and keep `COOKIE_SECURE=1` for the HTTPS stack. The file
 also carries optional host-port and image overrides, commented route-ownership
-upstream overrides (`READS_UPSTREAM` through `EVENTS_UPSTREAM`), and commented
+upstream overrides (`READS_UPSTREAM` through `PASSKEYS_UPSTREAM`), and commented
 `CURVED_WEBAUTHN_ORIGINS` and `CURVED_WEBAUTHN_RP_ID` overrides. Passkey origins
 default to `https://$CURVED_DOMAIN` and the RP ID to that hostname, so an
 existing `deploy/.env` needs no new key. The file is gitignored, so secrets stay
@@ -174,8 +177,8 @@ docker compose -f deploy/docker-compose.yml down
 `CURVED_UI_TOKEN` against `/api/projects`, so `healthy` means the API answers
 real requests, not merely that the port is open. `app-rs` reports healthy when
 `curved healthcheck` completes its Postgres ping and loopback listener check; it
-serves the Caddy read, session, write, issue write, agent-flow, and webhook
-matchers.
+serves the Caddy read, session, write, issue write, agent-flow, webhook, event,
+static, and passkey matchers.
 `logs -f app` follows the Node server and `logs -f app-rs` the Rust one; swap in
 `db` or `caddy` for the others. Compose sets `CURVED_REQUEST_LOG=1` on both app
 services, so each request logs one plain line, `<METHOD> <path-without-query>
@@ -190,9 +193,11 @@ the issue write matchers: `POST /api/issues`, `PATCH /api/issues/<key>`, `POST
 matchers: `POST` on `/api/issues/<key>/transition`, `/comments`, `/relations`,
 `/block`, and `/release`, `DELETE /api/issues/<key>/relations/<blocking>`, and
 `POST /api/claims/next` (default `app-rs:4747`), `WEBHOOK_UPSTREAM` the one
-that serves `POST /webhooks/github` (default `app-rs:4747`), and
+that serves `POST /webhooks/github` (default `app-rs:4747`),
 `EVENTS_UPSTREAM` the one that serves `GET /api/events` (default
-`app-rs:4747`). Pointing a write
+`app-rs:4747`), and `PASSKEYS_UPSTREAM` the one that serves every method on
+`/api/passkeys` and `/api/passkeys/*` plus `/api/session/passkey` and
+`/api/session/passkey/*` (default `app-rs:4747`). Pointing a write
 upstream back at Node reverts that slice without touching the snippet:
 
 ```sh
@@ -236,6 +241,19 @@ Only `GET` on the exact path moves with this knob; non-GET exact-path requests
 stay on the Node fallback. A `GET` or `HEAD` of `/api/events/` belongs to the
 static slice instead.
 
+Passkey ownership reverts independently of every other slice:
+
+```sh
+PASSKEYS_UPSTREAM=app:4747 docker compose -p curved-prod \
+  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+```
+
+Every method on `/api/passkeys` and `/api/passkeys/*` moves with this knob,
+together with `/api/session/passkey` and `/api/session/passkey/*`; the
+availability read is part of the same slice and no longer falls into the read
+cluster. `npm run acceptance -- --passkeys-node` (or
+`PASSKEYS_UPSTREAM=app:4747`) proves that direction.
+
 `READS_UPSTREAM=app:4747 scripts/compose-smoke.sh`
 proves the read rollback direction with the same assertions. Reverting a single
 snippet restores Node ownership with no data action. Postgres
@@ -260,7 +278,8 @@ over HTTPS: the SPA shell, the `308` redirect from HTTP to HTTPS, no HSTS while
 `CURVED_HSTS_MAX_AGE` is empty and `Strict-Transport-Security: max-age=31536000`
 after enabling it, a gzip-compressed JS asset, `401` then `200` on
 `/api/projects`, the `Secure` session cookie, project and issue creation,
-`/api/ready`, issue detail, `/api/issues`, an SSE `ready` frame plus an
+`/api/ready`, issue detail, `/api/issues`, the passkey availability, listing,
+options, completion, and deletion probes, an SSE `ready` frame plus an
 `issues_changed` frame for the project within 5s, `401` for an unsigned
 `POST /webhooks/github`, `404` for the trailing-slash `POST /webhooks/github/`
 and the non-POST `GET /webhooks/github` on the Node fallback, the
@@ -270,7 +289,12 @@ proves ownership from the request logs: `/api/me`, project detail, `/api/ready`,
 and issue detail appear only in the `READS_UPSTREAM` app's log (app-rs by
 default), `POST /webhooks/github 401` only in the `WEBHOOK_UPSTREAM` app's
 (app-rs by default), `GET /api/events` only in the `EVENTS_UPSTREAM` app's
-(app-rs by default), the trailing-slash and non-POST lines only in `app`'s,
+(app-rs by default), the passkey lines (`GET /api/passkeys/available 200`,
+`GET /api/passkeys 401`, `POST /api/passkeys/options 401`,
+`POST /api/passkeys 401`, `DELETE /api/passkeys/smoke-missing 401`,
+`POST /api/session/passkey/options 400`, and `POST /api/session/passkey 401`)
+only in the `PASSKEYS_UPSTREAM` app's (app-rs by default), the trailing-slash
+and non-POST lines only in `app`'s,
 and the direct owner probe only in `app-rs`'s. A webhook leg then points
 `WEBHOOK_UPSTREAM` at the other app, recreates Caddy, and proves the flipped
 owner logged the new line before restoring the configured owner; an event leg
@@ -571,8 +595,8 @@ SESSION_UPSTREAM=app:4747 docker compose -p curved-prod \
 
 Putting `SESSION_UPSTREAM=app:4747` in `deploy/.env` and rerunning the same `up`
 persists that rollback too, with the same re-read rule for `caddy`. Only `POST`
-and `DELETE /api/session` move with this knob; the passkey session routes
-(`/api/session/passkey*`) stay on Node until B10.
+and `DELETE /api/session` move with this knob; the passkey session routes move
+with `PASSKEYS_UPSTREAM` below.
 
 The B8 event stream flips the same way:
 
@@ -601,6 +625,21 @@ top-level `GET` and `HEAD` outside `/api`, `/api/*`, and the exact
 webhook branches keep their owners, and the revert needs no snippet edit.
 `npm run acceptance -- --static-node` (or `STATIC_UPSTREAM=app:4747`) proves
 that direction.
+
+The B10 passkey slice flips the same way:
+
+```sh
+PASSKEYS_UPSTREAM=app:4747 docker compose -p curved-prod \
+  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+```
+
+Putting `PASSKEYS_UPSTREAM=app:4747` in `deploy/.env` and rerunning the same `up`
+persists that rollback too, with the same re-read rule for `caddy`. Every method
+on `/api/passkeys` and `/api/passkeys/*` moves with this knob, as do
+`/api/session/passkey` and `/api/session/passkey/*`; the availability read is
+part of the slice, so it no longer follows `READS_UPSTREAM`.
+`npm run acceptance -- --passkeys-node` (or `PASSKEYS_UPSTREAM=app:4747`)
+proves that direction.
 
 A rollback also prints that a migration which is not backward compatible needs a
 database restore instead of an image rollback: the newer schema stays in place

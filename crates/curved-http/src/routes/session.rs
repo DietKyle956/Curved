@@ -1,10 +1,10 @@
 //! `POST /api/session` and `DELETE /api/session`: browser session login and
 //! logout, ported from the `session` branch of `handleApi`.
 //!
-//! A `key` segment is the constant 404 before any auth; `session/passkey` is
-//! the nested passkey branch and returns `None` so the dispatcher continues.
-//! Login reads and validates the JSON body before comparing the token, so a
-//! bad body is a 400 even without credentials. Logout authenticates first.
+//! A `key` segment is the constant 404 before any auth, except
+//! `session/passkey`, which is delegated to the passkey module. Login reads and
+//! validates the JSON body before comparing the token, so a bad body is a 400
+//! even without credentials. Logout authenticates first.
 
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
@@ -47,7 +47,7 @@ pub async fn handle(ctx: &RequestContext<'_>) -> Option<AppResult<Response>> {
         return Some(result);
     };
     if key == "passkey" {
-        return None;
+        return crate::routes::passkeys::handle_session(ctx).await;
     }
     Some(Ok(route_not_found()))
 }

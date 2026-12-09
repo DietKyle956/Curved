@@ -626,8 +626,9 @@ pub struct AuthenticationVerification {
     pub new_counter: i64,
 }
 
-/// The WebAuthn ceremony port. The adapter owns `webauthn-rs`; use cases only
-/// orchestrate challenge storage and session creation around it.
+/// The WebAuthn ceremony port. The adapter owns option generation and
+/// stateless response verification; use cases only orchestrate challenge
+/// storage and session creation around it.
 #[async_trait]
 pub trait WebAuthnEngine: Send + Sync {
     async fn registration_options(

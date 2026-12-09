@@ -19,7 +19,7 @@ pub mod session;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method};
 use curved_application::AppResult;
-use curved_application::ports::Store;
+use curved_application::ports::{Store, WebAuthnConfig};
 use percent_encoding::percent_decode_str;
 use std::sync::Mutex;
 use tokio::sync::OnceCell;
@@ -91,6 +91,11 @@ impl<'a> RequestContext<'a> {
     /// The configured UI token, compared against a login body's `token`.
     pub fn ui_token(&self) -> &str {
         self.state.ui_token.as_str()
+    }
+
+    /// The resolved WebAuthn RP ID and origins every ceremony validates with.
+    pub fn webauthn(&self) -> &WebAuthnConfig {
+        &self.state.webauthn
     }
 
     /// Whether the session cookie carries `Secure`.

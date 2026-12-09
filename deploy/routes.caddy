@@ -12,8 +12,8 @@
 #
 # B2: session create and logout are served by the Rust service. POST and DELETE
 # on exactly /api/session go to `SESSION_UPSTREAM`; the passkey session routes
-# (/api/session/passkey*) stay with the Node fallback until B10, as does every
-# other method on that path.
+# (/api/session/passkey*) belong to the B10 passkey slice below, and every
+# other method on the exact /api/session path stays with the Node fallback.
 #
 # B3: project and feature writes are served by the Rust service. POST on exactly
 # /api/projects, and POST, PATCH, and DELETE under /api/projects/*, go to
@@ -82,15 +82,39 @@ handle @events {
 	}
 }
 
+# B10: the passkey resource and both passkey session routes are served by the
+# Rust service for every method. The matcher claims the whole resource because
+# the Rust dispatcher owns the method and shape 404s, and it must precede
+# `@reads`, which would otherwise claim GET /api/passkeys/available. The
+# passkey session matcher precedes `@session` so the nested paths are
+# unambiguous; the exact-path session matcher below does not overlap it.
+#
+# Passkey ownership reverts the same way, independently of the others:
+#   PASSKEYS_UPSTREAM=app:4747 docker compose -p curved-prod \
+#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+@passkeys {
+	path /api/passkeys /api/passkeys/*
+}
+handle @passkeys {
+	reverse_proxy {$PASSKEYS_UPSTREAM:app-rs:4747}
+}
+
+@passkey_session {
+	path /api/session/passkey /api/session/passkey/*
+}
+handle @passkey_session {
+	reverse_proxy {$PASSKEYS_UPSTREAM:app-rs:4747}
+}
+
 @reads {
 	method GET
-	path /api/me /api/ready /api/passkeys/available /api/projects /api/projects/* /api/issues /api/issues/*
+	path /api/me /api/ready /api/projects /api/projects/* /api/issues /api/issues/*
 }
 handle @reads {
 	reverse_proxy {$READS_UPSTREAM:app-rs:4747}
 }
 
-# B2: create and logout only; /api/session/passkey* stays on the fallback.
+# B2: create and logout only; /api/session/passkey* belongs to B10 above.
 @session {
 	method POST DELETE
 	path /api/session

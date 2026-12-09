@@ -5,9 +5,10 @@
 # over TLS. Migrations run once through `/curved migrate` before either app
 # starts, and route ownership (the read paths, POST/DELETE /api/session, the
 # project/feature writes, the issue create/patch/label/unblock writes, the B5
-# agent flow, the B7 GitHub webhook, the B8 server-sent events, and the B9 SPA
-# shell and static assets) is read from the two services' request logs, with
-# webhook and event-stream upstream flip/recreate round trips. The gate then
+# agent flow, the B7 GitHub webhook, the B8 server-sent events, the B9 SPA
+# shell and static assets, and the B10 passkey routes) is read from the two
+# services' request logs, with webhook and event-stream upstream flip/recreate
+# round trips. The gate then
 # takes a nightly backup set through deploy/backup.sh and restores it through
 # deploy/restore.sh (Postgres into a drill database, Caddy in place).
 # The stack and its volumes are always removed; the smoke image is removed
@@ -245,6 +246,18 @@ case "$STATIC_UPSTREAM" in
   *) fail "STATIC_UPSTREAM=${STATIC_UPSTREAM} names neither app nor app-rs" ;;
 esac
 
+# The B10 passkey slice is a route-table switch: PASSKEYS_UPSTREAM names the app
+# that serves every method on /api/passkeys and /api/passkeys/* plus
+# /api/session/passkey and /api/session/passkey/*. It defaults to the Rust
+# service; the probes below produce one completed line per shape so the
+# ownership block can prove the configured direction.
+PASSKEYS_UPSTREAM="${PASSKEYS_UPSTREAM:-app-rs:4747}"
+case "$PASSKEYS_UPSTREAM" in
+  app|app:*) PASSKEYS_OWNER="app"; PASSKEYS_OTHER="app-rs" ;;
+  app-rs|app-rs:*) PASSKEYS_OWNER="app-rs"; PASSKEYS_OTHER="app" ;;
+  *) fail "PASSKEYS_UPSTREAM=${PASSKEYS_UPSTREAM} names neither app nor app-rs" ;;
+esac
+
 cat > "$ENV_FILE" <<EOF
 POSTGRES_USER=$POSTGRES_USER
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
@@ -267,6 +280,7 @@ AGENT_UPSTREAM=$AGENT_UPSTREAM
 WEBHOOK_UPSTREAM=$WEBHOOK_UPSTREAM
 EVENTS_UPSTREAM=$EVENTS_UPSTREAM
 STATIC_UPSTREAM=$STATIC_UPSTREAM
+PASSKEYS_UPSTREAM=$PASSKEYS_UPSTREAM
 EOF
 chmod 600 "$ENV_FILE"
 
@@ -425,6 +439,40 @@ if ! printf '%s' "$body" | grep -q '"projects"'; then
   fail "GET /api/projects body is missing the projects payload"
 fi
 printf 'compose-smoke: PASS session cookie authenticates GET /api/projects\n'
+
+# Passkeys are the B10 route-table slice. One completed request per shape (the
+# public availability read, the authenticated listing and registration, the
+# registration options, deletion, login options, and login completion) gives
+# the ownership block below a log line to attribute. Except for the public
+# availability read and login options, the probes are unauthenticated so they
+# are rejected before any challenge or credential state exists. Login options
+# is a 400 because the fresh database has no credential for this RP ID.
+status="$(tls_status "$base_url/api/passkeys/available" || true)"
+[ "$status" = "200" ] || fail "GET /api/passkeys/available returned ${status:-nothing} (expected 200)"
+
+status="$(tls_status "$base_url/api/passkeys" || true)"
+[ "$status" = "401" ] || fail "unauthenticated GET /api/passkeys returned ${status:-nothing} (expected 401)"
+
+status="$(tls_status -X POST -H 'content-type: application/json' \
+  --data-binary '{}' "$base_url/api/passkeys/options" || true)"
+[ "$status" = "401" ] || fail "unauthenticated POST /api/passkeys/options returned ${status:-nothing} (expected 401)"
+
+status="$(tls_status -X POST -H 'content-type: application/json' \
+  --data-binary '{}' "$base_url/api/passkeys" || true)"
+[ "$status" = "401" ] || fail "unauthenticated POST /api/passkeys returned ${status:-nothing} (expected 401)"
+
+status="$(tls_status -X DELETE "$base_url/api/passkeys/smoke-missing" || true)"
+[ "$status" = "401" ] || fail "unauthenticated DELETE /api/passkeys/smoke-missing returned ${status:-nothing} (expected 401)"
+
+status="$(tls_status -X POST -H 'content-type: application/json' \
+  --data-binary '{}' "$base_url/api/session/passkey/options" || true)"
+[ "$status" = "400" ] || fail "POST /api/session/passkey/options returned ${status:-nothing} (expected 400 with no registered passkey)"
+
+status="$(tls_status -X POST -H 'content-type: application/json' \
+  --data-binary '{"challengeId":"compose-smoke-missing","response":{}}' \
+  "$base_url/api/session/passkey" || true)"
+[ "$status" = "401" ] || fail "POST /api/session/passkey returned ${status:-nothing} (expected 401 for a missing challenge)"
+printf 'compose-smoke: PASS passkey availability, listing, options, completion, and deletion probes through Caddy\n'
 
 status="$(tls_curl -o "$TMP_DIR/project.json" -w '%{http_code}' -X POST \
   -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
@@ -669,13 +717,14 @@ printf 'compose-smoke: PASS GET /webhooks/github stays on the Node fallback (404
 
 # Both services log every served request as `<METHOD> <path> <status>` when
 # CURVED_REQUEST_LOG=1, so the log lines prove which process owns a route: the
-# read paths belong to READS_UPSTREAM's app, POST and DELETE /api/session
+# read paths belong to `READS_UPSTREAM`'s app, POST and DELETE /api/session
 # belong to SESSION_UPSTREAM's app, the project/feature writes belong to
 # WRITES_UPSTREAM's app, the issue create/patch/label writes belong to
 # ISSUES_UPSTREAM's app, the agent-flow issue actions and claim-next belong to
 # AGENT_UPSTREAM's app, the exact webhook path belongs to WEBHOOK_UPSTREAM's
 # app, the exact event-stream path belongs to EVENTS_UPSTREAM's app, the SPA
-# shell belongs to STATIC_UPSTREAM's app, the trailing-slash webhook probe
+# shell belongs to STATIC_UPSTREAM's app, the passkey shapes belong to
+# PASSKEYS_UPSTREAM's app, the trailing-slash webhook probe
 # stays on app, and a direct request to the Rust service must show up only in
 # app-rs.
 printf 'compose-smoke: checking request ownership between app and app-rs\n'
@@ -738,6 +787,10 @@ assert_static_owner() {
   assert_owner "$STATIC_OWNER" "$STATIC_OTHER" "$1"
 }
 
+assert_passkeys_owner() {
+  assert_owner "$PASSKEYS_OWNER" "$PASSKEYS_OTHER" "$1"
+}
+
 # Counts a request line in one service's log. The webhook and event-stream flip
 # legs use counts rather than presence: the same line already exists in the
 # other service's log from the default-owner assertion, so only an increase can
@@ -789,6 +842,20 @@ printf 'compose-smoke: PASS GET /api/me, /api/projects/SMK, /api/ready, and /api
 assert_session_owner 'POST /api/session 200'
 printf 'compose-smoke: PASS POST /api/session is served only by %s (SESSION_UPSTREAM)\n' \
   "$SESSION_OWNER"
+
+# The B10 passkey probes above are one completed line per route shape: the
+# public availability read, listing, registration options, registration
+# completion, deletion, login options, and login completion. Each must appear
+# in PASSKEYS_UPSTREAM's app and never the other.
+assert_passkeys_owner 'GET /api/passkeys/available 200'
+assert_passkeys_owner 'GET /api/passkeys 401'
+assert_passkeys_owner 'POST /api/passkeys/options 401'
+assert_passkeys_owner 'POST /api/passkeys 401'
+assert_passkeys_owner 'DELETE /api/passkeys/smoke-missing 401'
+assert_passkeys_owner 'POST /api/session/passkey/options 400'
+assert_passkeys_owner 'POST /api/session/passkey 401'
+printf 'compose-smoke: PASS passkey routes are served only by %s (PASSKEYS_UPSTREAM)\n' \
+  "$PASSKEYS_OWNER"
 
 # Every @writes family has one real request line from the project/feature write
 # block above: project create and edit, feature create and move, project delete.

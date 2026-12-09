@@ -35,6 +35,9 @@ const AGENT_FLOW_STEP =
 /** Golden step ids for the B7 GitHub webhook slice. */
 const WEBHOOK_STEP = /^webhook\./;
 
+/** Golden step ids for the B10 passkey slice. */
+const PASSKEY_STEP = /^passkeys\./;
+
 /** The exact signature header value Node and Rust both verify. */
 function githubSignature(rawBody: string): string {
   const digest = createHmac("sha256", WEBHOOK_SECRET)
@@ -81,6 +84,14 @@ interface ProjectResponse {
 
 interface ProjectListResponse {
   projects: { key: string }[];
+}
+
+interface PasskeyListResponse {
+  passkeys: { id: string; usable: boolean }[];
+}
+
+interface PasskeyOptionsResponse {
+  challengeId: string;
 }
 
 interface RawCall {
@@ -174,17 +185,29 @@ function isAgentFlowRequest(method: string, target: string): boolean {
  * in the read cluster (B1), POST/DELETE on exactly `/api/session` (B2), a
  * POST/PATCH/DELETE on exactly `/api/projects` or under `/api/projects/` (B3),
  * one of the four issue writes (B4), an agent-flow issue action or claim (B5),
- * or a POST on exactly `/webhooks/github` (B7). Everything else in the frozen
- * dialogue still goes to Node, including non-POST methods on the webhook path
- * and the trailing-slash `/webhooks/github/` form, mirroring the POST-only
- * `@webhook` matcher. Keep this list in sync with the `@reads`, `@session`,
- * `@writes`, `@issue_create`, `@issue_patch`, `@issue_actions`,
- * `@agent_flow`, `@agent_flow_delete`, `@claims`, and `@webhook` matchers in
- * `deploy/routes.caddy`. The Rust handler's own non-POST contract is covered
- * by `crates/curved/tests/http_webhook.rs`, not this harness.
+ * a POST on exactly `/webhooks/github` (B7), or any request on `/api/passkeys`,
+ * `/api/passkeys/...`, `/api/session/passkey`, or `/api/session/passkey/...`
+ * (B10). Everything else in the frozen dialogue still goes to Node, including
+ * non-POST methods on the webhook path and the trailing-slash
+ * `/webhooks/github/` form, mirroring the POST-only `@webhook` matcher. Keep
+ * this list in sync with the `@reads`, `@session`, `@writes`, `@issue_create`,
+ * `@issue_patch`, `@issue_actions`, `@agent_flow`, `@agent_flow_delete`,
+ * `@claims`, `@webhook`, `@passkeys`, and `@passkey_session` matchers in
+ * `deploy/routes.caddy`. The Rust handler's own non-POST webhook contract is
+ * covered by `crates/curved/tests/http_webhook.rs`, not this harness.
  */
 function isRustRequest(method: string, target: string): boolean {
   const path = target.split("?", 1)[0] ?? target;
+  // The B10 matchers are path-only, so every method on the passkey paths is
+  // Rust-owned; the handlers themselves answer the method/segment 404s.
+  if (
+    path === "/api/passkeys" ||
+    path.startsWith("/api/passkeys/") ||
+    path === "/api/session/passkey" ||
+    path.startsWith("/api/session/passkey/")
+  ) {
+    return true;
+  }
   if (path === "/api/session") {
     return method === "POST" || method === "DELETE";
   }
@@ -192,7 +215,6 @@ function isRustRequest(method: string, target: string): boolean {
     return (
       path === "/api/me" ||
       path === "/api/ready" ||
-      path === "/api/passkeys/available" ||
       path === "/api/projects" ||
       path.startsWith("/api/projects/") ||
       path === "/api/issues" ||
@@ -217,8 +239,8 @@ function isRustRequest(method: string, target: string): boolean {
 interface ScenarioOptions {
   /**
    * Routes all native slices (reads, session, project, issue writes, the agent
-   * flow, and the GitHub webhook POST deliveries) to Rust; the non-POST
-   * webhook route-404 remains a Node request, as in deployment.
+   * flow, the GitHub webhook POST deliveries, and the passkey routes) to Rust;
+   * the non-POST webhook route-404 remains a Node request, as in deployment.
    */
   rustOwned: boolean;
 }
@@ -269,6 +291,19 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
         status: "todo",
         priority: 3,
       });
+      // One current-domain credential backs the passkey list, the login
+      // options allowlist, and the successful delete. Its public key is never
+      // used: the dialogue covers deterministic flows only, no real ceremony.
+      await ports.passkeys.create({
+        id: "cred-1",
+        publicKey: new Uint8Array([1, 2, 3]),
+        counter: 0,
+        transports: ["internal"],
+        deviceType: "singleDevice",
+        backedUp: false,
+        nickname: "Phone",
+        rpId: "localhost",
+      });
     } finally {
       await seedDb.close();
     }
@@ -296,6 +331,7 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
       let agentFlowRequests = 0;
       let webhookRequests = 0;
       let webhookNodeRequests = 0;
+      let passkeyRequests = 0;
 
       function authHeaders(lane: AuthLane): Record<string, string> {
         switch (lane) {
@@ -336,6 +372,9 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
           }
           if (AGENT_FLOW_STEP.test(id)) {
             agentFlowRequests += 1;
+          }
+          if (PASSKEY_STEP.test(id)) {
+            passkeyRequests += 1;
           }
         }
         const response = await fetch(`${target.baseUrl}${path}`, {
@@ -1456,6 +1495,183 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
         );
       }
 
+      // Passkey slice (B10). The seeded credential is current-domain, so the
+      // availability flag is true, login options allowlist it, and the
+      // successful delete below removes it. The deterministic rejection lanes
+      // (no real WebAuthn ceremony) are the byte shapes both owners must
+      // reproduce; the final options call proves the domain filter.
+      const availability = await call(
+        "passkeys.available.public",
+        "GET",
+        "/api/passkeys/available",
+        "none",
+        undefined,
+        200,
+      );
+      assert.equal(
+        availability.headers["cache-control"],
+        "no-store",
+        "availability must not be cached",
+      );
+      const listedPasskeys = await call(
+        "passkeys.list.human",
+        "GET",
+        "/api/passkeys",
+        "human-bearer",
+        undefined,
+        200,
+      );
+      const listedPasskeyBody = JSON.parse(
+        listedPasskeys.body,
+      ) as PasskeyListResponse;
+      assert.deepEqual(
+        listedPasskeyBody.passkeys.map((passkey) => passkey.id),
+        ["cred-1"],
+        "the seeded credential must be listed",
+      );
+      assert.equal(
+        listedPasskeyBody.passkeys[0]?.usable,
+        true,
+        "a current-domain credential must be usable",
+      );
+      await call(
+        "passkeys.list.agent",
+        "GET",
+        "/api/passkeys",
+        "agent",
+        undefined,
+        403,
+        "forbidden_transition",
+      );
+      await call(
+        "passkeys.list.unauth",
+        "GET",
+        "/api/passkeys",
+        "none",
+        undefined,
+        401,
+        "not_authenticated",
+      );
+      const registrationOptions = await call(
+        "passkeys.options.human",
+        "POST",
+        "/api/passkeys/options",
+        "human-bearer",
+        undefined,
+        200,
+      );
+      assert.equal(
+        typeof (JSON.parse(registrationOptions.body) as PasskeyOptionsResponse)
+          .challengeId,
+        "string",
+        "registration options must carry a challenge id",
+      );
+      await call(
+        "passkeys.options.agent",
+        "POST",
+        "/api/passkeys/options",
+        "agent",
+        undefined,
+        403,
+        "forbidden_transition",
+      );
+      await call(
+        "passkeys.register.invalid-challenge",
+        "POST",
+        "/api/passkeys",
+        "human-bearer",
+        { challengeId: "unknown-challenge", response: {} },
+        400,
+        "validation",
+      );
+      await call(
+        "passkeys.register.agent",
+        "POST",
+        "/api/passkeys",
+        "agent",
+        { challengeId: "unknown-challenge", response: {} },
+        403,
+        "forbidden_transition",
+      );
+      const loginOptions = await call(
+        "passkeys.login-options.available",
+        "POST",
+        "/api/session/passkey/options",
+        "none",
+        undefined,
+        200,
+      );
+      const loginOptionsBody = JSON.parse(
+        loginOptions.body,
+      ) as PasskeyOptionsResponse;
+      assert.equal(
+        typeof loginOptionsBody.challengeId,
+        "string",
+        "login options must carry a challenge id",
+      );
+      await call(
+        "passkeys.login.bad-assertion",
+        "POST",
+        "/api/session/passkey",
+        "none",
+        { challengeId: loginOptionsBody.challengeId, response: { id: "cred-1" } },
+        401,
+        "not_authenticated",
+      );
+      await call(
+        "passkeys.login.missing-challenge-id",
+        "POST",
+        "/api/session/passkey",
+        "none",
+        { response: {} },
+        400,
+        "validation",
+      );
+      await call(
+        "passkeys.login.unknown-challenge",
+        "POST",
+        "/api/session/passkey",
+        "none",
+        { challengeId: "unknown-challenge", response: { id: "cred-1" } },
+        401,
+        "not_authenticated",
+      );
+      await call(
+        "passkeys.delete.success",
+        "DELETE",
+        "/api/passkeys/cred-1",
+        "human-bearer",
+        undefined,
+        204,
+      );
+      await call(
+        "passkeys.delete.unknown",
+        "DELETE",
+        "/api/passkeys/cred-missing",
+        "human-bearer",
+        undefined,
+        404,
+        "not_found",
+      );
+      await call(
+        "passkeys.delete.agent",
+        "DELETE",
+        "/api/passkeys/cred-1",
+        "agent",
+        undefined,
+        403,
+        "forbidden_transition",
+      );
+      await call(
+        "passkeys.login-options.no-passkey",
+        "POST",
+        "/api/session/passkey/options",
+        "none",
+        undefined,
+        400,
+        "validation",
+      );
+
       // Session teardown: logout clears the cookie and revokes the row, so the
       // same cookie is rejected afterwards.
       const logout = await rawCall(
@@ -1531,6 +1747,18 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
             (step) => step.method !== "POST" && step.path === "/webhooks/github",
           ).length,
           "the non-POST webhook route 404 must stay on the Node fallback",
+        );
+        const passkeySteps = steps.filter((step) =>
+          PASSKEY_STEP.test(step.id),
+        );
+        assert.ok(
+          passkeySteps.length > 0,
+          "the dialogue must record at least one passkey request",
+        );
+        assert.equal(
+          passkeyRequests,
+          passkeySteps.length,
+          "every B10 passkey request in the dialogue must be served by Rust",
         );
       }
       await checkJsonGolden("http-api.json", { requests: steps });
