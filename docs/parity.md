@@ -10,13 +10,20 @@ directly.
 The CLI corpus was recorded from the Node CLI before the Phase A cutover retired
 it, and is now frozen reference data replayed against the Rust `curved` binary.
 The MCP corpus is now recorded from the Rust implementation (`curved mcp`) and
-replayed against it; the HTTP corpus is still generated from Node while that
-seam remains Node, but is also replayed with the B1 read cluster, the B2
-session slice, the B3 project and feature write slice, the B4 issue write slice,
-the B5 agent flow (issue transition, comments, relations, block, release, and
-claim-next), and the B7 GitHub webhook (signed deliveries served by Rust, with
-the trailing-slash and non-POST forms staying on Node, see
-[Mixed-owner replay](#mixed-owner-replay)). The SSE stream has a separate
+replayed against it; the HTTP corpus is still generated from Node, so the
+goldens stay Node-recorded, but is also replayed with the B1 read cluster, the
+B2 session slice, the B3 project and feature write slice, the B4 issue write
+slice, the B5 agent flow (issue transition, comments, relations, block, release,
+and claim-next), and the B7 GitHub webhook (signed deliveries served by Rust,
+with the non-POST exact path and the trailing-slash `POST` staying on Node; a
+`GET`/`HEAD` of the trailing-slash form belongs to the B9 static slice, see
+[Mixed-owner replay](#mixed-owner-replay)). The B9 static SPA is served
+natively for top-level `GET`/`HEAD` outside the API and webhook branches;
+`http-edge.test.ts` records the static cases from Node into `http-edge.json`
+and then replays the same requests against the real `curved serve` through
+`CURVED_WEB_DIST`, first with the fixture build and then with a missing dist,
+so the Rust-owned responses must match the frozen golden exactly. The
+binary-level contract is also pinned by `crates/curved/tests/http_static.rs`. The SSE stream has a separate
 differential: `http-sse.test.ts` records `GET /api/events` from Node into
 `http-sse.json` and replays the identical dialogue against Rust in normal mode,
 see [SSE differential](#sse-differential). Goldens are reviewed like code and
@@ -30,7 +37,7 @@ The harness records four kinds of evidence.
 |---|---|---|
 | CLI transcripts | `runCli` in `test/parity/lib/command.ts` spawns the Rust `curved` binary (default `target/release/curved`, selected by `CURVED_CLI_BIN`) with a fixed argv list, a throwaway `DATABASE_URL`, and a seeded agent token | argv, exit code, and normalized stdout and stderr, stored as exact strings; human output is byte-for-byte after `normalizeRawText` replaces only timestamps, tokens, and session cookies, while `--json` stdout is parsed through `normalizeJsonText` (object and array order preserved, two-space indent, trailing newline) and the resulting string is compared exactly, so field-order changes fail |
 | MCP NDJSON | `runMcp` writes JSON-RPC lines to stdio, ends stdin, and splits stdout back into lines | one session record per scenario: the exact input lines, one canonical output line per response, normalized stderr, and the exit code; dynamic values are replaced; only the `tools/list` response has its keys, including the envelope, sorted recursively because that order is not semantic, every other line keeps its order, tool result text payloads keep their order, and error text is byte-for-byte |
-| HTTP fixtures | the `http` API cases use `startServer` to run the real server on a reserved loopback port, plus a second Rust server for the mixed-owner replay; the `http` edge cases call `createApp` in-process against a temporary `web/dist`, and `captureResponse` records each response in both | request id, method, path, and auth lane plus status, allowlisted response headers, and the normalized JSON or text body, in request order |
+| HTTP fixtures | the `http` API cases use `startServer` to run the real server on a reserved loopback port, plus a second Rust server for the mixed-owner replay; the `http` edge cases call `createApp` in-process against a temporary `web/dist`, and `captureResponse` records each response. The B9 static cases are shared between the Node capture and a second `http edge static golden from rust` test that starts the real `curved serve` with `CURVED_WEB_DIST` pointing at the same fixture dist, then at a missing dist path; `crates/curved/tests/http_static.rs` pins the same contract at the binary level | request id, method, path, and auth lane plus status, allowlisted response headers, and the normalized JSON or text body, in request order |
 | SSE transcript | `http-sse.test.ts` starts the Node oracle and, outside `PARITY_UPDATE=1`, the Rust server on the same throwaway database, signs in with the UI token, seeds a project and an issue through the HTTP API, and reads the stream with a local frame reader instead of `captureResponse` | case id, status, and allowlisted headers plus either the normalized JSON body or the exact `\n\n`-delimited frames, in case order: the two cookie-only 401s, the non-GET and trailing-slash 404s, the exact stream headers, the `ready` frame, and the `issues_changed` frame carrying the bare project id |
 
 The golden classes are the guard. The dual-database differential retired with
@@ -91,8 +98,11 @@ escapes the golden root.
   CLI corpus through the Rust binary, the MCP corpus through the Rust `curved
   mcp` process, the HTTP corpus through Node, the HTTP read, session,
   project/feature write, issue write, agent-flow, and GitHub webhook slices
-  through the mixed-owner replay, and the SSE differential through both the
+  through the mixed-owner replay, the static SPA cases through the
+  `http-edge.test.ts` Rust replay, and the SSE differential through both the
   Node oracle and the Rust server. This is the gate; it never rewrites a file.
+  The native static adapter is also gated separately by
+  `crates/curved/tests/http_static.rs` under `cargo test`.
 - `npm run parity:generate` sets `PARITY_UPDATE=1` for the same run and
   regenerates the HTTP goldens (including `http-sse.json`) from the Node oracle
   and the MCP golden from the Rust implementation; the mixed-owner replay and
@@ -179,10 +189,12 @@ oracle alone.
   and DELETE shapes.
 - The B7 GitHub webhook slice follows the same rule: `POST /webhooks/github` is
   Rust-owned by the `@webhook` matcher on the exact path, which routes to
-  `WEBHOOK_UPSTREAM` (default `app-rs:4747`); the trailing-slash form
-  `/webhooks/github/` stays on Node because the matcher is an exact path match,
-  the non-POST form stays on Node too, because the matcher is method-scoped;
-  Rust's own non-POST route 404 is covered directly in
+  `WEBHOOK_UPSTREAM` (default `app-rs:4747`); the mixed-owner replay keeps the
+  trailing-slash `/webhooks/github/` and the non-POST form on Node because it
+  models only the API matchers, while the deployed table gives a `GET`/`HEAD` of
+  the trailing-slash form to the B9 static slice and keeps its `POST` on Node.
+  The non-POST exact path stays on Node too, because the webhook matcher is
+  method-scoped; Rust's own non-POST route 404 is covered directly in
   `crates/curved/tests/http_webhook.rs`, and `--webhook-node` (or
   `WEBHOOK_UPSTREAM=app:4747`) reverts the slice to the Node fallback. The
   dialogue sends an unsigned and a wrong-signature delivery (401), a correctly
@@ -206,22 +218,30 @@ oracle alone.
   webhook dialogue from the Node oracle like every other HTTP step, and the
   mixed-owner replay only changes which server answers.
 
-The B1, B2, B3, B4, B5, and B7 edges themselves are proven outside the parity
-harness, because the goldens describe responses, not which process answered. The
-mixed-owner acceptance stack (`scripts/acceptance.mjs`) starts Node, `app-rs`,
-and the pinned Caddy image with `deploy/routes.caddy` and sends every HTTP leg
-through Caddy, with the read paths, the POST/DELETE session routes, the project
-and feature writes, the issue create/patch/label/unblock writes, the B5 agent
-flow, and the B7 GitHub webhook on `app-rs` by default. `scripts/acceptance.sh`
+The static slice is not part of that mixed dialogue: its Node-recorded cases are
+replayed against the real Rust server in `http-edge.test.ts` (`http edge static
+golden from rust`), and its route ownership plus rollback direction are proven
+by the acceptance stack below.
+
+The B1, B2, B3, B4, B5, B7, B8, and B9 edges themselves are proven outside the
+parity harness, because the goldens describe responses, not which process
+answered. The mixed-owner acceptance stack (`scripts/acceptance.mjs`) starts
+Node, `app-rs`, and the pinned Caddy image with `deploy/routes.caddy` and sends
+every HTTP leg through Caddy, with the read paths, the POST/DELETE session
+routes, the project and feature writes, the issue create/patch/label/unblock
+writes, the B5 agent flow, the B7 GitHub webhook, the B8 event stream, and the
+B9 SPA shell and static assets on `app-rs` by default. `scripts/acceptance.sh`
 runs the gate once per matcher direction by default: the caller's flags (the
 default route table), then `--session-node --skip-browser`, then
 `--writes-node --skip-browser`, then `--issues-node --skip-browser`, then
 `--agent-node --skip-browser`, then `--webhook-node --skip-browser`, then
+`--events-node --skip-browser`, then `--static-node --skip-browser`, then
 `--reads-node --skip-browser`, so each matcher's rollback direction is checked
 in on its own; passing `--reads-node`, `--session-node`, `--writes-node`,
-`--issues-node`, `--agent-node`, `--webhook-node`, `READS_UPSTREAM`,
-`SESSION_UPSTREAM`, `WRITES_UPSTREAM`, `ISSUES_UPSTREAM`, `AGENT_UPSTREAM`, or
-`WEBHOOK_UPSTREAM` selects a single direction.
+`--issues-node`, `--agent-node`, `--webhook-node`, `--events-node`,
+`--static-node`, `READS_UPSTREAM`, `SESSION_UPSTREAM`, `WRITES_UPSTREAM`,
+`ISSUES_UPSTREAM`, `AGENT_UPSTREAM`, `WEBHOOK_UPSTREAM`, `EVENTS_UPSTREAM`, or
+`STATIC_UPSTREAM` selects a single direction.
 Ownership is asserted from the per-process request log, not from a header: with
 `CURVED_REQUEST_LOG=1` each app prints `<METHOD> <path> <status>`, and for every
 read family in the matcher (`/api/me`, project detail, features, issue list,
@@ -232,9 +252,12 @@ the agent 403, the illegal 409, and the malformed-number 404), the issue
 write families' create, PATCH (including the agent 403), label set/clear
 (including the agent 403), and unblock success/400 families, the agent-flow
 families' transition, comment, relation add/remove, block, release, and
-claim-next lines, and the webhook families' signed 200 and unsigned 401 lines
+claim-next lines, the webhook families' signed 200 and unsigned 401 lines
 on `/webhooks/github` (owned by `app-rs` by default, `app` under
-`--webhook-node`) while the non-POST `GET /webhooks/github 404` and the
+`--webhook-node`), the event-stream `GET /api/events 401` probe line (owned by
+`app-rs` by default, `app` under `--events-node`), and the static `GET / 200`
+line (owned by `app-rs` by default, `app` under `--static-node`) while the
+non-POST `GET /webhooks/github 404` and the
 trailing-slash `POST /webhooks/github/ 404` stay in `app`, the gate requires
 the exact line in the owning app's log within 5s and never in the other's, plus
 a direct probe to the Rust port that appears only in `app-rs`'s log. The
@@ -253,7 +276,8 @@ and `POST /api/issues/SMK-1/labels 200`, the agent-flow lines
 `POST /api/issues/SMK-1/block 403`, `POST /api/issues/SMK-1/release 403`, and
 `POST /api/claims/next 403` probes, the webhook leg's
 `POST /webhooks/github 200` and `POST /webhooks/github 401` lines in `app-rs`
-plus the trailing-slash `POST /webhooks/github/ 404` in `app`, and the direct
+plus the trailing-slash `POST /webhooks/github/ 404` in `app`, the static
+`GET / 200` line in the `STATIC_UPSTREAM` owner only, and the direct
 owner probe only in `app-rs`.
 
 ## SSE differential
@@ -371,7 +395,7 @@ another build without changing test code:
 | `CURVED_CLI_BIN`, `CURVED_CLI_ARGS` | the CLI binary and its leading argv | `target/release/curved` and empty argv |
 | `CURVED_MCP_BIN`, `CURVED_MCP_ARGS` | the MCP stdio binary and its leading argv | `target/release/curved` and `["mcp"]` |
 | `CURVED_SERVER_BIN`, `CURVED_SERVER_ARGS` | the HTTP server binary and its leading argv | `node` and `src/composition/server.ts` |
-| `CURVED_RS_BIN`, `CURVED_RS_ARGS` | the Rust server used by the mixed-owner replay and the SSE differential, and its leading argv | `CURVED_CLI_BIN` (default `target/release/curved`) and `serve` |
+| `CURVED_RS_BIN`, `CURVED_RS_ARGS` | the Rust server used by the mixed-owner replay, the static replay, and the SSE differential, and its leading argv | `CURVED_CLI_BIN` (default `target/release/curved`) and `serve` |
 
 The `*_ARGS` values accept a JSON array of strings or a whitespace-separated
 list; an empty value falls back to the default argv. Unset `CURVED_CLI_ARGS`
@@ -380,9 +404,9 @@ means empty leading argv, the Rust binary's calling convention, so
 argument. The MCP selector now defaults to the Rust binary (`["mcp"]`); set
 `CURVED_MCP_BIN=node` and `CURVED_MCP_ARGS='["src/composition/mcp.ts"]'` to
 replay against the legacy Node oracle until CRV-50 retires it. The Node server
-selector stays on its Node default until the Phase B slices that port it; the
-mixed-owner replay and the SSE differential always start the Rust server through
-`CURVED_RS_BIN`/`CURVED_RS_ARGS`. Child
+selector stays on its Node default for the Node-recorded corpus; the
+mixed-owner replay, the static replay, and the SSE differential always start
+the Rust server through `CURVED_RS_BIN`/`CURVED_RS_ARGS`. Child
 processes receive a minimal environment (process basics plus `DATABASE_URL`, the
 Curved tokens and WebAuthn settings, and caller overrides), and `PORT` is never
 inherited because the server helper reserves its own loopback port.
@@ -391,9 +415,10 @@ inherited because the server helper reserves its own loopback port.
 
 `.github/workflows/verify.yml` runs a `Parity` job on every push and pull
 request to `working` and `main`, with the same Postgres 18 service and
-`DATABASE_URL` / `TEST_DATABASE_URL` as the `Verify` job. It installs, builds the
-Rust CLI (`cargo build --release --locked --package curved`), builds `web/dist`,
-and runs `npm run parity` with `CURVED_CLI_BIN` pointing at
+`DATABASE_URL` / `TEST_DATABASE_URL` as the `Verify` job. It installs, builds
+`web/dist`, builds the Rust CLI with
+`cargo build --release --locked --package curved` (the release build embeds that
+tree), and runs `npm run parity` with `CURVED_CLI_BIN` pointing at
 `target/release/curved`; `deploy` needs both jobs, so a red replay stops a
 promotion merge before it reaches the host. `working` branch protection requires
 both `Verify` and `Parity` (see `scripts/configure-github.sh`).

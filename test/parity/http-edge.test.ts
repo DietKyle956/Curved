@@ -11,8 +11,13 @@ import { createPorts } from "../../src/adapters/postgres/ports.ts";
 import { createAgent } from "../../src/application/agents.ts";
 import { createIssue, getIssue } from "../../src/application/issues.ts";
 import { createProject } from "../../src/application/projects.ts";
+import {
+  rustServerCommand,
+  withServer,
+  type ServerHandle,
+} from "./lib/command.ts";
 import { resetParityDatabase, withParityDatabase } from "./lib/db.ts";
-import { checkJsonGolden } from "./lib/golden.ts";
+import { checkJsonGolden, readJsonGolden } from "./lib/golden.ts";
 import {
   captureResponse,
   normalizeHeaders,
@@ -56,6 +61,189 @@ async function capture(
     },
     response,
   };
+}
+
+/**
+ * One static SPA request, shared by the Node oracle and the Rust replay so
+ * both drive the server with identical targets, methods, and captions.
+ */
+interface StaticCase {
+  id: string;
+  description: string;
+  path: string;
+  init?: RequestInit;
+  /** Targets the app built with a missing dist instead of the fixture dist. */
+  missingDist?: boolean;
+}
+
+/**
+ * The static SPA golden cases in capture order: the fixture build, cache
+ * rules, fallback, traversal rejection, a non-GET path, and a missing build.
+ */
+const STATIC_REQUESTS: readonly StaticCase[] = [
+  {
+    id: "static.index",
+    description: "GET / serves index.html with no-cache",
+    path: "/",
+  },
+  {
+    id: "static.head-index",
+    description: "HEAD / serves the index headers without a body",
+    path: "/",
+    init: { method: "HEAD" },
+  },
+  {
+    id: "static.asset",
+    description: "GET /assets/app-abc123.js serves the immutable asset",
+    path: "/assets/app-abc123.js",
+  },
+  {
+    id: "static.missing-asset-fallback",
+    description: "GET a missing asset falls back to index.html",
+    path: "/assets/missing.js",
+  },
+  {
+    id: "static.client-route",
+    description: "GET a client route falls back to index.html",
+    path: "/projects/TAC",
+  },
+  {
+    id: "static.apix-route",
+    description: "GET /apiX is not the API prefix and falls back to index.html",
+    path: "/apiX",
+  },
+  {
+    id: "static.traversal-dotdot",
+    description: "GET an encoded dot-dot traversal returns plain-text 404",
+    path: "/%2e%2e%2fpackage.json",
+  },
+  {
+    id: "static.traversal-null",
+    description: "GET a path containing an encoded NUL returns plain-text 404",
+    path: "/assets/app%00.js",
+  },
+  {
+    id: "static.traversal-backslash",
+    description: "GET a path containing an encoded backslash returns plain-text 404",
+    path: "/assets/app%5C.js",
+  },
+  {
+    id: "static.non-get",
+    description: "POST / returns the JSON route not found body",
+    path: "/",
+    init: { method: "POST" },
+  },
+  {
+    id: "static.missing-dist",
+    description: "GET / with no built dist returns 503 text with no-store",
+    path: "/",
+    missingDist: true,
+  },
+];
+
+/** Creates the fixture dist shared by the Node oracle and the Rust replay. */
+async function createStaticFixture(): Promise<string> {
+  const dist = await mkdtemp(join(tmpdir(), "curved-parity-http-edge-"));
+  await mkdir(join(dist, "assets"));
+  await writeFile(
+    join(dist, "index.html"),
+    "<!doctype html><html><body>curved parity shell</body></html>",
+  );
+  await writeFile(
+    join(dist, "assets", "app-abc123.js"),
+    "console.log('parity');",
+  );
+  return dist;
+}
+
+/** Captures the shared static requests through the in-process Node app. */
+async function captureStaticCases(
+  app: App,
+  missingDistApp: App,
+): Promise<EdgeCase[]> {
+  const entries: EdgeCase[] = [];
+  for (const spec of STATIC_REQUESTS) {
+    const target = spec.missingDist === true ? missingDistApp : app;
+    const { entry } = await capture(
+      target,
+      spec.id,
+      spec.description,
+      spec.path,
+      spec.init,
+    );
+    entries.push(entry);
+  }
+  return entries;
+}
+
+/** Sends one shared static request to a running server and captures it. */
+async function captureStaticFromServer(
+  server: ServerHandle,
+  spec: StaticCase,
+): Promise<EdgeCase> {
+  const response = await fetch(new URL(spec.path, server.baseUrl), spec.init);
+  const captured = await captureResponse(response);
+  return {
+    id: spec.id,
+    description: spec.description,
+    status: captured.status,
+    headers: captured.headers,
+    body: (spec.init?.method ?? "GET") === "HEAD" ? "" : captured.body,
+  };
+}
+
+/** The cache split and body rules the static golden freezes. */
+function assertStaticInvariants(entries: EdgeCase[]): void {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+
+  const index = byId.get("static.index");
+  assert.ok(index, "static.index missing");
+  assert.equal(index.status, 200);
+  assert.equal(index.headers["cache-control"], "no-cache");
+
+  const head = byId.get("static.head-index");
+  assert.ok(head, "static.head-index missing");
+  assert.equal(head.status, 200);
+  assert.equal(head.headers["cache-control"], "no-cache");
+  assert.equal(head.body, "");
+
+  const asset = byId.get("static.asset");
+  assert.ok(asset, "static.asset missing");
+  assert.equal(asset.status, 200);
+  assert.equal(
+    asset.headers["cache-control"],
+    "public, max-age=31536000, immutable",
+  );
+
+  for (const id of [
+    "static.missing-asset-fallback",
+    "static.client-route",
+    "static.apix-route",
+  ]) {
+    const entry = byId.get(id);
+    assert.ok(entry, `${id} missing`);
+    assert.equal(entry.status, 200);
+    assert.equal(entry.headers["cache-control"], "no-cache");
+  }
+
+  for (const id of [
+    "static.traversal-dotdot",
+    "static.traversal-null",
+    "static.traversal-backslash",
+  ]) {
+    const entry = byId.get(id);
+    assert.ok(entry, `${id} missing`);
+    assert.equal(entry.status, 404);
+    assert.equal(entry.headers["content-type"], "text/plain; charset=utf-8");
+  }
+
+  const nonGet = byId.get("static.non-get");
+  assert.ok(nonGet, "static.non-get missing");
+  assert.equal(nonGet.status, 404);
+  assert.equal(
+    nonGet.headers["content-type"],
+    "application/json; charset=utf-8",
+  );
 }
 
 async function captureJson<T>(
@@ -170,16 +358,7 @@ function pullRequestPayload(
 }
 
 test("http edge golden", async () => {
-  const dist = await mkdtemp(join(tmpdir(), "curved-parity-http-edge-"));
-  await mkdir(join(dist, "assets"));
-  await writeFile(
-    join(dist, "index.html"),
-    "<!doctype html><html><body>curved parity shell</body></html>",
-  );
-  await writeFile(
-    join(dist, "assets", "app-abc123.js"),
-    "console.log('parity');",
-  );
+  const dist = await createStaticFixture();
 
   try {
     await withParityDatabase(
@@ -778,131 +957,11 @@ test("http edge golden", async () => {
           );
 
           // Static files: the fixture build, cache rules, fallback, traversal
-          // rejection, a non-GET path, and a missing build.
+          // rejection, a non-GET path, and a missing build. The request list
+          // is shared with the Rust replay below.
           await resetParityDatabase(database);
 
-          cases.push(
-            (
-              await capture(
-                app,
-                "static.index",
-                "GET / serves index.html with no-cache",
-                "/",
-              )
-            ).entry,
-          );
-
-          cases.push(
-            (
-              await capture(
-                app,
-                "static.head-index",
-                "HEAD / serves the index headers without a body",
-                "/",
-                { method: "HEAD" },
-              )
-            ).entry,
-          );
-
-          cases.push(
-            (
-              await capture(
-                app,
-                "static.asset",
-                "GET /assets/app-abc123.js serves the immutable asset",
-                "/assets/app-abc123.js",
-              )
-            ).entry,
-          );
-
-          cases.push(
-            (
-              await capture(
-                app,
-                "static.missing-asset-fallback",
-                "GET a missing asset falls back to index.html",
-                "/assets/missing.js",
-              )
-            ).entry,
-          );
-
-          cases.push(
-            (
-              await capture(
-                app,
-                "static.client-route",
-                "GET a client route falls back to index.html",
-                "/projects/TAC",
-              )
-            ).entry,
-          );
-
-          cases.push(
-            (
-              await capture(
-                app,
-                "static.apix-route",
-                "GET /apiX is not the API prefix and falls back to index.html",
-                "/apiX",
-              )
-            ).entry,
-          );
-
-          cases.push(
-            (
-              await capture(
-                app,
-                "static.traversal-dotdot",
-                "GET an encoded dot-dot traversal returns plain-text 404",
-                "/%2e%2e%2fpackage.json",
-              )
-            ).entry,
-          );
-
-          cases.push(
-            (
-              await capture(
-                app,
-                "static.traversal-null",
-                "GET a path containing an encoded NUL returns plain-text 404",
-                "/assets/app%00.js",
-              )
-            ).entry,
-          );
-
-          cases.push(
-            (
-              await capture(
-                app,
-                "static.traversal-backslash",
-                "GET a path containing an encoded backslash returns plain-text 404",
-                "/assets/app%5C.js",
-              )
-            ).entry,
-          );
-
-          cases.push(
-            (
-              await capture(
-                app,
-                "static.non-get",
-                "POST / returns the JSON route not found body",
-                "/",
-                { method: "POST" },
-              )
-            ).entry,
-          );
-
-          cases.push(
-            (
-              await capture(
-                missingDistApp,
-                "static.missing-dist",
-                "GET / with no built dist returns 503 text with no-store",
-                "/",
-              )
-            ).entry,
-          );
+          cases.push(...(await captureStaticCases(app, missingDistApp)));
 
           // Path shape: unknown routes stay 404 before auth, methods are 404
           // not 405, trailing segments differ by action, and HEAD has no body.
@@ -1066,6 +1125,90 @@ test("http edge golden", async () => {
         }
       },
       { label: "http edge" },
+    );
+  } finally {
+    await rm(dist, { recursive: true, force: true });
+  }
+});
+
+/**
+ * Replays the shared static requests against the real Rust server: first with
+ * `CURVED_WEB_DIST` pointing at the fixture build, then at the same missing
+ * dist path the Node app used. The Rust-owned results must match the frozen
+ * golden exactly, so this fails if static serving stays Node-only.
+ */
+test("http edge static golden from rust", async () => {
+  const dist = await createStaticFixture();
+  const fixtureRequests = STATIC_REQUESTS.filter(
+    (spec) => spec.missingDist !== true,
+  );
+  const missingDistSpec = STATIC_REQUESTS.find(
+    (spec) => spec.id === "static.missing-dist",
+  );
+  assert.ok(
+    missingDistSpec,
+    "static.missing-dist missing from the request list",
+  );
+
+  try {
+    await withParityDatabase(
+      async (database) => {
+        const serverEnv = {
+          DATABASE_URL: database.url,
+          CURVED_UI_TOKEN: UI_TOKEN,
+          GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
+          COOKIE_SECURE: "false",
+        };
+        const golden = await readJsonGolden<EdgeCase[]>("http-edge.json");
+        const expectedById = new Map(
+          golden.map((entry) => [entry.id, entry]),
+        );
+        const expectedFor = (spec: StaticCase): EdgeCase => {
+          const entry = expectedById.get(spec.id);
+          assert.ok(entry, `golden http-edge.json has no case ${spec.id}`);
+          return entry;
+        };
+
+        await withServer(
+          {
+            command: rustServerCommand(),
+            env: { ...serverEnv, CURVED_WEB_DIST: dist },
+          },
+          async (server) => {
+            const actual: EdgeCase[] = [];
+            for (const spec of fixtureRequests) {
+              actual.push(await captureStaticFromServer(server, spec));
+            }
+            assert.deepEqual(actual, fixtureRequests.map(expectedFor));
+            assertStaticInvariants(actual);
+          },
+        );
+
+        await withServer(
+          {
+            command: rustServerCommand(),
+            env: {
+              ...serverEnv,
+              CURVED_WEB_DIST: join(dist, "missing-dist"),
+            },
+          },
+          async (server) => {
+            const actual = await captureStaticFromServer(
+              server,
+              missingDistSpec,
+            );
+            assert.deepEqual(actual, expectedFor(missingDistSpec));
+            assert.equal(actual.status, 503);
+            assert.equal(actual.headers["cache-control"], "no-store");
+            assert.equal(
+              actual.headers["content-type"],
+              "text/plain; charset=utf-8",
+            );
+            assert.match(actual.body, /The web UI is not built/);
+          },
+        );
+      },
+      { label: "http edge static" },
     );
   } finally {
     await rm(dist, { recursive: true, force: true });

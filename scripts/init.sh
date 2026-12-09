@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Baseline runner for curved: main guard setup, install, rust build, database,
-# check, build. scripts/clean-state.sh runs this with --no-install; the rust
-# build and database steps still run.
+# Baseline runner for curved: main guard setup, install, web plus rust build,
+# database, check, build. scripts/clean-state.sh runs this with --no-install;
+# the web/rust build and database steps still run.
 
 set -euo pipefail
 
 PROJECT_NAME="curved"
 INSTALL_CMD="npm install"
-RUST_BUILD_CMD="cargo build --workspace --release --locked"
+# The release binary embeds `web/dist`, so the web app must be built first.
+RUST_BUILD_CMD="npm run build:web && cargo build --workspace --release --locked"
 DATABASE_CMD="bash scripts/db.sh"
 CHECK_CMD="npm run check"
 BUILD_CMD="npm run build"
@@ -48,12 +49,14 @@ Usage:
                                           runs every non-browser leg.
 
 Before the steps, it points core.hooksPath at .githooks. Steps run in order:
-install, rust build, database, check, build. The rust build and database steps
-run even with --no-install, since only dependency installation is skipped. The
-database step migrates through the Rust CLI at target/release/curved, which the
-rust build step produces. The start command boots the mixed stack: the Node app
-and the Rust `app-rs` process behind a plain-HTTP Caddy that imports
-deploy/routes.caddy; `npm start` alone starts only the Node HTTP server.
+install, rust build, database, check, build. The rust build step builds the web
+app into web/dist first, because the release binary embeds it, then builds the
+workspace. The rust build and database steps run even with --no-install, since
+only dependency installation is skipped. The database step migrates through the
+Rust CLI at target/release/curved, which the rust build step produces. The
+start command boots the mixed stack: the Node app and the Rust `app-rs` process
+behind a plain-HTTP Caddy that imports deploy/routes.caddy; `npm start` alone
+starts only the Node HTTP server.
 
 Options:
   --no-install   Skip dependency installation (used by scripts/clean-state.sh).

@@ -60,6 +60,8 @@ pub struct ServerOptions {
     pub ui_token: String,
     pub cookie_secure: Option<String>,
     pub webhook_secret: Option<String>,
+    /// Directory the SPA is served from; `CURVED_WEB_DIST` when set.
+    pub web_dist: Option<PathBuf>,
 }
 
 impl Default for ServerOptions {
@@ -68,6 +70,7 @@ impl Default for ServerOptions {
             ui_token: UI_TOKEN.to_owned(),
             cookie_secure: None,
             webhook_secret: None,
+            web_dist: None,
         }
     }
 }
@@ -105,6 +108,9 @@ impl Server {
         }
         if let Some(value) = &options.webhook_secret {
             command.env("GITHUB_WEBHOOK_SECRET", value);
+        }
+        if let Some(value) = &options.web_dist {
+            command.env("CURVED_WEB_DIST", value);
         }
         let mut child = command.spawn().expect("spawn curved serve");
 

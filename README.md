@@ -114,11 +114,13 @@ working               integration branch, Verify-gated
 During the Rust transition the stack runs two backend processes over Postgres
 18 behind Caddy: the Node 26 `app` serving the routes outside the Rust slices,
 and the Rust `app-rs` running `/curved serve`, which serves the HTTP read,
-session, write, issue-write, agent-flow, and event-stream slices plus
-`POST /webhooks/github` (Caddy sends the webhook to `WEBHOOK_UPSTREAM` and the
-event stream to `EVENTS_UPSTREAM`, default `app-rs:4747`;
-`WEBHOOK_UPSTREAM=app:4747` or `EVENTS_UPSTREAM=app:4747` reverts that slice to
-Node until B11). The tree is layered:
+session, write, issue-write, agent-flow, event-stream, and static-SPA slices
+plus `POST /webhooks/github` (Caddy sends the webhook to `WEBHOOK_UPSTREAM`, the
+event stream to `EVENTS_UPSTREAM`, and every top-level `GET`/`HEAD` outside the
+API and webhook branches to `STATIC_UPSTREAM`, all defaulting to `app-rs:4747`;
+`WEBHOOK_UPSTREAM=app:4747`, `EVENTS_UPSTREAM=app:4747`, or
+`STATIC_UPSTREAM=app:4747` reverts that slice to Node until B11). Release
+builds embed `web/dist` in `/curved`. The tree is layered:
 `src/domain/` holds pure rules, `src/application/` the SQL-free use cases and
 their ports,
 `src/adapters/` the HTTP, MCP, Postgres, and static boundaries, and
@@ -126,16 +128,20 @@ their ports,
 fails when one does not. [ARCH.md](ARCH.md) is the contract.
 
 The CLI is the Rust `curved` binary, built from the workspace under `crates/`
-with `cargo build --workspace --release --locked` and found at
-`target/release/curved`. It talks to Postgres directly, and `curved mcp` serves
-the MCP tools over stdio natively. The public HTTP routes and the SPA stay on
-Node for now, with the Rust server running beside it for the B0 healthcheck and
-the routes that follow.
+with `npm run build:web` and then
+`cargo build --workspace --release --locked` (the release build embeds
+`web/dist`), and found at `target/release/curved`. It talks to Postgres
+directly, and `curved mcp` serves the MCP tools over stdio natively. The
+public HTTP routes are split by Caddy between Node and the Rust `app-rs`; the
+Rust server also serves the SPA for every top-level `GET`/`HEAD` outside the
+API and webhook branches, and
+`STATIC_UPSTREAM=app:4747` returns that slice to Node.
 
 ## Quick start
 
 ```sh
 npm install
+npm run build:web                            # web/dist, embedded by the release binary
 cargo build --workspace --release --locked   # the Rust CLI
 npm run db      # start Postgres and apply migrations
 npm run build

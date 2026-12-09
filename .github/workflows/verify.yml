@@ -101,7 +101,8 @@ jobs:
         run: npm run build:web
 
   # The Rust workspace gate: format, lint, the crate-boundary fence over
-  # `cargo metadata`, tests, and a release build. It needs no Node setup.
+  # `cargo metadata`, tests, and a release build. The release build embeds
+  # `web/dist`, so this job builds the SPA first.
   rust:
     name: Rust
     runs-on: ubuntu-latest
@@ -132,6 +133,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # The release build compiles `web/dist` into the binary, so the SPA must
+      # exist before any cargo step that builds it.
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Web build
+        run: npm run build:web
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -157,6 +172,11 @@ jobs:
 
       - name: Release build
         run: cargo build --workspace --release
+
+      # The embedded SPA is only reachable from a release build, so the
+      # release-only static tests run here with the `web/dist` built above.
+      - name: Release static tests
+        run: cargo test --release -p curved --test http_static -- --test-threads=1
 
   # The frozen-oracle gate: `parity` replays the checked-in Node golden
   # transcripts and fixtures black-box through the CLI, MCP, and HTTP seams.
@@ -206,11 +226,13 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Build CLI
-        run: cargo build --release --locked --package curved
-
+      # `crates/curved-http/build.rs` embeds `web/dist` into release builds, so
+      # the SPA must exist before the release CLI/server is compiled.
       - name: Web build
         run: npm run build:web
+
+      - name: Build CLI
+        run: cargo build --release --locked --package curved
 
       - name: Parity
         env:

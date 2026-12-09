@@ -66,7 +66,7 @@ fi
 if [ "$migrate" -eq 1 ]; then
   if [ ! -x "$CLI_BIN" ]; then
     printf 'db: migrations run through the Rust CLI, but %s is missing or not executable.\n' "$CLI_BIN" >&2
-    printf 'db: build it first with: cargo build --workspace --release --locked\n' >&2
+    printf 'db: build it first with: npm run build:web && cargo build --workspace --release --locked\n' >&2
     exit 1
   fi
   "$CLI_BIN" migrate

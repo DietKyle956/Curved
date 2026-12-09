@@ -10,6 +10,7 @@
 
 use std::env;
 use std::ffi::OsStr;
+use std::path::PathBuf;
 
 use curved_domain::js_trim;
 
@@ -39,6 +40,9 @@ pub struct Config {
     pub webauthn_rp_id: String,
     /// `COOKIE_SECURE`: whether session cookies carry `Secure`.
     pub cookie_secure: bool,
+    /// `CURVED_WEB_DIST`: an explicit web UI directory; empty means unset, so
+    /// the build-profile default applies (debug `web/dist`, release embedded).
+    pub web_dist: Option<PathBuf>,
 }
 
 impl Config {
@@ -60,6 +64,7 @@ impl Config {
             request_log: env::var_os("CURVED_REQUEST_LOG").as_deref() == Some(OsStr::new("1")),
             cookie_secure: read_cookie_secure()?,
             webauthn_rp_id: read_webauthn_rp_id()?,
+            web_dist: read_web_dist(),
         })
     }
 }
@@ -70,6 +75,14 @@ fn read_database_url() -> String {
         .map(|value| value.to_string_lossy().into_owned())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| DEFAULT_DATABASE_URL.to_owned())
+}
+
+/// `CURVED_WEB_DIST`: an explicit web UI directory, taken verbatim; an empty
+/// value means unset so the build-profile default applies.
+fn read_web_dist() -> Option<PathBuf> {
+    env::var_os("CURVED_WEB_DIST")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
 }
 
 /// Node treats an absent or empty `PORT` as the default and rejects anything

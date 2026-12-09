@@ -31,7 +31,7 @@ directory without overriding already-set variables (`src/composition/config.ts:1
 | `NODE_ENV` | `production` (`Dockerfile:18`) | No | Node-only | Node runtime; the Vite build reads no app var (relative `/api` URLs) |
 | `RUST_LOG` (new) | `info` | No | tracing filter | Rust server/CLI/MCP |
 | `CURVED_REQUEST_LOG` (new) | unset/off | No | `1` logs one plain stdout line per request: `<METHOD> <path-without-query> <status>` | Rust `serve`; Compose sets `1` on both app services |
-| `CURVED_WEB_DIST` (new) | embedded SPA | No | Dev-only path override | Rust server |
+| `CURVED_WEB_DIST` | embedded SPA (release), `web/dist` (debug) | No | Explicit SPA directory; unset means the build-profile default | Rust server |
 
 ### 1.2 Compose, edge, scripts, CI
 | Variable | Default | Consumer |
@@ -110,22 +110,25 @@ At B0 `Dockerfile` gains a Rust builder and a web stage beside the existing Node
 runtime. A `web` stage on `node:26-slim` runs `npm ci` and `npm run build:web`; a
 `rust` stage installs the musl target selected from Docker's `TARGETARCH`
 (`amd64` -> `x86_64-unknown-linux-musl`, `arm64` ->
-`aarch64-unknown-linux-musl`) and builds `/curved` with
-`cargo build --release --locked --target <triple>`; the binary has no TLS client
-dependency (Caddy terminates TLS and the pool connects inside the compose
-network) and embeds `migrations/` at compile time. The runtime stage stays
+`aarch64-unknown-linux-musl`), copies `web/dist` from the web stage, and builds
+`/curved` with `cargo build --release --locked --target <triple>`; the binary has
+no TLS client dependency (Caddy terminates TLS and the pool connects inside the
+compose network) and embeds `migrations/` and the release SPA at compile time
+(`crates/curved-http/build.rs`), so a release build without `web/dist` fails
+instead of shipping a binary that can only answer 503. The runtime stage stays
 `node:26-slim` for the transition: it copies `package.json`, the production
-`node_modules`, `src`, `migrations`, `web/dist` (built by the web stage for the
-Node SPA), and the Rust binary at `/curved`, and runs as the non-root `node`
-user. It has no
+`node_modules`, `src`, `migrations`, `web/dist` (for the Node server), and the
+Rust binary at `/curved`, and runs as the non-root `node` user. It has no
 `ENTRYPOINT` and `CMD ["/curved","serve"]`; the Node `app` service overrides the
 command with `node src/composition/server.ts`, and `app-rs` uses the default.
 `.dockerignore` excludes `web/dist`, `.env`, tests, scripts, deploy assets
 (`:2,5,8-12`), so the SPA must be built in the image. B11 drops the Node stages
-and switches the runtime to distroless with the same `CMD`. The SPA root defaults to `resolve(process.cwd(), "web/dist")`
-(`src/adapters/http/app.ts:305`), i.e. `/app/web/dist`; cache headers are
-`immutable` for `assets/` and `no-cache` otherwise (`src/adapters/static/spa.ts:25-29`), missing build
-returns 503 (`src/adapters/static/spa.ts:84-85`).
+and switches the runtime to distroless with the same `CMD`. The SPA source is
+chosen once, at construction: `CURVED_WEB_DIST` when set, `<cwd>/web/dist` in
+debug builds, and the embedded release set otherwise
+(`crates/curved-http/src/spa.rs`); cache headers are `immutable` for `assets/`
+and `no-cache` otherwise, missing files fall back to `index.html`, and a missing
+`index.html` returns the 503 text.
 
 ### 3.2 Compose and Caddy
 | Service | Facts |
@@ -260,8 +263,8 @@ surface (`docs/cli.md:3-6`). `serve` never migrates; migration is the one-shot
   DNS or a crypto crate fails; do not build both by default.
 - Multi-stage: (1) `web`: `node:26-slim`, `npm ci`, `npm run build:web`; (2) `build`:
   Rust + the musl target for `TARGETARCH`, copy manifests first for cache, then
-  crates and `migrations/` (add `web/dist` once the release build embeds the
-  SPA), `cargo build --release --locked --target <triple>` (cargo-chef
+  crates, `migrations/`, and `web/dist` for the release embed,
+  `cargo build --release --locked --target <triple>` (cargo-chef
   optional); (3) runtime: at B0 the existing
   `node:26-slim` runtime plus `/curved`, at B11
   `gcr.io/distroless/static-debian12:nonroot` or `scratch` plus CA certs, copy
@@ -269,11 +272,15 @@ surface (`docs/cli.md:3-6`). `serve` never migrates; migration is the one-shot
   `CMD ["/curved","serve"]`. Add `target/` to `.dockerignore`; the build context
   needs `Cargo.toml`, `Cargo.lock`, crates, `migrations/`, `web/`,
   `package*.json`.
-- SPA: embed `web/dist` in release with `rust-embed`/`include_dir!`; debug builds read
-  `CURVED_WEB_DIST` (default `web/dist`) and tolerate a missing dist. Preserve SPA fallback, traversal 404, the
-  503 dev message, `immutable` asset cache, `no-cache` for the rest, and `.map`
-  serving (`src/adapters/static/spa.ts:25-29,60-110`). Copying `web/dist` instead is acceptable if the
-  existing smoke paths are kept; then set `CURVED_WEB_DIST=/app/web/dist`.
+- SPA: landed natively. `crates/curved-http/build.rs` walks `web/dist` for a
+  release build and emits `include_bytes!` pairs, so the SPA is embedded in the
+  binary; a release build without `web/dist` fails with the build command.
+  Debug builds read `CURVED_WEB_DIST` or `web/dist` and return the 503 text when
+  it is missing. Preserve SPA fallback, traversal 404, the 503 message,
+  `immutable` asset cache, `no-cache` for the rest, and `.map` serving
+  (`crates/curved-http/src/spa.rs`, matching `src/adapters/static/spa.ts`).
+  Build `web/dist` before every release Rust build (the `init.sh`/CI/acceptance
+  order); `CURVED_WEB_DIST` still overrides the embedded set with a directory.
 - Migrations: embed `migrations/*.sql` from the repo root. Reproduce version =
   filename, lexicographic order, the exact ledger, one transaction per file,
   `pg_advisory_lock(727274)`, and the CLI output contract: `already up to date\n` when
