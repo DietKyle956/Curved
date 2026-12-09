@@ -124,18 +124,6 @@ fn optional_string(args: &Args, field: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// JavaScript's `$` also matches immediately before a final line terminator,
-/// so a key with one trailing newline (or CR/U+2028/U+2029) passes the TS
-/// pattern. Strip at most one.
-fn without_trailing_terminator(value: &str) -> &str {
-    for terminator in ['\n', '\r', '\u{2028}', '\u{2029}'] {
-        if let Some(stripped) = value.strip_suffix(terminator) {
-            return stripped;
-        }
-    }
-    value
-}
-
 fn project_key_core(value: &str) -> bool {
     let mut chars = value.chars();
     let Some(first) = chars.next() else {
@@ -151,12 +139,13 @@ fn project_key_core(value: &str) -> bool {
             .all(|character| character.is_ascii_uppercase() || character.is_ascii_digit())
 }
 
+// JS `$` without the `m` flag matches only at end of input, so the raw string
+// is tested exactly as the zod pattern does: no trailing-newline trimming.
 fn is_project_key(value: &str) -> bool {
-    project_key_core(without_trailing_terminator(value))
+    project_key_core(value)
 }
 
 fn is_issue_key(value: &str) -> bool {
-    let value = without_trailing_terminator(value);
     let Some((project, number)) = value.split_once('-') else {
         return false;
     };

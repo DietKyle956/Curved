@@ -371,7 +371,7 @@ leg (`scripts/acceptance.mjs:1284-1672`) at the Rust binary behind a transitiona
 | `$schema` / key order | Keep `$schema`; compare canonical JSON. Byte parity would require `preserve_order` plus TS order. |
 | rmcp defaults | Clear `is_error:Some(false)` from `CallToolResult::success`; use `INVALID_PARAMS` (-32602), not the trait's `METHOD_NOT_FOUND`, for unknown tools. |
 | Behavior preservation | Keep the missing `create_issue` agent name and the per-call agent-row lookup (token string fixed at startup); changing either alters the event contract or deletion behavior. |
-| Modern protocol | `rmcp` may serve `server/discover`/2026-07-28; assert the 2025-06-18 `initialize` path stays exact. Allowed B6 delta: `rmcp` has no `2024-10-07` constant (TS does), so that pre-2025 request negotiates through the unsupported-version fallback to `2025-11-25`; accepted and recorded in the Rust golden. |
+| Modern protocol | `rmcp` may serve `server/discover`/2026-07-28, but the served handshake versions are pinned to the five legacy revisions, so a 2025-06-18 `initialize` stays exact. `rmcp` has no `2024-10-07` constant, so the server registers that wire string explicitly and echoes it like TypeScript; an unknown version such as `1999-01-01` falls back to `2025-11-25`, pinned in the Rust golden. Response envelope key order is rmcp's and is not semantic; the harness sorts `tools/list` keys and the regenerated transcript was reviewed. |
 
 Resolved at B6: the blank-token hint names `curved agent add <name>`; serverInfo
 stays `{"name":"curved","version":"0.0.0"}`; the MCP golden transcript is

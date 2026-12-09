@@ -138,7 +138,7 @@ orchestration, one-shot challenge consumption, and session creation stay.
 | `http/{auth,errors,webhook}.ts` | `curved-http::{auth,error,webhook}` | exact cookies, error body/status table, signature-before-parse, 503 |
 | `sse/stream.ts` | `curved-http::sse` | `event: ready`, `event: issues_changed`, `event: ping` (`stream.ts:6-7`) |
 | `static/spa.ts` | `curved-http::static_files` | MIME map, immutable `assets/`, SPA fallback, missing-build message |
-| `mcp/{server,tools}.ts` | `curved-mcp::{server,tools}` | tools split `schema.rs` (raw JSON literal input schemas) + `handlers.rs`; 12 exact names/descriptions; `code: message` errors |
+| `mcp/{server,tools}.ts` | `curved-mcp::{server,specs,validate,handlers,transport}` | `server.rs` (ServerHandler + lifecycle), `specs.rs` (raw JSON literal input schemas), `validate.rs` (zod-compatible argument validation), `handlers.rs` (dispatch to the shared use cases), `transport.rs` (filtered NDJSON stdio); 12 exact names/descriptions; `code: message` errors |
 | `cli/cli.ts` | `curved-cli::cli` + `commands/` | dispatch, exit 1 vs 2, `--json`, tables |
 | `cli/help.ts` | `curved-cli::help` | single help source for `help`/`--help` |
 

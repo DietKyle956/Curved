@@ -168,6 +168,30 @@ mod tests {
     }
 
     #[test]
+    fn keys_are_anchored_at_end_of_input_like_the_zod_patterns() {
+        let Err(errors) = validate::get_issue(&args(json!({"key": "TAC-1\n"}))) else {
+            panic!("a trailing newline must not pass the issue key pattern");
+        };
+        assert_eq!(
+            errors.join(", "),
+            "key: issue key must match ^[A-Z][A-Z0-9]{1,9}-[0-9]{1,6}$"
+        );
+
+        let Err(errors) = validate::list_ready(&args(json!({"project": "TAC\n"}))) else {
+            panic!("a trailing newline must not pass the project key pattern");
+        };
+        assert_eq!(
+            errors.join(", "),
+            "project: project key must match ^[A-Z][A-Z0-9]{1,9}$"
+        );
+
+        assert!(
+            validate::get_issue(&args(json!({"key": "TAC-0"}))).is_ok(),
+            "the adapter accepts issue zero; the domain rejects it later"
+        );
+    }
+
+    #[test]
     fn feature_status_uses_the_pinned_enum_message() {
         let Err(errors) = validate::list_features(&args(json!({
             "project": "TAC",
