@@ -174,6 +174,24 @@ handle @webhook {
 	reverse_proxy {$WEBHOOK_UPSTREAM:app-rs:4747}
 }
 
+# B9: the browser shell and static assets are served by the Rust service. GET
+# and HEAD on every path outside /api, /api/*, and the exact /webhooks/github
+# path go to `STATIC_UPSTREAM`; non-GET/HEAD methods, /api and /api/*, and the
+# exact /webhooks/github path stay with the Node fallback below. `not path`
+# negates the union of its arguments, so /apiX is not /api and still reaches the
+# SPA.
+#
+# Static ownership reverts the same way, independently of the others:
+#   STATIC_UPSTREAM=app:4747 docker compose -p curved-prod \
+#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+@static {
+	method GET HEAD
+	not path /api /api/* /webhooks/github
+}
+handle @static {
+	reverse_proxy {$STATIC_UPSTREAM:app-rs:4747}
+}
+
 # B0 default: Node owns every request the matchers above do not claim.
 handle {
 	reverse_proxy {$APP_UPSTREAM:app:4747}

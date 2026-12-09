@@ -5,11 +5,11 @@
 # over TLS. Migrations run once through `/curved migrate` before either app
 # starts, and route ownership (the read paths, POST/DELETE /api/session, the
 # project/feature writes, the issue create/patch/label/unblock writes, the B5
-# agent flow, the B7 GitHub webhook, and the B8 server-sent events) is read from
-# the two services' request logs, with webhook and event-stream upstream
-# flip/recreate round trips. The gate then takes a nightly backup set through
-# deploy/backup.sh and restores it through deploy/restore.sh (Postgres into a
-# drill database, Caddy in place).
+# agent flow, the B7 GitHub webhook, the B8 server-sent events, and the B9 SPA
+# shell and static assets) is read from the two services' request logs, with
+# webhook and event-stream upstream flip/recreate round trips. The gate then
+# takes a nightly backup set through deploy/backup.sh and restores it through
+# deploy/restore.sh (Postgres into a drill database, Caddy in place).
 # The stack and its volumes are always removed; the smoke image is removed
 # unless `--keep` is given.
 set -euo pipefail
@@ -39,11 +39,11 @@ Usage: bash scripts/compose-smoke.sh [--keep]
 Builds the app image from the repository root, boots deploy/docker-compose.yml
 as a throwaway compose project with a random UI token, random Postgres and
 webhook secrets, and free host ports, then verifies the stack through Caddy
-over TLS: the HTTP to HTTPS redirect, the SPA shell, compression of the JS
-bundle, the HSTS toggle, the token boundary, the Secure session cookie, the
-issue lifecycle, SSE frames, the GitHub webhook route and its exact-path
-ownership flip, the event-stream matcher and its ownership flip, the published
-ports, and the backup and restore path (a nightly set taken with
+over TLS: the HTTP to HTTPS redirect, the SPA shell and its static ownership,
+compression of the JS bundle, the HSTS toggle, the token boundary, the Secure
+session cookie, the issue lifecycle, SSE frames, the GitHub webhook route and
+its exact-path ownership flip, the event-stream matcher and its ownership flip,
+the published ports, and the backup and restore path (a nightly set taken with
 deploy/backup.sh, verified, restored into a drill Postgres database, and
 restored in place for Caddy).
 
@@ -233,6 +233,18 @@ case "$EVENTS_UPSTREAM" in
 esac
 EVENTS_FLIP_UPSTREAM="$EVENTS_OTHER:4747"
 
+# The B9 static slice is another route-table switch: STATIC_UPSTREAM names the
+# app that serves the SPA shell and assets, i.e. every GET and HEAD outside
+# /api, /api/*, and the exact /webhooks/github path. It defaults to the Rust
+# service; the shell request above proves the configured direction from the two
+# request logs.
+STATIC_UPSTREAM="${STATIC_UPSTREAM:-app-rs:4747}"
+case "$STATIC_UPSTREAM" in
+  app|app:*) STATIC_OWNER="app"; STATIC_OTHER="app-rs" ;;
+  app-rs|app-rs:*) STATIC_OWNER="app-rs"; STATIC_OTHER="app" ;;
+  *) fail "STATIC_UPSTREAM=${STATIC_UPSTREAM} names neither app nor app-rs" ;;
+esac
+
 cat > "$ENV_FILE" <<EOF
 POSTGRES_USER=$POSTGRES_USER
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
@@ -254,6 +266,7 @@ ISSUES_UPSTREAM=$ISSUES_UPSTREAM
 AGENT_UPSTREAM=$AGENT_UPSTREAM
 WEBHOOK_UPSTREAM=$WEBHOOK_UPSTREAM
 EVENTS_UPSTREAM=$EVENTS_UPSTREAM
+STATIC_UPSTREAM=$STATIC_UPSTREAM
 EOF
 chmod 600 "$ENV_FILE"
 
@@ -661,9 +674,10 @@ printf 'compose-smoke: PASS GET /webhooks/github stays on the Node fallback (404
 # WRITES_UPSTREAM's app, the issue create/patch/label writes belong to
 # ISSUES_UPSTREAM's app, the agent-flow issue actions and claim-next belong to
 # AGENT_UPSTREAM's app, the exact webhook path belongs to WEBHOOK_UPSTREAM's
-# app, the exact event-stream path belongs to EVENTS_UPSTREAM's app, the
-# trailing-slash probe and every other path belong to app, and a direct request
-# to the Rust service must show up only in app-rs.
+# app, the exact event-stream path belongs to EVENTS_UPSTREAM's app, the SPA
+# shell belongs to STATIC_UPSTREAM's app, the trailing-slash webhook probe
+# stays on app, and a direct request to the Rust service must show up only in
+# app-rs.
 printf 'compose-smoke: checking request ownership between app and app-rs\n'
 
 # Prints the owning service's log tail and fails when `expected` is missing
@@ -720,6 +734,10 @@ assert_events_owner() {
   assert_owner "$EVENTS_OWNER" "$EVENTS_OTHER" "$1"
 }
 
+assert_static_owner() {
+  assert_owner "$STATIC_OWNER" "$STATIC_OTHER" "$1"
+}
+
 # Counts a request line in one service's log. The webhook and event-stream flip
 # legs use counts rather than presence: the same line already exists in the
 # other service's log from the default-owner assertion, so only an increase can
@@ -739,6 +757,12 @@ events_line_count() {
     | grep -Fc 'GET /api/events 401' || true)"
   printf '%s' "${count:-0}"
 }
+
+# The shell and asset requests above are the B9 lines: only STATIC_UPSTREAM's
+# app served them, and the other app never saw `GET / 200`.
+assert_static_owner 'GET / 200'
+printf 'compose-smoke: PASS GET / is served only by %s (STATIC_UPSTREAM)\n' \
+  "$STATIC_OWNER"
 
 # /api/me rather than /api/projects: app's own healthcheck polls /api/projects,
 # so that line would appear in app's log even when reads are app-rs's. The
@@ -983,13 +1007,17 @@ done
 printf 'compose-smoke: PASS WEBHOOK_UPSTREAM=%s restored webhook ownership to %s\n' \
   "$WEBHOOK_UPSTREAM" "$WEBHOOK_OWNER"
 
+# B9 makes app-rs answer a direct non-API GET it does not route with the SPA
+# shell, so this probe expects 200, not the constant 404 it used before the
+# static slice moved. The point is the log line, not the status: it exists only
+# in app-rs's log.
 owner_probe="/__compose_smoke_owner_probe__"
 "${COMPOSE[@]}" exec -T caddy wget -q -O /dev/null \
   "http://app-rs:4747$owner_probe" >/dev/null 2>&1 || true
 owner_logged=0
 for _ in $(seq 1 10); do
   if "${COMPOSE[@]}" logs --no-log-prefix app-rs 2>/dev/null \
-    | grep -Fq "GET $owner_probe 404"; then
+    | grep -Fq "GET $owner_probe 200"; then
     owner_logged=1
     break
   fi
@@ -998,10 +1026,10 @@ done
 if [ "$owner_logged" -ne 1 ]; then
   printf 'compose-smoke: app-rs log tail follows\n' >&2
   "${COMPOSE[@]}" logs --tail=40 app-rs >&2 || true
-  fail "app-rs did not log a direct request as 'GET $owner_probe 404'"
+  fail "app-rs did not log a direct request as 'GET $owner_probe 200'"
 fi
 if "${COMPOSE[@]}" logs --no-log-prefix app 2>/dev/null \
-  | grep -Fq "GET $owner_probe 404"; then
+  | grep -Fq "GET $owner_probe 200"; then
   fail "app logged a request sent directly to app-rs"
 fi
 printf 'compose-smoke: PASS the fallback is served by app and app-rs logs only its own requests\n'

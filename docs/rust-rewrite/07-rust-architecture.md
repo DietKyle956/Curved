@@ -288,7 +288,8 @@ forbidden edges unverifiable.
 The `rust` job in `.github/workflows/verify.yml` runs `cargo fmt --all
 --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo xtask
 arch`, `cargo test --workspace -- --test-threads=1`, and `cargo build
---workspace --release`, with no Node setup. DB-backed tests run against a
+--workspace --release`; it builds `web/dist` first because the release build
+embeds it. DB-backed tests run against a
 `postgres:18-alpine` service on `55432` with the same `DATABASE_URL` and
 `TEST_DATABASE_URL` pair the `verify` job uses. The `rust` job also runs `cargo
 xtask contract --check`, the drift gate over the generated web contract.

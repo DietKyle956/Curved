@@ -64,8 +64,10 @@ not over HTTP. It never runs SQL itself.
 ## Setup
 
 - A checkout of the Curved repository and the Rust `curved` binary, built with
-  `cargo build --workspace --release --locked`. The binary is
-  `target/release/curved`; put it on `PATH` or invoke it by path.
+  `npm run build:web` first and then
+  `cargo build --workspace --release --locked` (the release build embeds
+  `web/dist`). The binary is `target/release/curved`; put it on `PATH` or invoke
+  it by path.
 - Every database-backed command (everything except `help`) needs
   `DATABASE_URL`, for example
   `postgres://<user>:<password>@<host>:<port>/<database>`. The database must be

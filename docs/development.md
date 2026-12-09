@@ -16,9 +16,10 @@
 
 ## Local commands
 
-- `cargo build --workspace --release --locked` - build the `curved` binary at
-  `target/release/curved`; the shell gates and the parity replay select it
-  through `CURVED_CLI_BIN`.
+- `npm run build:web && cargo build --workspace --release --locked` - build
+  `web/dist`, then the `curved` binary at `target/release/curved`; the release
+  build embeds `web/dist`, so the web build has to come first. The shell gates
+  and the parity replay select the binary through `CURVED_CLI_BIN`.
 - `npm run db` - start Postgres and apply migrations through
   `target/release/curved migrate` (`CURVED_CLI_BIN` overrides the binary).
 - `npm run dev` - run the Vite dev server on port 5173 and proxy `/api` to
@@ -114,6 +115,7 @@ locally with:
 - `cargo xtask arch`
 - `cargo xtask contract --check`
 - `cargo test --workspace -- --test-threads=1`
+- `npm run build:web` (the release build embeds `web/dist`)
 - `cargo build --workspace --release`
 
 The same commands, including `cargo xtask contract --check`, run in the `Rust`
@@ -174,12 +176,13 @@ the repository once with `scripts/configure-github.sh` (see
 `npm run acceptance` is the end-to-end gate for the shipped entry points. It runs
 `bash scripts/acceptance.sh`, which starts Postgres with
 `bash scripts/db.sh --no-migrate` (readiness only, so the local `curved` database
-gets no migrations), builds the Rust CLI with
-`cargo build --workspace --release --locked`, rebuilds `web/dist` with
-`npm run build:web` so the browser leg exercises the tree under test, then hands
-off to `node scripts/acceptance.mjs`. The script exports `CURVED_CLI_BIN`
-(default `target/release/curved`), so the throwaway database migration and every
-CLI leg drive the Rust binary while the orchestrator itself stays on Node. The
+gets no migrations), rebuilds `web/dist` with `npm run build:web` so the browser
+leg exercises the tree under test, then builds the Rust CLI with
+`cargo build --workspace --release --locked` (the release binary embeds that
+tree), and finally hands off to `node scripts/acceptance.mjs`. The script
+exports `CURVED_CLI_BIN` (default `target/release/curved`), so the throwaway
+database migration and every CLI leg drive the Rust binary while the
+orchestrator itself stays on Node. The
 orchestrator also starts `target/release/curved serve` and the pinned Caddy
 image, so HTTP, SSE, and browser traffic crosses the mixed stack.
 

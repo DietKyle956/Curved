@@ -2360,6 +2360,7 @@ workstation `PATH` loads the deployed `DATABASE_URL` and opens the SSH tunnel
 before it runs the checkout binary, and `agent add` needs no agent token:
 
 ```bash
+npm run build:web   # web/dist, embedded by the release binary
 cargo build --workspace --release --locked
 curved agent add <name>
 ```
@@ -2446,10 +2447,13 @@ export CURVED_AGENT_TOKEN='crv_...'
 ```
 
 Then prove the CLI and MCP from the checkout. The CLI is the Rust binary, built
-with `cargo build --workspace --release --locked` and found at
-`target/release/curved`; put it on `PATH` or call it by path.
+with `npm run build:web` first and then
+`cargo build --workspace --release --locked` (the release build embeds
+`web/dist`) and found at `target/release/curved`; put it on `PATH` or call it by
+path.
 
 ```bash
+npm run build:web   # web/dist, embedded by the release binary
 cargo build --workspace --release --locked
 target/release/curved version
 target/release/curved ready

@@ -69,6 +69,7 @@ async fn serve(config: Config) -> Result<(), String> {
         webhook_secret: config.webhook_secret.clone(),
         rp_id: config.webauthn_rp_id.clone(),
         cookie_secure: config.cookie_secure,
+        spa: curved_http::Spa::new(config.web_dist.clone()),
     };
     let app = curved_http::create_app(state, config.request_log);
     println!("curved listening on http://127.0.0.1:{}", config.port);

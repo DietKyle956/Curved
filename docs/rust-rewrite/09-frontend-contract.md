@@ -136,7 +136,7 @@ Details that matter:
 | `GET /api/events` | session cookie only | `text/event-stream`; see section 7.2 |
 | `POST /webhooks/github` | `x-hub-signature-256` HMAC | `{ok:true}` or `{ok:true, ignored:true}`; never used by the SPA |
 | anything else under `/api` | none | `404` `{error:{code:"not_found",message:"route not found"}}` |
-| non-`/api` `GET`/`HEAD` | none | SPA from `web/dist`, else `index.html` |
+| non-`/api` `GET`/`HEAD` | none | SPA from the Rust static handler (`CURVED_WEB_DIST`, debug `web/dist`, or the embedded release build), else `index.html` |
 
 ## 4. Response object schemas
 
@@ -302,7 +302,7 @@ Per endpoint:
 - [ ] Block/unblock/release: block is agent-only and requires ownership; release only from `in_progress`; unblock is human-only and 400 when not blocked; each returns `{issue}` with the new status/claim.
 - [ ] Ready/claims: `ready` ordering and exclusions (spec, archived, blocked, non-done blocker); `busy` per identity and project scope; human `busy` is `[]`; claim 201, second claim in the same project 409 `agent_busy`, empty queue 409 `no_ready_issue`.
 - [ ] SSE: first frame is `ready` with data `{}`; `issues_changed` data is a bare integer equal to `project.id`; `ping` on the interval; headers and a clean close on abort; 401 JSON without a cookie even with a bearer.
-- [ ] Static: `/` serves `index.html` with `no-cache`; `/assets/x.js` gets the immutable header; deep route `/p/TAC/i/TAC-1` serves `index.html`; a missing build is 503 text; `HEAD` has headers and no body; `..` is rejected.
+- [x] Static (native in `crates/curved-http/src/spa.rs`, with `build.rs` embedding `web/dist` in release builds): `/` serves `index.html` with `no-cache`; `/assets/x.js` gets the immutable header; deep route `/p/TAC/i/TAC-1` serves `index.html`; a missing build is 503 text; `HEAD` has headers and no body; `..` is rejected.
 - [ ] Webhook: not SPA-facing; keep `{"ok":true}` / `{"ok":true,"ignored":true}` and 503 before the secret is configured (existing tests cover it).
 
 ## 10. Risks and open questions

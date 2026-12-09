@@ -15,8 +15,9 @@ Local gates and the parity harness run `target/release/curved` by default. Set
 `CURVED_CLI_BIN` to point them at another build, such as an installed binary under
 `~/.local/bin`; the value is the executable path and contributes no leading
 argument. `CURVED_CLI_ARGS` overrides that empty leading argv for a wrapper that
-needs extra words before the command. Build the binary with
-`cargo build --workspace --release --locked`.
+needs extra words before the command. Build the binary with `npm run build:web`
+first, then `cargo build --workspace --release --locked`; the release build
+embeds `web/dist`.
 
 ## Help
 

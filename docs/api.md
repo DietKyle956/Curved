@@ -1,10 +1,14 @@
 # API and webhooks
 
 `node src/composition/server.ts` (or `npm start`) serves the JSON API under
-`/api` and the SPA for every other path; locally it also answers
-`POST /webhooks/github`. In the production stack Caddy splits the surface between
-this Node process and the Rust `app-rs` service by slice (see
-`docs/operations.md`); `POST /webhooks/github` defaults to `curved serve` on
+`/api` and, when Caddy routes them to it, the SPA for every other path; locally
+it also answers `POST /webhooks/github`. In the production stack Caddy splits
+the surface between this Node process and the Rust `app-rs` service by slice
+(see `docs/operations.md`): the SPA and static assets are served by
+`curved serve` for every top-level `GET`/`HEAD` outside `/api`, `/api/*`, and
+the exact `/webhooks/github` through the `STATIC_UPSTREAM` matcher (default
+`app-rs:4747`), and `STATIC_UPSTREAM=app:4747` returns them to Node.
+`POST /webhooks/github` defaults to `curved serve` on
 `app-rs` through the `WEBHOOK_UPSTREAM` matcher (default `app-rs:4747`), and
 `WEBHOOK_UPSTREAM=app:4747` returns it to Node until B11. `GET /api/events`
 likewise defaults to `curved serve` through the `EVENTS_UPSTREAM` matcher
@@ -256,11 +260,19 @@ Errors share one shape, `{ "error": { "code", "message" } }`. `validation` maps 
 logged to stderr. An unknown `/api` path returns a JSON 404 and never falls back to
 HTML.
 
-Everything outside `/api` other than `POST /webhooks/github` is served from
-`web/dist`: a matching file, otherwise `index.html` for client-side routes. The
-document is `cache-control: no-cache`; `/assets/*` is
-`public, max-age=31536000, immutable`. When no build exists the response is a 503
-text naming `web/dist` and the build command.
+Every top-level `GET`/`HEAD` outside `/api`, `/api/*`, and the exact
+`/webhooks/github` is served by `curved serve` (Node when
+`STATIC_UPSTREAM=app:4747`) from the SPA build: a matching file, otherwise
+`index.html` for client-side routes. The exact
+behavior is unchanged from the Node adapter: a decode failure, NUL, backslash,
+or `.`/`..` segment is a plain-text 404; a missing file, directory, or
+permission error falls back to `index.html`; `HEAD` returns the same headers
+with no body. The document is `cache-control: no-cache`; `/assets/*` is
+`public, max-age=31536000, immutable`. The source is `CURVED_WEB_DIST` when
+set (a directory); otherwise release builds serve the `web/dist` embedded at
+compile time and debug builds read `web/dist` relative to the cwd. When no
+build exists the response is a 503 text naming `web/dist` and the build command,
+with `cache-control: no-store`.
 
 ## GitHub webhook
 

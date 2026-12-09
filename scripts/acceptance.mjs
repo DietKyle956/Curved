@@ -6,11 +6,12 @@
 // POST/DELETE session routes, the POST/PATCH/DELETE project and feature
 // writes, the issue create/patch/label/unblock writes, the B5 agent flow
 // (issue transition/comments/relations/block/release and claim-next), the B7
-// GitHub webhook, and the B8 server-sent events to the Rust service by
-// default, and `--reads-node` (or READS_UPSTREAM), `--session-node` (or
-// SESSION_UPSTREAM), `--writes-node` (or WRITES_UPSTREAM), `--issues-node` (or
-// ISSUES_UPSTREAM), `--agent-node` (or AGENT_UPSTREAM), `--webhook-node` (or
-// WEBHOOK_UPSTREAM), and `--events-node` (or EVENTS_UPSTREAM) prove the same
+// GitHub webhook, the B8 server-sent events, and the B9 SPA shell and static
+// assets to the Rust service by default, and `--reads-node` (or
+// READS_UPSTREAM), `--session-node` (or SESSION_UPSTREAM), `--writes-node` (or
+// WRITES_UPSTREAM), `--issues-node` (or ISSUES_UPSTREAM), `--agent-node` (or
+// AGENT_UPSTREAM), `--webhook-node` (or WEBHOOK_UPSTREAM), `--events-node` (or
+// EVENTS_UPSTREAM), and `--static-node` (or STATIC_UPSTREAM) prove the same
 // gate with Node owning any slice, so each rollback direction stays verifiable
 // independently.
 //
@@ -20,7 +21,14 @@
 // any default row changed. `--keep` skips the drop and prints the name.
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -84,7 +92,11 @@ const CHILD_TIMEOUT_MS = 60_000;
 const LOG_RETAIN_LIMIT = 200_000;
 /** How long a request-log line may take to appear after its response finished. */
 const LOG_WAIT_TIMEOUT_MS = 5_000;
-/** A path only the Rust service answers, so its log line cannot be Node's. */
+/**
+ * A path only the Rust service answers, so its log line cannot be Node's. The
+ * probe uses POST: every non-API GET reaches the B9 SPA, which would answer
+ * 200 instead of the constant 404.
+ */
 const OWNER_PROBE_PATH = "/__acceptance_owner_probe__";
 /**
  * Backlog rows seeded before the browser leg. With the palette's action rows
@@ -93,7 +105,7 @@ const OWNER_PROBE_PATH = "/__acceptance_owner_probe__";
  */
 const PALETTE_FILLER_ISSUES = 24;
 
-const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node] [--writes-node] [--issues-node] [--agent-node] [--webhook-node] [--events-node]
+const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node] [--writes-node] [--issues-node] [--agent-node] [--webhook-node] [--events-node] [--static-node]
 
   --skip-browser   Skip the browser leg (scripts/acceptance-browser.mjs).
   --keep           Keep the throwaway database and print its name.
@@ -122,17 +134,21 @@ const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--r
   --events-node    Assert GET /api/events is owned by the Node app rather than
                    the Rust app-rs, the same gate for an events rollback.
                    EVENTS_UPSTREAM=app:4747 has the same effect.
+  --static-node    Assert the SPA shell and static assets are owned by the Node
+                   app rather than the Rust app-rs, the same gate for a static
+                   rollback. STATIC_UPSTREAM=app:4747 has the same effect.
 
-scripts/acceptance.sh runs this file eight times by default: the caller's flags
-(default route table, webhook and events on Rust), then --session-node
---skip-browser, then --writes-node --skip-browser, then --issues-node
---skip-browser, then --agent-node --skip-browser, then --webhook-node
---skip-browser, then --events-node --skip-browser, then --reads-node
---skip-browser, so each matcher direction is gated on its own. Passing
---reads-node, --session-node, --writes-node, --issues-node, --agent-node,
---webhook-node, --events-node, READS_UPSTREAM, SESSION_UPSTREAM,
-WRITES_UPSTREAM, ISSUES_UPSTREAM, AGENT_UPSTREAM, WEBHOOK_UPSTREAM, or
-EVENTS_UPSTREAM selects a single direction.
+scripts/acceptance.sh runs this file nine times by default: the caller's flags
+(default route table, webhook, events, and static on Rust), then
+--session-node --skip-browser, then --writes-node --skip-browser, then
+--issues-node --skip-browser, then --agent-node --skip-browser, then
+--webhook-node --skip-browser, then --events-node --skip-browser, then
+--static-node --skip-browser, then --reads-node --skip-browser, so each
+matcher direction is gated on its own. Passing --reads-node, --session-node,
+--writes-node, --issues-node, --agent-node, --webhook-node, --events-node,
+--static-node, READS_UPSTREAM, SESSION_UPSTREAM, WRITES_UPSTREAM,
+ISSUES_UPSTREAM, AGENT_UPSTREAM, WEBHOOK_UPSTREAM, EVENTS_UPSTREAM, or
+STATIC_UPSTREAM selects a single direction.
 
 Legs: database, cli, mcp, server, http+sse, webhook, palette-seed, browser.
 `;
@@ -268,6 +284,7 @@ function parseArgs(argv) {
     agentNode: false,
     webhookNode: false,
     eventsNode: false,
+    staticNode: false,
   };
   for (const arg of argv) {
     if (arg === "--skip-browser") {
@@ -304,6 +321,10 @@ function parseArgs(argv) {
     }
     if (arg === "--events-node") {
       options.eventsNode = true;
+      continue;
+    }
+    if (arg === "--static-node") {
+      options.staticNode = true;
       continue;
     }
     if (arg === "--help" || arg === "-h") {
@@ -418,6 +439,17 @@ function resolveWebhookOwner(options) {
  */
 function resolveEventsOwner(options) {
   return resolveOwner(options, "eventsNode", "EVENTS_UPSTREAM");
+}
+
+/**
+ * The app that owns the B9 SPA shell and static assets for this run.
+ * deploy/routes.caddy sends every GET and HEAD outside /api, /api/*, and the
+ * exact /webhooks/github path to `{$STATIC_UPSTREAM}`, which defaults to the
+ * Rust service; `--static-node` or `STATIC_UPSTREAM=app[:port]` proves the
+ * static slice's rollback independently of every other matcher.
+ */
+function resolveStaticOwner(options) {
+  return resolveOwner(options, "staticNode", "STATIC_UPSTREAM");
 }
 
 /** Reads a single key out of the repo `.env`, mimicking `loadConfig`. */
@@ -2308,10 +2340,11 @@ function removeCaddyContainer(name) {
  * UI token, and one WebAuthn origin (the Caddy port). Every HTTP leg enters
  * through Caddy, so the gate exercises the deployed routing; `readsOwner`,
  * `sessionOwner`, `writesOwner`, `issuesOwner`, `agentOwner`, `webhookOwner`,
- * and `eventsOwner` select which app deploy/routes.caddy hands the read paths,
- * the POST/DELETE session routes, the project/feature writes, the issue
- * create/patch/label/unblock writes, the B5 agent-flow routes, the B7 GitHub
- * webhook, and the B8 event stream to, independently of each other.
+ * `eventsOwner`, and `staticOwner` select which app deploy/routes.caddy hands
+ * the read paths, the POST/DELETE session routes, the project/feature writes,
+ * the issue create/patch/label/unblock writes, the B5 agent-flow routes, the
+ * B7 GitHub webhook, the B8 event stream, and the B9 SPA shell and static
+ * assets to, independently of each other.
  */
 async function startStack(
   databaseUrl,
@@ -2322,6 +2355,7 @@ async function startStack(
   agentOwner,
   webhookOwner,
   eventsOwner,
+  staticOwner,
 ) {
   const leg = "server";
   if (!existsSync(ROUTES_SNIPPET)) {
@@ -2342,6 +2376,8 @@ async function startStack(
     webhookOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const eventsUpstream =
     eventsOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
+  const staticUpstream =
+    staticOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
   const uiToken = `ui_${randomBytes(18).toString("base64url")}`;
   const webhookSecret = `whsec_${randomBytes(18).toString("base64url")}`;
   const sharedEnv = {
@@ -2431,6 +2467,8 @@ async function startStack(
       `WEBHOOK_UPSTREAM=${webhookUpstream}`,
       "--env",
       `EVENTS_UPSTREAM=${eventsUpstream}`,
+      "--env",
+      `STATIC_UPSTREAM=${staticUpstream}`,
       CADDY_IMAGE,
     ],
     env: sharedEnv,
@@ -2469,6 +2507,7 @@ async function startStack(
     agentOwner,
     webhookOwner,
     eventsOwner,
+    staticOwner,
     // Chromium treats `localhost` as a secure context, which WebAuthn requires.
     browserBaseUrl: `http://localhost:${caddyPort}`,
     logs: {
@@ -2608,6 +2647,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     issuesOwner,
     agentOwner,
     eventsOwner,
+    staticOwner,
   } = server;
   const bearer = { authorization: `Bearer ${uiToken}` };
 
@@ -2746,6 +2786,25 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       eventsOtherName,
     );
 
+  // The B9 static slice follows the same rule: every GET and HEAD outside
+  // /api, /api/*, and the exact /webhooks/github path is owned by
+  // `staticOwner` (app-rs unless `--static-node` or STATIC_UPSTREAM points it
+  // at app). The shell and one hashed asset below get their own lines.
+  const staticNode = staticOwner === "app";
+  const staticOwnerLog = staticNode ? logs.node : logs.rs;
+  const staticOwnerName = staticNode ? "app" : "app-rs";
+  const staticOtherLog = staticNode ? logs.rs : logs.node;
+  const staticOtherName = staticNode ? "app-rs" : "app";
+  const assertStaticOwner = (expected) =>
+    assertOwner(
+      leg,
+      expected,
+      staticOwnerLog,
+      staticOwnerName,
+      staticOtherLog,
+      staticOtherName,
+    );
+
   await assertReadsOwner("GET /api/me 200");
 
   // The public sign-in probe is the passkey read family: it is what the sign-in
@@ -2766,17 +2825,21 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     `GET /api/passkeys/available returned ${JSON.stringify(truncate(JSON.stringify(availableBody)))}`,
   );
   await assertReadsOwner("GET /api/passkeys/available 200");
+  // POST, not GET: B9 makes app-rs answer every direct GET it does not route
+  // with the SPA shell, so only a non-GET request still proves the constant
+  // 404 line comes from app-rs's own log.
   const ownerProbe = await fetch(`http://127.0.0.1:${rsPort}${OWNER_PROBE_PATH}`, {
+    method: "POST",
     signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
   });
   assert(
     leg,
     ownerProbe.status === 404,
-    `direct GET ${OWNER_PROBE_PATH} against app-rs returned ${ownerProbe.status}`,
+    `direct POST ${OWNER_PROBE_PATH} against app-rs returned ${ownerProbe.status}`,
   );
   await assertOwner(
     leg,
-    `GET ${OWNER_PROBE_PATH} 404`,
+    `POST ${OWNER_PROBE_PATH} 404`,
     logs.rs,
     "app-rs",
     logs.node,
@@ -3560,6 +3623,91 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       timeoutMs: SSE_CHANGE_TIMEOUT_MS,
     },
   );
+
+  // B9 static slice: the shell, the HEAD contract, and one real hashed asset.
+  // Every request enters through Caddy, so the response plus the owner log
+  // together prove which app serves the SPA.
+  const rootResponse = await fetch(`${baseUrl}/`, {
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(leg, rootResponse.status === 200, `GET / returned ${rootResponse.status}`);
+  const rootType = rootResponse.headers.get("content-type") ?? "";
+  assert(
+    leg,
+    rootType === "text/html; charset=utf-8",
+    `GET / content-type was ${JSON.stringify(rootType)}`,
+  );
+  const rootCache = rootResponse.headers.get("cache-control") ?? "";
+  assert(
+    leg,
+    rootCache === "no-cache",
+    `GET / cache-control was ${JSON.stringify(rootCache)}`,
+  );
+  const rootHtml = await rootResponse.text();
+  assert(
+    leg,
+    rootHtml.includes('id="root"'),
+    "GET / did not serve the SPA shell",
+  );
+  const rootLength = String(Buffer.byteLength(rootHtml));
+  await assertStaticOwner("GET / 200");
+
+  const headResponse = await fetch(`${baseUrl}/`, {
+    method: "HEAD",
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(leg, headResponse.status === 200, `HEAD / returned ${headResponse.status}`);
+  const headType = headResponse.headers.get("content-type") ?? "";
+  const headCache = headResponse.headers.get("cache-control") ?? "";
+  const headLength = headResponse.headers.get("content-length") ?? "";
+  assert(
+    leg,
+    headType === rootType && headCache === rootCache && headLength === rootLength,
+    `HEAD / headers were ${JSON.stringify({ "content-type": headType, "cache-control": headCache, "content-length": headLength })}, expected ${JSON.stringify({ "content-type": rootType, "cache-control": rootCache, "content-length": rootLength })}`,
+  );
+  const headBody = await headResponse.text();
+  assert(leg, headBody === "", `HEAD / returned a body of ${headBody.length} chars`);
+  await assertStaticOwner("HEAD / 200");
+
+  const assetsDir = resolve(ROOT, "web/dist/assets");
+  const assetNames = existsSync(assetsDir)
+    ? readdirSync(assetsDir).filter((name) => name.endsWith(".js")).sort()
+    : [];
+  assert(
+    leg,
+    assetNames.length > 0,
+    "web/dist/assets has no .js bundle; run `npm run build:web` before acceptance",
+  );
+  const assetName = assetNames[0];
+  const assetPath = `/assets/${assetName}`;
+  const assetResponse = await fetch(`${baseUrl}${assetPath}`, {
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    assetResponse.status === 200,
+    `GET ${assetPath} returned ${assetResponse.status}`,
+  );
+  const assetType = assetResponse.headers.get("content-type") ?? "";
+  assert(
+    leg,
+    assetType === "text/javascript; charset=utf-8",
+    `GET ${assetPath} content-type was ${JSON.stringify(assetType)}`,
+  );
+  const assetCache = assetResponse.headers.get("cache-control") ?? "";
+  assert(
+    leg,
+    assetCache === "public, max-age=31536000, immutable",
+    `GET ${assetPath} cache-control was ${JSON.stringify(assetCache)}`,
+  );
+  const servedAsset = Buffer.from(await assetResponse.arrayBuffer());
+  const localAsset = readFileSync(join(assetsDir, assetName));
+  assert(
+    leg,
+    servedAsset.equals(localAsset),
+    `GET ${assetPath} bytes differ from web/dist (${servedAsset.length} served, ${localAsset.length} on disk)`,
+  );
+  await assertStaticOwner(`GET ${assetPath} 200`);
 
   const page = await fetch(`${baseUrl}/p/${PROJECT_KEY}`, {
     headers: bearer,
@@ -4569,6 +4717,7 @@ async function main() {
   const agentOwner = resolveAgentOwner(options);
   const webhookOwner = resolveWebhookOwner(options);
   const eventsOwner = resolveEventsOwner(options);
+  const staticOwner = resolveStaticOwner(options);
   const defaultUrl = defaultDatabaseUrl();
   const databaseName = `${ACCEPTANCE_PREFIX}${process.pid}_${Math.floor(Date.now() / 1000)}`;
   if (!databaseName.startsWith(ACCEPTANCE_PREFIX)) {
@@ -4643,10 +4792,11 @@ async function main() {
       agentOwner,
       webhookOwner,
       eventsOwner,
+      staticOwner,
     );
     pass(
       "server",
-      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}, writes on ${server.writesOwner}, issues on ${server.issuesOwner}, agent on ${server.agentOwner}, webhook on ${server.webhookOwner}, events on ${server.eventsOwner}`,
+      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}, writes on ${server.writesOwner}, issues on ${server.issuesOwner}, agent on ${server.agentOwner}, webhook on ${server.webhookOwner}, events on ${server.eventsOwner}, static on ${server.staticOwner}`,
     );
 
     gate.currentLeg = "http+sse";
@@ -4654,7 +4804,7 @@ async function main() {
     await httpLeg(server, acceptanceUrl, alphaToken);
     pass(
       "http+sse",
-      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, issue create/PATCH/labels/unblock, agent transition/comment/relation/block/release/claim-next, read-route ownership for every @reads family, session ownership, write-route ownership for every project/feature write, issue write-route ownership, agent-flow ownership for every @agent_flow, @agent_flow_delete, and @claims route, event-stream ownership for GET /api/events, and logout revocation`,
+      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, issue create/PATCH/labels/unblock, agent transition/comment/relation/block/release/claim-next, read-route ownership for every @reads family, session ownership, write-route ownership for every project/feature write, issue write-route ownership, agent-flow ownership for every @agent_flow, @agent_flow_delete, and @claims route, event-stream ownership for GET /api/events, static shell/HEAD/asset headers and bytes plus ownership, and logout revocation`,
     );
 
     gate.currentLeg = "webhook";

@@ -10,6 +10,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
+use axum::http::Method;
 use axum::http::request::Parts;
 use axum::middleware::{self, Next};
 use axum::response::Response;
@@ -42,6 +43,9 @@ pub struct AppState {
     pub rp_id: String,
     /// `COOKIE_SECURE`: whether session cookies carry the `Secure` attribute.
     pub cookie_secure: bool,
+    /// Static SPA source: the `CURVED_WEB_DIST` override, the debug `web/dist`
+    /// directory, or the release embedded assets.
+    pub spa: crate::spa::Spa,
 }
 
 /// Builds the router. `log_requests` mirrors `CURVED_REQUEST_LOG=1`.
@@ -68,8 +72,9 @@ where
 }
 
 /// Entrypoint for every request: the exact `/webhooks/github` path uses the
-/// webhook handler, `/api` and `/api/...` use the API dispatcher, and
-/// everything else is the constant route 404 in this slice.
+/// webhook handler, `/api` and `/api/...` use the API dispatcher, top-level
+/// GET/HEAD serves the built SPA, and every other method is the constant route
+/// 404.
 async fn fallback(State(state): State<AppState>, request: Request) -> Response {
     // `Request<Body>` is not `Sync`, so a shared reference cannot be held
     // across an await. `Parts` is; the body moves into the request context,
@@ -80,10 +85,14 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
         return finish(crate::webhook::handle(&state, &parts, body).await);
     }
     if path == "/api" || path.starts_with(API_PREFIX) {
-        handle_api(state, &parts, body).await
-    } else {
-        route_not_found()
+        return handle_api(state, &parts, body).await;
     }
+    // `/apiX` is not `/api`; it is a client-side route and falls through here,
+    // exactly like `app.ts`'s GET/HEAD branch.
+    if parts.method == Method::GET || parts.method == Method::HEAD {
+        return state.spa.serve(&parts.method, path);
+    }
+    route_not_found()
 }
 
 /// Reproduces `handleApi`'s path split and module order.

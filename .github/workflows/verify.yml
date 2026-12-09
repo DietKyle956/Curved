@@ -101,7 +101,8 @@ jobs:
         run: npm run build:web
 
   # The Rust workspace gate: format, lint, the crate-boundary fence over
-  # `cargo metadata`, tests, and a release build. It needs no Node setup.
+  # `cargo metadata`, tests, and a release build. The release build embeds
+  # `web/dist`, so this job builds the SPA first.
   rust:
     name: Rust
     runs-on: ubuntu-latest
@@ -131,6 +132,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      # The release build compiles `web/dist` into the binary, so the SPA must
+      # exist before any cargo step that builds it.
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Web build
+        run: npm run build:web
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -206,11 +221,13 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Build CLI
-        run: cargo build --release --locked --package curved
-
+      # `crates/curved-http/build.rs` embeds `web/dist` into release builds, so
+      # the SPA must exist before the release CLI/server is compiled.
       - name: Web build
         run: npm run build:web
+
+      - name: Build CLI
+        run: cargo build --release --locked --package curved
 
       - name: Parity
         env:

@@ -5,10 +5,12 @@
 The root `Dockerfile` is a multi-stage build. A web stage on `node:26-slim` runs
 `npm ci` and `npm run build:web`, and a Rust stage installs the musl target for
 Docker's `TARGETARCH` (`amd64` builds `x86_64-unknown-linux-musl`, `arm64`
-builds `aarch64-unknown-linux-musl`, with `rustls` and no OpenSSL) and builds
-`/curved`. The runtime stage stays `node:26-slim` for the transition: it copies
-`package.json`, the production `node_modules`, `src`, `migrations`, `web/dist`,
-and the Rust binary at `/curved`, and runs as the non-root `node` user. It has
+builds `aarch64-unknown-linux-musl`, with `rustls` and no OpenSSL), copies
+`web/dist` from the web stage, and builds `/curved` with the SPA embedded in the
+release binary. The runtime stage stays `node:26-slim` for the transition: it
+copies `package.json`, the production `node_modules`, `src`, `migrations`,
+`web/dist` (for the Node server), and the Rust binary at `/curved`, and runs as
+the non-root `node` user. It has
 no `ENTRYPOINT` and `CMD ["/curved","serve"]`; the Node `app` service overrides
 the command with `node src/composition/server.ts`, and the Rust `app-rs` service
 uses the default. The runtime needs only `DATABASE_URL`, `PORT`, and
@@ -91,8 +93,12 @@ trailing-slash form stay with the fallback; B8 adds an `@events` matcher for
 `GET` on exactly `/api/events`, proxied to `EVENTS_UPSTREAM` (default
 `app-rs:4747`) with `flush_interval -1`, so the server-sent event stream is
 native while every other method on that path and the trailing-slash form stay
-with the fallback; and a bare fallback is proxied to `APP_UPSTREAM` (Node), so
-the routes outside those matchers, static assets, and the passkey routes other
+with the fallback; B9 adds an `@static` matcher for `GET` and `HEAD` on every
+path outside `/api`, `/api/*`, and the exact `/webhooks/github`, proxied to
+`STATIC_UPSTREAM` (default `app-rs:4747`), so the SPA shell and assets are
+native while non-GET/HEAD methods and the API and webhook branches keep their
+owners; and a bare fallback is proxied to `APP_UPSTREAM` (Node), so
+the routes outside those matchers and the passkey routes other
 than availability, including the `/api/session/passkey*` routes until B10, stay
 on `app`. Only
 Caddy faces the network, and Postgres is reachable only from
@@ -372,7 +378,8 @@ docker compose -p curved-prod --env-file deploy/.env -f deploy/docker-compose.ym
 The workstation path still works and needs no image: the `curved` wrapper on
 `PATH` loads the deployed `DATABASE_URL` and opens the tunnel before it runs the
 checkout binary, and `agent add` needs no agent token. Without the wrapper,
-build once with `cargo build --workspace --release --locked`, export the tunneled
+build once with `npm run build:web` and then
+`cargo build --workspace --release --locked`, export the tunneled
 `DATABASE_URL` shown below, run `target/release/curved agent add <name>`, and
 set `CURVED_CLI_BIN` to that build when a harness should spawn it.
 
@@ -574,6 +581,21 @@ persists that rollback too, with the same re-read rule for `caddy`. Only `GET`
 on exactly `/api/events` moves with this knob; `/api/events/` and non-GET
 methods stay on Node. The SPA reconnects after the flip, and the new owner sends
 a fresh `ready` frame.
+
+The B9 static slice flips the same way:
+
+```sh
+STATIC_UPSTREAM=app:4747 docker compose -p curved-prod \
+  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+```
+
+Putting `STATIC_UPSTREAM=app:4747` in `deploy/.env` and rerunning the same `up`
+persists that rollback too, with the same re-read rule for `caddy`. Only
+top-level `GET` and `HEAD` outside `/api`, `/api/*`, and the exact
+`/webhooks/github` move with this knob; non-GET/HEAD methods and the API and
+webhook branches keep their owners, and the revert needs no snippet edit.
+`npm run acceptance -- --static-node` (or `STATIC_UPSTREAM=app:4747`) proves
+that direction.
 
 A rollback also prints that a migration which is not backward compatible needs a
 database restore instead of an image rollback: the newer schema stays in place

@@ -192,6 +192,14 @@ HTTP guards add 403 `"this action is restricted to humans"` / `"restricted to ag
 
 ## 7. Static SPA (`spa.ts`)
 
+Landed natively in `crates/curved-http/src/spa.rs`: the Rust handler reproduces
+the adapter below, and `crates/curved-http/build.rs` embeds `web/dist` for
+release builds (`CURVED_WEB_DIST` or a debug-build `web/dist` otherwise). Caddy
+hands it top-level `GET`/`HEAD` outside `/api`, `/api/*`, and the exact
+`/webhooks/github` through `STATIC_UPSTREAM` (default `app-rs:4747`), and
+`STATIC_UPSTREAM=app:4747` returns the slice to Node. The behavior below is the
+reference.
+
 Only reachable from top-level GET/HEAD; `/api` and exact webhook path are excluded. Decode pathname;
 decode failure, NUL, or backslash -> 404 `text/plain; charset=utf-8` `"Not found\n"`. Split on `/`,
 drop empties, reject any `.`/`..` -> same 404. Resolve under `webDistDir` (default `<cwd>/web/dist`,
@@ -317,11 +325,11 @@ headers; `[INFERENCE]` `Sse` supplies `text/event-stream` and `no-cache` but not
 closes immediately (status is fixed before the stream start error); replicate that if strict parity
 is required, otherwise document a 500 divergence.
 
-Static: prefer a small `tokio::fs` handler with the MIME map, cache rule, explicit `content-length`,
-and HEAD suppression. `ServeDir` adds `last-modified`/conditional/Range behavior and different MIME
-guesses; if used, wrap with `append_index_html_on_directories(false)` + index fallback + header
-mapper and accept/remove those differences after parity tests. The 503 and traversal 404 bodies stay
-custom.
+Static (landed in `crates/curved-http/src/spa.rs`): a small reader serves either
+the `CURVED_WEB_DIST`/debug directory or the embedded release set with the MIME
+map, cache rule, explicit `content-length`, and HEAD suppression. `ServeDir` is
+rejected because it adds `last-modified`/conditional/Range behavior and
+different MIME guesses; the 503 and traversal 404 bodies stay custom.
 
 Lifecycle: load `.env` without overriding, validate the UI token before creating the pool, bind
 `0.0.0.0:PORT`, print the same startup line, serve with `with_graceful_shutdown`. On SIGINT/SIGTERM
@@ -374,11 +382,11 @@ flow, and passkeys move from this table's wave 2 to B10.
 | 5 | Agent flow: transition, comments, relations, block, release, claims | highest | Actor matrix, claim ownership, `agent_busy`, `no_ready_issue` |
 | 6 | Webhook | medium | HMAC order, ignore semantics |
 | 7 | `GET /api/events` | high | LISTEN fan-out, cancellation, edge buffering |
-| 8 | Static SPA | medium | Shell, 503/traversal/cache, `web/dist` in the image |
+| 8 | Static SPA (landed in `crates/curved-http/src/spa.rs`) | medium | Shell, 503/traversal/cache, embedded `web/dist` in the release image |
 
 Wave 5 waits for the service-layer claim semantics and the partial unique index to be re-tested on
-real Postgres. Wave 7 depends on the hub and edge config. Wave 8 can move earlier if the Rust image
-ships the exact `web/dist`, but keep it separate so a static regression cannot mask an API one.
+real Postgres. Wave 7 depends on the hub and edge config. Wave 8 landed with the embedded release
+build, but stays separate so a static regression cannot mask an API one.
 
 ## 13. Open questions / risks
 

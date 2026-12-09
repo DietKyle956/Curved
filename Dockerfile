@@ -35,12 +35,15 @@ RUN case "${TARGETARCH:-amd64}" in \
 ENV RUSTFLAGS="-C target-feature=+crt-static"
 
 WORKDIR /app
-# The workspace manifest reads every member, and curved-postgres embeds
-# ../../migrations at build time, so all four are needed to build `curved`.
+# The workspace manifest reads every member, curved-postgres embeds
+# ../../migrations at build time, and the release build embeds `web/dist`, so
+# all of them are needed to build `curved`.
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY xtask ./xtask
 COPY migrations ./migrations
+# The web stage built the SPA; the release build compiles it into the binary.
+COPY --from=web /app/web/dist ./web/dist
 RUN cargo build --release --locked --package curved --target "$(cat /rust-target)" \
  && mkdir -p /out \
  && cp "target/$(cat /rust-target)/release/curved" /out/curved
