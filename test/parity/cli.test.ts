@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { runCli } from "./lib/command.ts";
 import {
   seedAgent,
-  seedAgentMove,
+  seedAgentClaim,
   seedFeature,
   seedIssue,
   seedProject,
@@ -420,7 +420,7 @@ function issueRelationsCase(): CliCase {
         });
         await seedIssue(client, { project: "TAC", title: "Other task" });
         const { token } = await seedAgent(client, "alice");
-        await seedAgentMove(client, "TAC-1", "in_progress", "alice");
+        await seedAgentClaim(client, "TAC-1", "alice");
         return { CURVED_AGENT_TOKEN: token };
       }),
     steps: [

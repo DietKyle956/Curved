@@ -173,13 +173,13 @@ export async function seedIssue(
 }
 
 /**
- * Applies the side effects of `move_issue` for an agent claim: the status, the
- * `claimed_by` assignment, and one `status` event.
+ * Seeds an already-seeded issue as claimed in progress by `agent`. This is the
+ * one persisted claim state the fixtures need; other transitions go through the
+ * CLI so the harness never restates the claim policy.
  */
-export async function seedAgentMove(
+export async function seedAgentClaim(
   client: Client,
   key: string,
-  to: string,
   agent: string,
 ): Promise<void> {
   const found = await client.query<{
@@ -190,16 +190,15 @@ export async function seedAgentMove(
   if (issue === undefined) {
     throw new Error(`issue ${key} is not seeded`);
   }
-  const claimedBy = to === "in_progress" || to === "in_review" ? agent : null;
   await client.query(
-    "update issues set status = $1, claimed_by = $2, updated_at = now() where id = $3",
-    [to, claimedBy, issue.id],
+    "update issues set status = 'in_progress', claimed_by = $1, updated_at = now() where id = $2",
+    [agent, issue.id],
   );
   await client.query(
     `insert into issue_events
        (issue_id, kind, actor_type, from_status, to_status, body)
-     values ($1, 'status', 'agent', $2, $3, null)`,
-    [issue.id, issue.status, to],
+     values ($1, 'status', 'agent', $2, 'in_progress', null)`,
+    [issue.id, issue.status],
   );
 }
 
