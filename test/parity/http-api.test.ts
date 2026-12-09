@@ -174,18 +174,17 @@ function isAgentFlowRequest(method: string, target: string): boolean {
  * in the read cluster (B1), POST/DELETE on exactly `/api/session` (B2), a
  * POST/PATCH/DELETE on exactly `/api/projects` or under `/api/projects/` (B3),
  * one of the four issue writes (B4), an agent-flow issue action or claim (B5),
- * or any method on exactly `/webhooks/github` (B7). Everything else in the
- * frozen dialogue still goes to Node, including the trailing-slash
- * `/webhooks/github/` form. Keep this list in sync with the `@reads`,
- * `@session`, `@writes`, `@issue_create`, `@issue_patch`, `@issue_actions`,
+ * or a POST on exactly `/webhooks/github` (B7). Everything else in the frozen
+ * dialogue still goes to Node, including non-POST methods on the webhook path
+ * and the trailing-slash `/webhooks/github/` form, mirroring the POST-only
+ * `@webhook` matcher. Keep this list in sync with the `@reads`, `@session`,
+ * `@writes`, `@issue_create`, `@issue_patch`, `@issue_actions`,
  * `@agent_flow`, `@agent_flow_delete`, `@claims`, and `@webhook` matchers in
- * `deploy/routes.caddy`.
+ * `deploy/routes.caddy`. The Rust handler's own non-POST contract is covered
+ * by `crates/curved/tests/http_webhook.rs`, not this harness.
  */
 function isRustRequest(method: string, target: string): boolean {
   const path = target.split("?", 1)[0] ?? target;
-  if (path === "/webhooks/github") {
-    return true;
-  }
   if (path === "/api/session") {
     return method === "POST" || method === "DELETE";
   }
@@ -206,6 +205,9 @@ function isRustRequest(method: string, target: string): boolean {
   if (isAgentFlowRequest(method, target)) {
     return true;
   }
+  if (method === "POST" && path === "/webhooks/github") {
+    return true;
+  }
   return (
     (method === "POST" || method === "PATCH" || method === "DELETE") &&
     (path === "/api/projects" || path.startsWith("/api/projects/"))
@@ -215,7 +217,8 @@ function isRustRequest(method: string, target: string): boolean {
 interface ScenarioOptions {
   /**
    * Routes all native slices (reads, session, project, issue writes, the agent
-   * flow, and the GitHub webhook) to Rust.
+   * flow, and the GitHub webhook POST deliveries) to Rust; the non-POST
+   * webhook route-404 remains a Node request, as in deployment.
    */
   rustOwned: boolean;
 }
@@ -1247,12 +1250,13 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
         "illegal_transition",
       );
 
-      // GitHub webhook slice (B7): Node records these from its oracle, and the
-      // mixed-owner replay routes every `/webhooks/github` call to Rust. The
-      // git actor may only move In Progress -> In Review -> Done, so move
-      // TAC-4 to In Progress through the existing transition route first. This
-      // setup is state, not a webhook exchange, so it is not recorded: the
-      // golden gains only the `webhook.*` steps.
+      // GitHub webhook slice (B7): Node records these from its oracle. In the
+      // mixed-owner replay the POST deliveries are Rust-owned while the final
+      // non-POST route-404 stays on the Node fallback, mirroring the POST-only
+      // `@webhook` matcher. The git actor may only move In Progress -> In
+      // Review -> Done, so move TAC-4 to In Progress through the existing
+      // transition route first. This setup is state, not a webhook exchange,
+      // so it is not recorded: the golden gains only the `webhook.*` steps.
       const webhookSetup = await directCall(
         server,
         "POST",
@@ -1509,22 +1513,24 @@ async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
         const webhookSteps = steps.filter((step) =>
           WEBHOOK_STEP.test(step.id),
         );
-        const webhookDeliveries = webhookSteps.filter(
-          (step) => step.path === "/webhooks/github",
+        const webhookPostSteps = webhookSteps.filter(
+          (step) => step.method === "POST" && step.path === "/webhooks/github",
         );
         assert.ok(
-          webhookDeliveries.length > 0,
-          "the dialogue must record at least one webhook delivery",
+          webhookPostSteps.length > 0,
+          "the dialogue must record at least one webhook POST",
         );
         assert.equal(
           webhookRequests,
-          webhookDeliveries.length,
-          "every B7 webhook delivery in the dialogue must be served by Rust",
+          webhookPostSteps.length,
+          "every B7 webhook POST in the dialogue must be served by Rust",
         );
         assert.equal(
           webhookNodeRequests,
-          0,
-          "the Node server must not serve any B7 webhook request",
+          webhookSteps.filter(
+            (step) => step.method !== "POST" && step.path === "/webhooks/github",
+          ).length,
+          "the non-POST webhook route 404 must stay on the Node fallback",
         );
       }
       await checkJsonGolden("http-api.json", { requests: steps });

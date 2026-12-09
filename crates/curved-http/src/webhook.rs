@@ -8,7 +8,7 @@
 //! parsed and handed to the use case. There is no content-type requirement and
 //! no delivery-id deduplication.
 
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::Method;
 use axum::http::StatusCode;
 use axum::http::header::HeaderName;
@@ -23,17 +23,16 @@ use serde_json::Value;
 
 use crate::app::AppState;
 use crate::auth::combined_header;
-use crate::body::{JSON_BODY_LIMIT_BYTES, validation_error};
+use crate::body::{JSON_BODY_LIMIT_BYTES, TOO_LARGE, read_body_to_limit, validation_error};
 use crate::error::{json_response, route_not_found};
 
-/// The read cap handed to `to_bytes`. Three UTF-16 code units cost at most
-/// nine UTF-8 bytes, so one MiB of text can never exceed this ceiling.
+/// The read cap handed to [`read_body_to_limit`]. Three UTF-16 code units cost
+/// at most nine UTF-8 bytes, so one MiB of text can never exceed this ceiling.
 const READ_LIMIT_BYTES: usize = 8 * 1024 * 1024;
 
 const SIGNATURE_HEADER: HeaderName = HeaderName::from_static("x-hub-signature-256");
 const EVENT_HEADER: HeaderName = HeaderName::from_static("x-github-event");
 
-const TOO_LARGE: &str = "request body must be at most 1 MiB";
 const INVALID_JSON: &str = "webhook body must be valid JSON";
 const SIGNATURE_MISMATCH: &str = "webhook signature mismatch";
 const NOT_CONFIGURED: &str = "GITHUB_WEBHOOK_SECRET is not configured";
@@ -60,17 +59,7 @@ pub async fn handle(state: &AppState, parts: &Parts, body: Body) -> AppResult<Re
         return Err(webhook_not_configured());
     }
 
-    let bytes = match to_bytes(body, READ_LIMIT_BYTES).await {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            if std::error::Error::source(&error)
-                .is_some_and(|source| source.is::<http_body_util::LengthLimitError>())
-            {
-                return Err(validation_error(TOO_LARGE));
-            }
-            return Err(AppError::internal(error));
-        }
-    };
+    let bytes = read_body_to_limit(body, READ_LIMIT_BYTES).await?;
 
     let text = String::from_utf8_lossy(&bytes);
     if text.encode_utf16().count() > JSON_BODY_LIMIT_BYTES {
