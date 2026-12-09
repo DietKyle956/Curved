@@ -197,6 +197,41 @@ async fn get_on_the_webhook_path_is_the_constant_route_404() {
 }
 
 #[tokio::test]
+async fn post_on_the_trailing_slash_is_the_route_404() {
+    let db = seeded_db("http_webhook_trailing_slash").await;
+    let server = start(&db);
+    db.seed_issue("WBK", 13, "Trailing slash target")
+        .await
+        .expect("seed");
+    let body = pull_request_payload(
+        "opened",
+        13,
+        false,
+        false,
+        "Trailing slash target",
+        "feature/WBK-13",
+    );
+    let value = signature(SECRET.as_bytes(), body.as_bytes());
+    let path = format!("{WEBHOOK_PATH}/");
+    let response = server.request(
+        "POST",
+        &path,
+        &[
+            ("Content-Type", "application/json"),
+            ("X-GitHub-Event", "pull_request"),
+            ("X-Hub-Signature-256", value.as_str()),
+        ],
+        Some(body.as_bytes()),
+    );
+    assert_json(&response, 404, &route_not_found());
+    assert_eq!(
+        db.issue_state("WBK-13").await.expect("issue state"),
+        ("todo".to_owned(), None)
+    );
+    assert_eq!(git_event_count(&timeline(&server, "WBK-13")), 0);
+}
+
+#[tokio::test]
 async fn blank_secret_fails_before_body_and_signature() {
     let db = seeded_db("http_webhook_blank_secret").await;
 

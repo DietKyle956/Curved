@@ -14,8 +14,8 @@ replayed against it; the HTTP corpus is still generated from Node while that
 seam remains Node, but is also replayed with the B1 read cluster, the B2
 session slice, the B3 project and feature write slice, the B4 issue write slice,
 the B5 agent flow (issue transition, comments, relations, block, release, and
-claim-next), and the B7 GitHub webhook (signed deliveries plus the non-POST 404)
-served by Rust (see
+claim-next), and the B7 GitHub webhook (signed deliveries served by Rust, with
+the trailing-slash and non-POST forms staying on Node, see
 [Mixed-owner replay](#mixed-owner-replay)). Goldens are reviewed like code and
 never hand-written.
 
@@ -112,8 +112,10 @@ oracle alone.
   `/api/session` with no prefix match, so `/api/session/passkey*` stays on Node,
   for the `@writes` matcher, which is `POST` on exactly `/api/projects` plus
   `POST`, `PATCH`, and `DELETE` under `/api/projects/*`, and for the issue
-  write, agent-flow, and webhook matchers below; GET on those paths still matches
-  `@reads`, so the project, feature, and issue reads keep the B1 owner. Rust ids
+  write and agent-flow matchers below; GET on those paths still matches
+  `@reads`, so the project, feature, and issue reads keep the B1 owner. The
+  `@webhook` matcher is separate: only `POST` on exactly `/webhooks/github` goes
+  to Rust; every other method and the trailing-slash form stay on Node. Rust ids
   go to Rust and every other id to Node, so a write in the dialogue is
   immediately visible to the native reads through the shared database.
 - The B4 issue writes follow the same rule: `@issue_create` is `POST` on
@@ -165,32 +167,36 @@ oracle alone.
   Every one of them is served by Rust, so the `@agent_flow`,
   `@agent_flow_delete`, and `@claims` matchers are exercised on both their POST
   and DELETE shapes.
-- The B7 GitHub webhook slice follows the same rule: `POST /webhooks/github`
-  and its non-POST 404 are Rust-owned by the `@webhook` matcher on the exact
-  path, which routes to `WEBHOOK_UPSTREAM` (default `app-rs:4747`); the
-  trailing-slash form `/webhooks/github/` stays on Node because the matcher is
-  an exact path match, and `--webhook-node` (or `WEBHOOK_UPSTREAM=app:4747`)
-  reverts the slice to the Node fallback. The dialogue sends an unsigned and a
-  wrong-signature delivery (401), a correctly signed malformed body (400), an
-  ignored push event and an ignored draft pull request, an opened non-draft
-  that moves In Progress -> In Review as the git actor, its replay that is
-  ignored and appends no event, and a closed merged pull request that moves In
-  Review -> Done, following each move with `GET /api/issues/TAC-4` to prove the
-  status and event history; the final `GET /webhooks/github` exercises the
-  non-POST route-not-found 404.
+- The B7 GitHub webhook slice follows the same rule: `POST /webhooks/github` is
+  Rust-owned by the `@webhook` matcher on the exact path, which routes to
+  `WEBHOOK_UPSTREAM` (default `app-rs:4747`); the trailing-slash form
+  `/webhooks/github/` stays on Node because the matcher is an exact path match,
+  the non-POST form stays on Node too, because the matcher is method-scoped;
+  Rust's own non-POST route 404 is covered directly in
+  `crates/curved/tests/http_webhook.rs`, and `--webhook-node` (or
+  `WEBHOOK_UPSTREAM=app:4747`) reverts the slice to the Node fallback. The
+  dialogue sends an unsigned and a wrong-signature delivery (401), a correctly
+  signed malformed body (400), an ignored push event and an ignored draft pull
+  request, an opened non-draft that moves In Progress -> In Review as the git
+  actor, its replay that is ignored and appends no event, and a closed merged
+  pull request that moves In Review -> Done, following each move with
+  `GET /api/issues/TAC-4` to prove the status and event history; the final
+  `GET /webhooks/github` exercises the Node-owned non-POST route-not-found 404
+  (the same constant body Rust returns for a non-POST request).
 - Each response is captured exactly as in the all-Node scenario, and the whole
   ordered dialogue is compared against the one frozen `http-api.json`. The
   replay adds no golden and no divergence entry; a response that differs from
   the Node recording fails the same golden check. The scenario asserts at least
   one request took the Rust path, so a mis-selected corpus cannot pass
-  vacuously, and it counts the issue-write, agent-flow, and webhook ids to
-  assert every one of them was served by the Rust server and no webhook step
-  reached Node. The `http-api.json` golden itself stays Node-recorded:
+  vacuously, and it counts the issue-write and agent-flow ids to assert every
+  one of them was served by the Rust server, and the webhook ids to assert
+  every webhook POST reached Rust while only the non-POST route 404 stayed on
+  Node. The `http-api.json` golden itself stays Node-recorded:
   `npm run parity:generate` records the issue writes, the agent flow, and the
   webhook dialogue from the Node oracle like every other HTTP step, and the
   mixed-owner replay only changes which server answers.
 
-The B1, B2, B3, B4, B5, and B6 edges themselves are proven outside the parity
+The B1, B2, B3, B4, B5, and B7 edges themselves are proven outside the parity
 harness, because the goldens describe responses, not which process answered. The
 mixed-owner acceptance stack (`scripts/acceptance.mjs`) starts Node, `app-rs`,
 and the pinned Caddy image with `deploy/routes.caddy` and sends every HTTP leg
@@ -216,15 +222,16 @@ the agent 403, the illegal 409, and the malformed-number 404), the issue
 write families' create, PATCH (including the agent 403), label set/clear
 (including the agent 403), and unblock success/400 families, the agent-flow
 families' transition, comment, relation add/remove, block, release, and
-claim-next lines, and the webhook families' signed 200, unsigned 401, and
-non-POST route-404 lines on the exact `/webhooks/github` path (owned by
-`app-rs` by default, `app` under `--webhook-node`) while the trailing-slash
-`POST /webhooks/github/ 404` stays in `app`, the gate requires the exact line
-in the owning app's log within 5s and never in the other's, plus a direct probe
-to the Rust port that appears only in `app-rs`'s log. The project list is
-excluded because the Node healthcheck polls it. `npm run smoke:compose`
-makes the same assertions from the deployed compose logs for `/api/me`, project
-detail, `/api/ready`, and issue detail, plus the session route's
+claim-next lines, and the webhook families' signed 200 and unsigned 401 lines
+on `/webhooks/github` (owned by `app-rs` by default, `app` under
+`--webhook-node`) while the non-POST `GET /webhooks/github 404` and the
+trailing-slash `POST /webhooks/github/ 404` stay in `app`, the gate requires
+the exact line in the owning app's log within 5s and never in the other's, plus
+a direct probe to the Rust port that appears only in `app-rs`'s log. The
+project list is excluded because the Node healthcheck polls it.
+`npm run smoke:compose` makes the same assertions from the deployed compose
+logs for `/api/me`, project detail, `/api/ready`, and issue detail, plus the
+session route's
 `POST /api/session 200` and `DELETE /api/session 204` lines (the logout probe is
 also checked for a 204, an empty body, and the cleared `curved_session` cookie),
 the issue write families `POST /api/issues 201`, `PATCH /api/issues/SMK-1 200`,
