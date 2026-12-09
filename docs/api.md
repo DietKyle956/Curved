@@ -6,8 +6,10 @@
 this Node process and the Rust `app-rs` service by slice (see
 `docs/operations.md`); `POST /webhooks/github` defaults to `curved serve` on
 `app-rs` through the `WEBHOOK_UPSTREAM` matcher (default `app-rs:4747`), and
-`WEBHOOK_UPSTREAM=app:4747` returns it to Node until B11. The request and
-response contract below is the same on both sides.
+`WEBHOOK_UPSTREAM=app:4747` returns it to Node until B11. `GET /api/events`
+likewise defaults to `curved serve` through the `EVENTS_UPSTREAM` matcher
+(default `app-rs:4747`), and `EVENTS_UPSTREAM=app:4747` returns the stream to
+Node. The request and response contract below is the same on both sides.
 
 ## Prerequisites
 
@@ -95,7 +97,8 @@ options and completion pair is unauthenticated.
 `GET /api/events` is the one exception: it authenticates by the `curved_session`
 cookie only and ignores `Authorization`, because `EventSource` cannot set request
 headers. A request with no cookie, including a bearer-only request, is
-`401 not_authenticated` JSON.
+`401 not_authenticated` JSON. The rule is the same whether `curved serve` or the
+Node fallback answers the stream.
 
 `POST /api/session`, `POST /api/session/passkey/options`, and
 `POST /api/session/passkey` are the unauthenticated `/api` routes; every other
@@ -110,8 +113,13 @@ Migration `0005` adds `notify_issue_change()`, which fires on
 owning project. `GET /api/events` is a cookie-authenticated `text/event-stream`
 that sends `ready` once the subscription exists, one `issues_changed` frame per
 notification carrying the project id as `data`, and a `ping` every 25 seconds.
-One lazily opened shared `pg.Client` per app runs a single `LISTEN
-issues_changed` and fans notifications out to that app's subscribers. Migration
+The serving process opens one lazy `LISTEN issues_changed` client and fans
+notifications out to its subscribers; in `curved serve` that is one
+`PgEventHub` per process, subscribing before the stream starts and unsubscribing
+when the client disconnects. `curved serve` serves the stream by default behind
+Caddy's `@events` matcher on `GET /api/events` (`EVENTS_UPSTREAM`, default
+`app-rs:4747`); `EVENTS_UPSTREAM=app:4747` returns it to Node, and the frames,
+headers, and auth rule are identical on either side. Migration
 `0012` adds triggers on `project_features` that publish the same
 `issues_changed` notification with the owning project id on insert and status
 update, so an open project page refreshes its feature list on the existing
@@ -232,7 +240,7 @@ Issues in archived projects are never ready.
 | `DELETE` | `/api/issues/:key/relations/:blocking` | human or agent | `{ issue }`; idempotent |
 | `GET` | `/api/ready` | human or agent | `{ ready, busy }`; `busy` is a string array of the caller's held keys, one per occupied project (empty for a human); optional `project` filter scopes `busy` to that project (malformed key is `validation`, unknown key is `not_found`); archived projects contribute no rows |
 | `POST` | `/api/claims/next` | agent only | `{ issue }`; optional `project` filter (malformed key is `validation`, unknown key is `not_found`) |
-| `GET` | `/api/events` | human session cookie only | `text/event-stream`; `ready`, `issues_changed` (project id as `data`), and a 25 second `ping` |
+| `GET` | `/api/events` | human session cookie only | `text/event-stream`; served by `curved serve` via `EVENTS_UPSTREAM` (default `app-rs:4747`), Node fallback until B11; `ready`, `issues_changed` (project id as `data`), and a 25 second `ping` |
 | `POST` | `/webhooks/github` | `x-hub-signature-256` HMAC of the raw body | Outside `/api`; served by `curved serve` via `WEBHOOK_UPSTREAM` (default `app-rs:4747`); `{"ok":true}` when an issue moved, `{"ok":true,"ignored":true}` otherwise |
 
 Mutating `/api` requests with a body must send `Content-Type: application/json`;

@@ -211,12 +211,14 @@ The orchestrator creates one throwaway database,
 - `server` - the orchestrator starts Node `app` (`npm start`) and Rust
   `app-rs` (`target/release/curved serve`) on free ports, plus the pinned
   `caddy:2.10-alpine` image over `--network host` with a plain
-  `http://localhost:<port>` site importing `deploy/routes.caddy`. Every HTTP,
-  SSE, and browser request goes through Caddy, and the stack waits for
+  `http://localhost:<port>` site importing `deploy/routes.caddy`, so Caddy sends
+  `GET /api/events` to `EVENTS_UPSTREAM` (`app-rs` by default). Every HTTP, SSE,
+  and browser request goes through Caddy, and the stack waits for
   `/api/projects` to answer 401 without a bearer and 200 with one before
   starting the browser.
-- `http+sse` - the UI bearer and the session cookie, the `ready` frame, an
-  `issues_changed` frame for the acceptance project, the feature routes on
+- `http+sse` - the UI bearer and the session cookie, the `ready` and
+  `issues_changed` frames from the `EVENTS_UPSTREAM` owner (`app-rs` by
+  default), the feature routes on
   their own `HFE` project (create as a human, list with and without `?status=`,
   `PATCH` to `in_progress`, an agent create, an agent `PATCH` answered
   `403 forbidden_transition`, a malformed number answered `404`, and
@@ -269,12 +271,18 @@ Prerequisites: Docker with Postgres from `docker compose up -d`, the pinned
 found on `PATH` as `chromium`, `chromium-browser`, `google-chrome`, or
 `google-chrome-stable`, or named by `CHROMIUM_BIN`.
 
-Two flags reach `node scripts/acceptance.mjs` through
+Flags reach `node scripts/acceptance.mjs` through
 `npm run acceptance -- <flag>`:
 
 - `--skip-browser` - skip the browser leg, for a machine without Chromium.
 - `--keep` - keep the throwaway database and print its name instead of dropping
   it.
+- `--reads-node`, `--session-node`, `--writes-node`, `--issues-node`,
+  `--agent-node`, `--webhook-node`, and `--events-node` - assert one slice's
+  rollback direction instead of default Rust ownership; the matching
+  `READS_UPSTREAM=app:4747` through `EVENTS_UPSTREAM=app:4747` environment
+  variable has the same effect. `--events-node` requires the Node owner to send
+  a fresh `ready` frame and `issues_changed` frames on `/api/events`.
 
 The browser leg writes run-scoped screenshots to the system temp directory
 (`curved-acceptance-<run id>-board.png`, `-detail.png`, `-second-tab.png`,

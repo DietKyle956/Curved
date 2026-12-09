@@ -114,7 +114,7 @@ CLI and HTTP API.
 | `DELETE /api/issues/:key/relations/:blocking` | H+A | Removes a blocking relation idempotently. | `issue unrelate` | `remove_relation` |
 | `GET /api/ready` | H+A | Returns the ready queue and the caller's busy keys, optionally scoped to one project. | `ready` | `list_ready` |
 | `POST /api/claims/next` | A | Claims the next ready issue, optionally scoped to one project. | `claim` | `claim_next` |
-| `GET /api/events` | Session | Streams `ready`, `issues_changed`, and a 25 second ping as server-sent events to a human browser session. | - | - |
+| `GET /api/events` | Session | Streams `ready`, `issues_changed`, and a 25 second ping as server-sent events to a human browser session; served by Rust `curved serve` behind `EVENTS_UPSTREAM` (default `app-rs:4747`), with Node the fallback. | - | - |
 | `POST /webhooks/github` | Git | Moves issues from signed GitHub pull request deliveries; served by Rust `curved serve` behind `WEBHOOK_UPSTREAM` (default `app-rs:4747`), with Node the fallback until B11. | - | - |
 
 ## Surface-only operations
@@ -128,7 +128,9 @@ column.
   `POST /api/passkeys/options`, `POST /api/passkeys`,
   `DELETE /api/passkeys/:id`, `POST /api/session/passkey/options`, and
   `POST /api/session/passkey` authenticate a human cookie. `GET /api/events` is
-  the browser's server-sent event stream.
+  the browser's server-sent event stream; Rust `curved serve` serves it through
+  `EVENTS_UPSTREAM` (default `app-rs:4747`), and `EVENTS_UPSTREAM=app:4747`
+  reverts it to Node.
 - Local operational CLI: `migrate` applies schema migrations, `agent add` mints
   an agent credential, and `git-branch` derives a branch name. None has an HTTP
   or MCP route; `help` is local presentation.

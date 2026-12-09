@@ -17,7 +17,7 @@ The product constraints themselves (status machine, one active claim per agent
 per project, append-only history) are in `AGENTS.md` and `initial_idea.md`. This file is about
 where their implementation lives.
 
-B1/B2/B3/B4/B5/B7 transition state: the production stack runs two backend
+B1/B2/B3/B4/B5/B7/B8 transition state: the production stack runs two backend
 processes from one image while route ownership moves to Rust. Route ownership
 lives in the single checked-in `deploy/routes.caddy` snippet imported by
 `deploy/Caddyfile`. The B1 matcher (`@reads`) sends GET `/api/me`,
@@ -43,25 +43,31 @@ block, release, and claim-next are native. B7 adds the `@webhook` matcher, which
 sends `POST` on exactly `/webhooks/github` to
 `{$WEBHOOK_UPSTREAM:app-rs:4747}`, so the GitHub webhook is native while every
 other method on that path and the trailing-slash form `/webhooks/github/` keep
-the fallback owner. The bare fallback sends everything else to
-`{$APP_UPSTREAM:app:4747}`: Node still owns `/api/events` (handled by
-`deploy/Caddyfile`), static assets, and the passkey routes other than
-availability, including `/api/session/passkey*`. The native side is the
+the fallback owner. B8 adds the `@events` matcher, which sends `GET` on exactly
+`/api/events` to `{$EVENTS_UPSTREAM:app-rs:4747}` with `flush_interval -1`, so
+the server-sent event stream is native while every other method on that path
+and the trailing-slash form `/api/events/` keep the fallback owner. The bare
+fallback sends everything else to `{$APP_UPSTREAM:app:4747}`: Node still owns
+static assets and the passkey routes other than availability, including
+`/api/session/passkey*`. The native side is the
 `curved-http` crate: `crates/curved-http/src/app.rs` is the dispatcher, and the
 project, feature, issue write, and agent-flow handlers live in
 `crates/curved-http/src/routes/projects.rs`,
 `crates/curved-http/src/routes/features.rs`,
 `crates/curved-http/src/routes/issues.rs`, and
 `crates/curved-http/src/routes/claims.rs` beside the B1 read modules, with the
-webhook handler in `crates/curved-http/src/webhook.rs`;
+webhook handler in `crates/curved-http/src/webhook.rs`, and the event stream
+handler in `crates/curved-http/src/sse.rs`, which subscribes through the
+`PgEventHub` wired in `crates/curved-composition/src/lib.rs`;
 `crates/curved-composition/src/serve.rs` is the `curved serve` entrypoint. A
 slice rollback is an upstream change plus a Caddy recreate, independently per
 slice: `READS_UPSTREAM=app:4747` reverts reads, `SESSION_UPSTREAM=app:4747`
 reverts session create and logout, `WRITES_UPSTREAM=app:4747` reverts
 project and feature writes, `ISSUES_UPSTREAM=app:4747` reverts issue create,
 patch, label replacement, and unblock, `AGENT_UPSTREAM=app:4747` reverts the
-agent flow, and `WEBHOOK_UPSTREAM=app:4747` reverts the GitHub webhook, each in
-the environment or `deploy/.env`.
+agent flow, `WEBHOOK_UPSTREAM=app:4747` reverts the GitHub webhook, and
+`EVENTS_UPSTREAM=app:4747` reverts the event stream, each in the environment or
+`deploy/.env`.
 Schema setup belongs to the Rust workspace:
 `crates/curved-postgres/src/migrate.rs` owns the embedded runner, the
 `schema_migrations` ledger SQL, and `MIGRATION_LOCK_KEY`, and
@@ -650,7 +656,7 @@ with it and keeps asserting the same code, message, or state.
 | Feature domain contract in isolation | `test/feature-domain.test.ts` imports the domain modules directly (`features.ts`, `validation.ts`, `types.ts`, `errors.ts`), with no database and no app | The three status names and the `planned` default, every legal edge and every other edge illegal, `isFeatureStatus` and `validateFeatureStatus`, title/description/number validation boundaries, and the record's contract fields |
 | Application use cases against a real Postgres test database | `test/transitions.test.ts`, `test/issues.test.ts`, `test/agents.test.ts` (claim and queue cases), `test/blocking.test.ts`, `test/comments.test.ts`, `test/labels.test.ts`, `test/relations.test.ts`, `test/events.test.ts`, `test/specs.test.ts`, `test/projects.test.ts` (use cases, plus the transaction-scoped ports commit/rollback and repository find-by-key cases), `test/feature-use-cases.test.ts` and `test/feature-persistence.test.ts` (feature use cases and their repository, notification, and cascade proofs); setup via `openTestDatabase` in `test/helpers/db.ts` | Transition graph and actor authority, spec creation/marking/guards and queue exclusion, claim fence, claim-column transitions, event appends, error codes and messages, per-project feature numbering (including concurrent creates), listing order and status filter, the feature status graph with human-only moves, and feature rows dying with their project |
 | HTTP routes against the built app | `test/http.test.ts` constructs `createApp` with ports and a real `createEventHub` instance (closed in teardown) and calls `app.handle` with real `Request` objects; its SPA fallback cases construct their own `createApp` with a fixture `webDistDir`. `test/feature-http.test.ts` drives the feature routes through `createApp` the same way. `test/github.test.ts` also belongs here: it creates a hub and drives webhook cases through `createApp`; only its three pure-helper cases and the use case guard case that bypasses HTTP do not | Status codes, auth (UI bearer, session cookie, `crv_` agent bearer), payload shapes, no-CORS and JSON rules, SPA serving and 503, webhook signature and event mapping, feature create/list/move with the human/agent split and the 404/409 rules |
-| SSE and the event hub | `test/sse.test.ts`, `test/event-hub.test.ts` with a real hub against Postgres | `ready`/`issues_changed`/`ping` frames, cookie-only stream auth, one LISTEN client shared by subscribers, subscription release on cancel, and feature insert/update notifications reaching the same channel (proven by `test/feature-persistence.test.ts`) |
+| SSE and the event hub | `test/sse.test.ts` and `test/event-hub.test.ts` for the Node reference, plus the Rust handler in `crates/curved-http/src/sse.rs` and the differential in `npm run parity`; `crates/curved-postgres/src/event_hub.rs` runs the real hub against Postgres | `ready`/`issues_changed`/`ping` frames and exact headers, cookie-only stream auth, one LISTEN client shared by subscribers, subscription release on cancel, and feature insert/update notifications reaching the same channel (proven by `test/feature-persistence.test.ts`) |
 | Spawned CLI | `test/parity/cli.test.ts` replays the frozen golden corpus through the Rust `curved` binary selected by `CURVED_CLI_BIN` (default `target/release/curved`) as a child process | argv parsing, output, exit codes, agent token handling |
 | Spawned MCP stdio process | `test/parity/mcp.test.ts` replays the frozen transcript through the Rust `curved mcp` process selected by `CURVED_MCP_BIN`/`CURVED_MCP_ARGS` (default `target/release/curved` + `["mcp"]`); `test/mcp.test.ts` still runs the legacy Node adapter (`src/composition/mcp.ts`) through `StdioClientTransport` until CRV-50 | Tool schemas, agent resolution from `CURVED_AGENT_TOKEN`, results and error results |
 | Raw-SQL invariant proofs | `test/events.test.ts` and `test/comments.test.ts` assert SQLSTATE `23001` on UPDATE and DELETE of `issue_events`; `test/projects.test.ts` proves the same DELETE still fails outside the project-delete path; `crates/curved-testing/tests/migrate.rs` proves the embedded runner applies each file once and the schema catalog matches the checked-in golden | Database-enforced invariants that no TypeScript test can prove |
