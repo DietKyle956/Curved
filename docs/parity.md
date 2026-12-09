@@ -10,7 +10,12 @@ directly.
 The CLI corpus was recorded from the Node CLI before the Phase A cutover retired
 it, and is now frozen reference data replayed against the Rust `curved` binary.
 The MCP and HTTP corpora are still generated from Node while those seams remain
-Node. Goldens are reviewed like code and never hand-written.
+Node, but the HTTP corpus is also replayed with the B1 read cluster, the B2
+session slice, the B3 project and feature write slice, the B4 issue write slice,
+and the B5 agent flow (issue transition, comments, relations, block, release,
+and claim-next) served by Rust (see
+[Mixed-owner replay](#mixed-owner-replay)). Goldens are reviewed like code and
+never hand-written.
 
 ## Evidence classes
 
@@ -20,7 +25,7 @@ The harness records three kinds of evidence.
 |---|---|---|
 | CLI transcripts | `runCli` in `test/parity/lib/command.ts` spawns the Rust `curved` binary (default `target/release/curved`, selected by `CURVED_CLI_BIN`) with a fixed argv list, a throwaway `DATABASE_URL`, and a seeded agent token | argv, exit code, and normalized stdout and stderr, stored as exact strings; human output is byte-for-byte after `normalizeRawText` replaces only timestamps, tokens, and session cookies, while `--json` stdout is parsed through `normalizeJsonText` (object and array order preserved, two-space indent, trailing newline) and the resulting string is compared exactly, so field-order changes fail |
 | MCP NDJSON | `runMcp` writes JSON-RPC lines to stdio, ends stdin, and splits stdout back into lines | one session record per scenario: the exact input lines, one canonical output line per response, normalized stderr, and the exit code; dynamic values are replaced; only the `tools/list` response has its keys, including the envelope, sorted recursively because that order is not semantic, every other line keeps its order, tool result text payloads keep their order, and error text is byte-for-byte |
-| HTTP fixtures | the `http` API cases use `startServer` to run the real server on a reserved loopback port; the `http` edge cases call `createApp` in-process against a temporary `web/dist`, and `captureResponse` records each response in both | request id, method, path, and auth lane plus status, allowlisted response headers, and the normalized JSON or text body, in request order |
+| HTTP fixtures | the `http` API cases use `startServer` to run the real server on a reserved loopback port, plus a second Rust server for the mixed-owner replay; the `http` edge cases call `createApp` in-process against a temporary `web/dist`, and `captureResponse` records each response in both | request id, method, path, and auth lane plus status, allowlisted response headers, and the normalized JSON or text body, in request order |
 
 The golden classes are the guard. The dual-database differential retired with
 the Node CLI in Phase A, and the frozen CLI corpus replays the same contract
@@ -73,15 +78,144 @@ escapes the golden root.
 ## Commands
 
 - `npm run parity` replays every case against the current implementation: the
-  CLI corpus through the Rust binary, and the MCP and HTTP corpora through Node.
-  This is the gate; it never rewrites a file.
+  CLI corpus through the Rust binary, the MCP and HTTP corpora through Node, and
+  the HTTP read, session, project/feature write, issue write, and agent-flow
+  slices through the mixed-owner replay. This is the gate; it never rewrites a
+  file.
 - `npm run parity:generate` sets `PARITY_UPDATE=1` for the same run and
-  regenerates the MCP and HTTP goldens from the Node oracle. The CLI corpus is
-  frozen and the generator leaves `test/parity/golden/cli.json` untouched; the
-  generator is deleted once Node is retired.
+  regenerates the MCP and HTTP goldens from the Node oracle; the mixed-owner
+  replay is skipped in that mode because the goldens are recorded from Node
+  only. The CLI corpus is frozen and the generator leaves
+  `test/parity/golden/cli.json` untouched; the generator is deleted once Node is
+  retired.
 
 Both scripts run `node --test --test-concurrency=1 test/parity/*.test.ts`, so
 parity cases share one process order and one database server.
+
+## Mixed-owner replay
+
+The HTTP corpus has a second scenario in the same file,
+`http-api.test.ts` (`http api mixed-owner parity`, label
+`http_api_mixed_owner`), that replays the same frozen `http-api.json` dialogue
+against a mixed-owner stack. It is on by default in `npm run parity`; only
+`PARITY_UPDATE=1` skips it, because the goldens are recorded from the Node
+oracle alone.
+
+- One throwaway database. The Node server owns every request the Caddy matchers
+  do not claim and the rest of the dialogue; the Rust server, started with
+  `rustServerCommand()` (the `curved serve` argv), owns the corpus's ids for the
+  `@reads` paths (`/api/me`, `/api/ready`, `/api/passkeys/available`,
+  `/api/projects`, `/api/projects/*`, `/api/issues`, and `/api/issues/*`), for
+  the `@session` matcher, which is `POST` and `DELETE` on exactly
+  `/api/session` with no prefix match, so `/api/session/passkey*` stays on Node,
+  for the `@writes` matcher, which is `POST` on exactly `/api/projects` plus
+  `POST`, `PATCH`, and `DELETE` under `/api/projects/*`, and for the issue
+  write and agent-flow matchers below; GET on those paths still matches
+  `@reads`, so the project, feature, and issue reads keep the B1 owner. Rust ids
+  go to Rust and every other id to Node, so a write in the dialogue is
+  immediately visible to the native reads through the shared database.
+- The B4 issue writes follow the same rule: `@issue_create` is `POST` on
+  exactly `/api/issues`, `@issue_patch` is `PATCH` on
+  `^/api/issues/[^/]+$`, and `@issue_actions` is `POST` on
+  `^/api/issues/[^/]+/(labels|unblock)$`; all three go to `ISSUES_UPSTREAM`.
+  The matchers are exact, so the transition, comments, relations, block, and
+  release actions belong to the B5 agent flow below, and a path with more
+  segments or any other method stays with the Node fallback; GET on the issue
+  paths still matches `@reads`, so issue reads keep the B1 owner.
+- The B5 agent flow follows the same rule: `@agent_flow` is `POST` on
+  `^/api/issues/[^/]+/(transition|comments|relations|block|release)$`,
+  `@agent_flow_delete` is `DELETE` on
+  `^/api/issues/[^/]+/relations/[^/]+$`, and `@claims` is `POST` on
+  exactly `/api/claims/next`; all three go to `AGENT_UPSTREAM`. These matchers
+  are exact too, so a deeper path, the `labels` and `unblock` actions (which
+  belong to the B4 issue writes), any other method, and GET on the issue paths
+  keep their earlier owner; the claim route is a single literal path, so a
+  deeper `/api/claims/...` path also stays on Node.
+- The dialogue records the session slice end to end: a wrong-token
+  `POST /api/session` that returns 401 and sets no cookie, the successful login,
+  and at the very end the logout that clears the cookie plus a post-logout
+  `GET /api/me` that is rejected, proving the session row is gone. The
+  mixed-owner run sends the corpus's POST and DELETE `/api/session` ids to Rust
+  and the post-logout read id to Rust with them.
+- The write cluster covers the project and feature dialogue: project create
+  including the duplicate-key conflict, the empty and key-rejecting patches, an
+  explicit null field versus an absent one, archive followed by restore, delete
+  with the wrong confirmKey and the second delete, feature create numbering per
+  project with the planned default, the human-only move with its agent
+  rejection, the closed-graph legal and illegal moves, and the 404 path edges
+  for an extra segment and a non-numeric or zero feature number. Each request
+  goes through the same `call`/`rawCall` helpers and auth lanes as the Node-only
+  recording, so a project or feature write takes the Rust path and the
+  responses still compare against the Node golden.
+- The issue write dialogue exercises the four B4 routes end to end: create by
+  human and by agent plus the spec rejection and the missing title, the human
+  title patch with the project-change and agent rejections, the human label
+  replacement with the agent rejection, and the unblock agent rejection
+  followed by the human success. Those exchanges are served by Rust, and the
+  issue reads that follow the writes (`GET /api/issues/TAC-0004`,
+  `GET /api/issues/NOPE-1`) keep the B1 owner.
+- The agent-flow dialogue carries the B5 exchanges in the same replay: the
+  human comment and its blank-body rejection, the relation add, idempotent add,
+  remove, idempotent remove, and self-edge rejection, the five claim-next
+  exchanges (first, busy, second, third, and no-ready), the block human
+  rejection and agent success, the agent and human transitions plus the legal
+  and illegal status moves, and the release human rejection and agent success.
+  Every one of them is served by Rust, so the `@agent_flow`,
+  `@agent_flow_delete`, and `@claims` matchers are exercised on both their POST
+  and DELETE shapes.
+- Each response is captured exactly as in the all-Node scenario, and the whole
+  ordered dialogue is compared against the one frozen `http-api.json`. The
+  replay adds no golden and no divergence entry; a response that differs from
+  the Node recording fails the same golden check. The scenario asserts at least
+  one request took the Rust path, so a mis-selected corpus cannot pass
+  vacuously, and it counts the issue-write and agent-flow ids to assert every
+  one of them was served by the Rust server. The `http-api.json` golden itself
+  stays Node-recorded: `npm run parity:generate` records the issue writes and
+  the agent flow from the Node oracle like every other HTTP step, and the
+  mixed-owner replay only changes which server answers.
+
+The B1, B2, B3, B4, and B5 edges themselves are proven outside the parity
+harness, because the goldens describe responses, not which process answered. The
+mixed-owner acceptance stack (`scripts/acceptance.mjs`) starts Node, `app-rs`,
+and the pinned Caddy image with `deploy/routes.caddy` and sends every HTTP leg
+through Caddy, with the read paths, the POST/DELETE session routes, the project
+and feature writes, the issue create/patch/label/unblock writes, and the B5
+agent flow on `app-rs` by default. `scripts/acceptance.sh` runs the gate once
+per matcher direction by default: the caller's flags (the default route table),
+then `--session-node --skip-browser`, then `--writes-node --skip-browser`, then
+`--issues-node --skip-browser`, then `--agent-node --skip-browser`, then
+`--reads-node --skip-browser`, so each matcher's rollback direction is checked
+in on its own; passing `--reads-node`, `--session-node`, `--writes-node`,
+`--issues-node`, `--agent-node`, `READS_UPSTREAM`, `SESSION_UPSTREAM`,
+`WRITES_UPSTREAM`, `ISSUES_UPSTREAM`, or `AGENT_UPSTREAM` selects a single
+direction.
+Ownership is asserted from the per-process request log, not from a header: with
+`CURVED_REQUEST_LOG=1` each app prints `<METHOD> <path> <status>`, and for every
+read family in the matcher (`/api/me`, project detail, features, issue list,
+issue detail, `/api/ready`, `/api/passkeys/available`), the session route's
+`POST /api/session` and `DELETE /api/session` lines, the write cluster's
+project create/patch/archive/delete and feature create/move families (including
+the agent 403, the illegal 409, and the malformed-number 404), the issue
+write families' create, PATCH (including the agent 403), label set/clear
+(including the agent 403), and unblock success/400 families, and the agent-flow
+families' transition, comment, relation add/remove, block, release, and
+claim-next lines, the gate requires the exact line in the owning app's log
+within 5s and never in the other's, plus a direct probe to the Rust port that
+appears only in `app-rs`'s log. The project list is excluded because the Node
+healthcheck polls it. `npm run smoke:compose`
+makes the same assertions from the deployed compose logs for `/api/me`, project
+detail, `/api/ready`, and issue detail, plus the session route's
+`POST /api/session 200` and `DELETE /api/session 204` lines (the logout probe is
+also checked for a 204, an empty body, and the cleared `curved_session` cookie),
+the issue write families `POST /api/issues 201`, `PATCH /api/issues/SMK-1 200`,
+and `POST /api/issues/SMK-1/labels 200`, the agent-flow lines
+`POST /api/issues/SMK-1/transition 200`,
+`POST /api/issues/SMK-1/relations 200`,
+`DELETE /api/issues/SMK-1/relations/SMK-2 200`,
+`POST /api/issues/SMK-1/comments 201`, and the human-rejected
+`POST /api/issues/SMK-1/block 403`, `POST /api/issues/SMK-1/release 403`, and
+`POST /api/claims/next 403` probes, `POST /webhooks/github 401` only in
+`app`, and the direct owner probe only in `app-rs`.
 
 ## Throwaway databases
 
@@ -92,9 +226,10 @@ with an optional sanitized label appended. The helpers in
 start with `curved_parity_`, so the default `curved` and `curved_test`
 databases are never touched.
 
-- New databases are migrated with the Node migration runner unless a group asks
-  for an empty schema; the `migrate` CLI case does, so it can record the first
-  run.
+- New databases are migrated with the Rust `curved migrate` binary through the
+  parity CLI driver (`CURVED_CLI_BIN`, default `target/release/curved`) unless a
+  group asks for an empty schema; the `migrate` CLI case does, so it can record
+  the first run.
 - `resetParityDatabase` truncates every public table except
   `schema_migrations` with `RESTART IDENTITY CASCADE`, so sequences restart and
   the migration ledger stays.
@@ -160,16 +295,18 @@ another build without changing test code:
 | `CURVED_CLI_BIN`, `CURVED_CLI_ARGS` | the CLI binary and its leading argv | `target/release/curved` and empty argv |
 | `CURVED_MCP_BIN`, `CURVED_MCP_ARGS` | the MCP stdio binary and its leading argv | `node` and `src/composition/mcp.ts` |
 | `CURVED_SERVER_BIN`, `CURVED_SERVER_ARGS` | the HTTP server binary and its leading argv | `node` and `src/composition/server.ts` |
+| `CURVED_RS_BIN`, `CURVED_RS_ARGS` | the Rust server used by the mixed-owner replay, and its leading argv | `CURVED_CLI_BIN` (default `target/release/curved`) and `serve` |
 
 The `*_ARGS` values accept a JSON array of strings or a whitespace-separated
 list; an empty value falls back to the default argv. Unset `CURVED_CLI_ARGS`
 means empty leading argv, the Rust binary's calling convention, so
 `CURVED_CLI_BIN` alone replaces the binary and appends no retired entrypoint
-argument. The MCP and server selectors stay on their Node defaults until the
-Phase B slices that port them (MCP at B6). Child processes receive a minimal
-environment (process basics plus `DATABASE_URL`, the Curved tokens and WebAuthn
-settings, and caller overrides), and `PORT` is never inherited because the
-server helper reserves its own loopback port.
+argument. The MCP and Node server selectors stay on their Node defaults until
+the Phase B slices that port them (MCP at B6); the mixed-owner replay always
+starts the Rust server through `CURVED_RS_BIN`/`CURVED_RS_ARGS`. Child
+processes receive a minimal environment (process basics plus `DATABASE_URL`, the
+Curved tokens and WebAuthn settings, and caller overrides), and `PORT` is never
+inherited because the server helper reserves its own loopback port.
 
 ## CI gate and regeneration policy
 

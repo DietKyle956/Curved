@@ -28,6 +28,20 @@ async function main(): Promise<void> {
 
   const server = createNodeServer(app);
 
+  // One `<METHOD> <path> <status>` line per finished response, on stdout, with
+  // the query string dropped. The acceptance and compose gates read this log
+  // beside app-rs's to prove which process owns a route.
+  if (process.env.CURVED_REQUEST_LOG === "1") {
+    server.on("request", (request, response) => {
+      response.once("finish", () => {
+        const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+        process.stdout.write(
+          `${request.method ?? "GET"} ${path} ${response.statusCode}\n`,
+        );
+      });
+    });
+  }
+
   const listening = Promise.withResolvers<void>();
   server.once("error", listening.reject);
   server.listen(config.port, () => {

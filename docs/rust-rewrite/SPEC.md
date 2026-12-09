@@ -227,6 +227,8 @@ The migration sequence in the migration and testing annex is authoritative; the 
 Several annex-level inconsistencies were resolved rather than averaged. The annexes now carry these corrections, and this spec is authoritative wherever a stale copy still disagrees:
 
 - **Migrations and CLI output.** The standalone Node runner printed an `applied <version>` line per file, while the CLI `migrate` verb prints `already up to date\n` or the comma-joined versions. The merged `curved migrate` reproduces the CLI verb only; the per-line runner output is retired with the Node entrypoint and deploy and acceptance must not parse it. The migration, operations, architecture, and testing annexes are corrected.
+- **Image targets.** B0 builds static musl binaries selected by Docker's `TARGETARCH` (`amd64` -> `x86_64-unknown-linux-musl`, `arm64` -> `aarch64-unknown-linux-musl`) with `rustls`, and keeps a glibc runtime stage only as a fallback if musl validation fails. The operations annex records the same decision.
+- **Acceptance edge.** The mixed acceptance stack runs the pinned `caddy:2.10-alpine` image over `--network host` on a plain `http://localhost:<port>` site (`auto_https off`, no TLS) that imports `deploy/routes.caddy`; no host `CADDY_BIN` is used. Browser TLS coverage stays with compose smoke and `verify-host`.
 - **Persistence stack.** Runtime `query_as` and `query` only: no compile-time query macros and no committed `.sqlx` offline cache, and no `SQLX_OFFLINE` check. The persistence annex and its exit criteria are corrected.
 - **Transactions.** The per-operation map is authoritative: multi-statement writes in one transaction where the use case does, non-transactional project and agent creation, session create and delete, and both passkey ceremonies, an advisory lock only on claim paths, and an atomic passkey-challenge consume. No universal order-lock-validate-write sequence exists.
 - **HTTP trailing segments.** Tolerance is per route, not a global prefix match: only the issue sub-actions and `POST /api/session/passkey/options` ignore trailing segments, everything else enforces its full path shape and returns the JSON 404, and relation removal is the one exact shape. The HTTP annex is corrected.
@@ -275,10 +277,20 @@ Every milestone also compares the local commit to the deployed release state bef
 
 ### Open questions
 
-1. **musl versus glibc.** Default to a static musl build with rustls, validate database DNS and crypto early, and keep a glibc runtime stage as a fallback. Decide at M3.
+1. **musl versus glibc (decided for B0).** B0 ships static musl binaries
+   selected from Docker's `TARGETARCH`: `amd64` builds
+   `x86_64-unknown-linux-musl` and `arm64` builds
+   `aarch64-unknown-linux-musl`, with `rustls` and no OpenSSL. A glibc runtime
+   stage on `debian:bookworm-slim` is kept only as a fallback if musl validation
+   for `db` DNS or a crypto crate fails; both stages are not built by default.
 2. **rmcp stability.** Pin one version exactly and port the transcript suite; if the pinned release cannot reproduce an exact frame or error shape, fall back to a hand-written server for the twelve tools. Decide at M8.
 3. **WebAuthn crate compatibility.** Confirm that the chosen Rust library reproduces the current option and response JSON and verifies existing stored credentials, including rows without a relying-party id, before passkeys move.
-4. **Caddy in acceptance.** Choose between a local Caddy binary and the pinned container image as the mixed-stack prerequisite; either adds a dependency. Decide before B0.
+4. **Caddy in acceptance (decided before B0).** The mixed stack uses the pinned
+   `caddy:2.10-alpine` Docker image over `--network host`, serving a plain
+   `http://localhost:<port>` site with `auto_https off` and no TLS that imports
+   the checked-in `deploy/routes.caddy`. Docker is already required for the
+   acceptance Postgres, so there is no host `CADDY_BIN`, and browser TLS stays
+   covered by compose smoke and `verify-host`.
 5. **Generated contract module.** Confirm that generating the checked-in shared module and editing only the three existing imports is the sole SPA source change, and that no other web behavior moves.
 6. **Deploy tools without a shell.** Confirm the distroless probes and the HMAC helper cover every host verifier and runbook step that currently shells into Node.
 7. **B0 and B-final rollback drills.** Confirm that rebuilding the previous dual-service commit is acceptable operationally, or schedule those two releases for a maintenance window.

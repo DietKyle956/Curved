@@ -1,0 +1,144 @@
+# Route ownership map, imported by deploy/Caddyfile.
+#
+# This snippet is the single route table: add one handle block per native slice,
+# most-specific first (nested prefixes before broader ones, /api/events before
+# /api/*), and keep a bare handle last as the default owner. A flip is a change
+# here plus `caddy reload`; rollback is the previous revision of this file plus
+# a reload, or an upstream env change where the slice already has one.
+#
+# B1: the read cluster is served by the Rust service. GET requests for exactly
+# the paths below go to `READS_UPSTREAM`; every other method on those paths,
+# every other path, and the SSE endpoint (/api/events, handled by
+# deploy/Caddyfile) stay with the Node fallback.
+#
+# B2: session create and logout are served by the Rust service. POST and DELETE
+# on exactly /api/session go to `SESSION_UPSTREAM`; the passkey session routes
+# (/api/session/passkey*) stay with the Node fallback until B10, as does every
+# other method on that path.
+#
+# B3: project and feature writes are served by the Rust service. POST on exactly
+# /api/projects, and POST, PATCH, and DELETE under /api/projects/*, go to
+# `WRITES_UPSTREAM`. GET on those paths still matches `@reads` above, so reads
+# keep the B1 owner. These writes are project create, patch, and delete plus
+# feature create and move; claim writes, the remaining issue actions, the agent
+# flow, and the webhook stay with the Node fallback.
+#
+# B4: issue create, patch, label replacement, and unblock are served by the Rust
+# service. POST on exactly /api/issues, PATCH on /api/issues/*, and POST on
+# /api/issues/*/labels and /api/issues/*/unblock go to `ISSUES_UPSTREAM`; the
+# agent flow below owns transition, comments, relations, block, release, and
+# /api/claims/next, while issue reads still match `@reads` above.
+#
+# Reads are not tied to a file edit: READS_UPSTREAM defaults to the Rust
+# service, and pointing it back at Node reverts ownership in one command:
+#   READS_UPSTREAM=app:4747 docker compose -p curved-prod \
+#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+#
+# Session ownership reverts the same way, independently of reads:
+#   SESSION_UPSTREAM=app:4747 docker compose -p curved-prod \
+#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+#
+# Project and feature write ownership reverts the same way again:
+#   WRITES_UPSTREAM=app:4747 docker compose -p curved-prod \
+#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+#
+# Issue write ownership reverts the same way, independently of the others:
+#   ISSUES_UPSTREAM=app:4747 docker compose -p curved-prod \
+#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+#
+# B5: the agent flow is served by the Rust service. POST on
+# /api/issues/*/transition, comments, relations, block, and release, DELETE on
+# /api/issues/*/relations/*, and POST on exactly /api/claims/next go to
+# `AGENT_UPSTREAM`. Node's action branches ignore deeper segments, but the
+# matchers stay exact so every request Node would answer with its constant 404
+# keeps its earlier owner; labels and unblock stay on `ISSUES_UPSTREAM` (B4).
+#
+# Agent flow ownership reverts the same way, independently of the others:
+#   AGENT_UPSTREAM=app:4747 docker compose -p curved-prod \
+#     --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
+@reads {
+	method GET
+	path /api/me /api/ready /api/passkeys/available /api/projects /api/projects/* /api/issues /api/issues/*
+}
+handle @reads {
+	reverse_proxy {$READS_UPSTREAM:app-rs:4747}
+}
+
+# B2: create and logout only; /api/session/passkey* stays on the fallback.
+@session {
+	method POST DELETE
+	path /api/session
+}
+handle @session {
+	reverse_proxy {$SESSION_UPSTREAM:app-rs:4747}
+}
+
+# B3: project create/patch/delete and feature create/move; GET stays on @reads.
+@writes {
+	method POST PATCH DELETE
+	path /api/projects /api/projects/*
+}
+handle @writes {
+	reverse_proxy {$WRITES_UPSTREAM:app-rs:4747}
+}
+
+# B4: issue create, patch, label replacement, and unblock; the agent flow below
+# and GET stay on their own owners.
+@issue_create {
+	method POST
+	path /api/issues
+}
+handle @issue_create {
+	reverse_proxy {$ISSUES_UPSTREAM:app-rs:4747}
+}
+
+@issue_patch {
+	method PATCH
+	path_regexp ^/api/issues/[^/]+$
+}
+handle @issue_patch {
+	reverse_proxy {$ISSUES_UPSTREAM:app-rs:4747}
+}
+
+@issue_actions {
+	method POST
+	path_regexp ^/api/issues/[^/]+/(labels|unblock)$
+}
+handle @issue_actions {
+	reverse_proxy {$ISSUES_UPSTREAM:app-rs:4747}
+}
+
+# B5: issue transition, comments, relations add/remove, block, release, and
+# claims. A matcher accepts one path_regexp, so the POST actions and the DELETE
+# relation get separate matchers: `@agent_flow` for POST on the action paths,
+# `@agent_flow_delete` for DELETE on a single relation, and `@claims` for
+# claims-next. This keeps the ownership exact: deeper segments and method
+# mismatches stay on their earlier owner.
+@agent_flow {
+	method POST
+	path_regexp ^/api/issues/[^/]+/(transition|comments|relations|block|release)$
+}
+handle @agent_flow {
+	reverse_proxy {$AGENT_UPSTREAM:app-rs:4747}
+}
+
+@agent_flow_delete {
+	method DELETE
+	path_regexp ^/api/issues/[^/]+/relations/[^/]+$
+}
+handle @agent_flow_delete {
+	reverse_proxy {$AGENT_UPSTREAM:app-rs:4747}
+}
+
+@claims {
+	method POST
+	path /api/claims/next
+}
+handle @claims {
+	reverse_proxy {$AGENT_UPSTREAM:app-rs:4747}
+}
+
+# B0 default: Node owns every request the matchers above do not claim.
+handle {
+	reverse_proxy {$APP_UPSTREAM:app:4747}
+}

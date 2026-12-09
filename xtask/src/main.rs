@@ -5,6 +5,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod arch;
+mod contract;
+
+/// Subcommands supported by the task runner.
+enum Command {
+    Arch,
+    Contract,
+}
 
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os();
@@ -15,11 +22,14 @@ fn main() -> ExitCode {
         None => return usage(),
     };
 
-    if subcommand.to_str() != Some("arch") {
-        return usage();
-    }
+    let command = match subcommand.to_str() {
+        Some("arch") => Command::Arch,
+        Some("contract") => Command::Contract,
+        _ => return usage(),
+    };
 
     let mut manifest_path = default_manifest_path();
+    let mut check = false;
     let rest: Vec<OsString> = arguments.collect();
     let mut index = 0;
     while index < rest.len() {
@@ -37,6 +47,8 @@ fn main() -> ExitCode {
             }
         } else if let Some(value) = argument.strip_prefix("--manifest-path=") {
             manifest_path = PathBuf::from(value.to_owned());
+        } else if &*argument == "--check" {
+            check = true;
         } else {
             eprintln!("error: unexpected argument `{argument}`");
             return usage();
@@ -44,7 +56,16 @@ fn main() -> ExitCode {
         index += 1;
     }
 
-    arch::check(&manifest_path)
+    match command {
+        Command::Arch => {
+            if check {
+                eprintln!("error: `arch` does not accept `--check`");
+                return usage();
+            }
+            arch::check(&manifest_path)
+        }
+        Command::Contract => contract::run(&manifest_path, check),
+    }
 }
 
 fn default_manifest_path() -> PathBuf {
@@ -57,5 +78,6 @@ fn default_manifest_path() -> PathBuf {
 
 fn usage() -> ExitCode {
     eprintln!("usage: xtask arch [--manifest-path <path>]");
+    eprintln!("       xtask contract [--manifest-path <path>] [--check]");
     ExitCode::from(2)
 }

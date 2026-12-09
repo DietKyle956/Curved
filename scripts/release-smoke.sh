@@ -3,9 +3,10 @@
 # throwaway PATH, so no Docker daemon, database, image build, or network is
 # touched. Covers deploy ordering, the pre-deploy backup (ordering before the
 # build and migrations, a published and verifiable set, and a failing backup
-# that changes nothing), migration failure isolation, first-release probe skip,
-# probe failure on a later release, a later passing release, the explicit probe
-# skip, rollback, token secrecy, and the no-teardown rule. It also covers the
+# that changes nothing), migration failure isolation, internal healthcheck
+# failure isolation, first-release probe skip, probe failure on a later release,
+# a later passing release, the explicit probe skip, rollback, token secrecy, and
+# the no-teardown rule. It also covers the
 # public TLS probe: a matching HSTS header passes, while a missing or mismatched
 # Strict-Transport-Security header fails without moving curved:latest or
 # writing state. The internal (local CA) probe still passes when the endpoint
@@ -21,7 +22,8 @@
 #   SMOKE_CURL_HSTS=VALUE         value of the Strict-Transport-Security
 #                                 response header; absent when unset
 #   SMOKE_DOCKER_FAIL=SUBSTRING   docker exits 1 when its joined args contain SUBSTRING
-#                                 (for example pg_dump or migrate.ts)
+#                                 (for example pg_dump, /curved migrate, or
+#                                 /curved healthcheck)
 #   SMOKE_DOCKER_MISSING_IMAGE=TAG
 #                                 docker image inspect TAG fails
 #
@@ -126,6 +128,12 @@ if [ "${1:-}" = "compose" ]; then
       ;;
     *" exec -T caddy tar "*)
       printf 'SMOKE-CADDY-ARCHIVE-BYTES\n'
+      ;;
+    *" exec -T app /curved healthcheck"* | *" exec -T app-rs /curved healthcheck"*)
+      : # a healthy process
+      ;;
+    *" exec -T caddy caddy reload"*)
+      : # caddy accepts the reloaded configuration
       ;;
   esac
 fi
@@ -293,12 +301,18 @@ require_line "database up" "up -d --wait --wait-timeout 300 db" "$D"
 db_up=$LINE
 require_line "build" " build app" "$D"
 build=$LINE
-require_line "migration run" "run --rm --no-deps -T app node src/composition/migrate.ts" "$D"
+require_line "migration run" "run --rm --no-deps -T app /curved migrate" "$D"
 migration=$LINE
-require_line "app up" "up -d --no-deps --wait --wait-timeout 600 app" "$D"
+require_line "app up" "up -d --no-deps --wait --wait-timeout 600 app app-rs" "$D"
 app_up=$LINE
 require_line "caddy up" "up -d --no-deps caddy" "$D"
 caddy_up=$LINE
+require_line "caddy reload" "exec -T caddy caddy reload --config /etc/caddy/Caddyfile" "$D"
+caddy_reload=$LINE
+require_line "app healthcheck" "exec -T app /curved healthcheck" "$D"
+healthcheck_app=$LINE
+require_line "app-rs healthcheck" "exec -T app-rs /curved healthcheck" "$D"
+healthcheck_rs=$LINE
 require_line "pre-deploy backup dump" "pg_dump" "$D"
 backup_dump=$LINE
 require_line "pre-deploy backup caddy check" "ps -q caddy" "$D"
@@ -313,9 +327,12 @@ assert_before "the pre-deploy backup precedes migrations" "$backup_dump" "$migra
 assert_before "the pre-deploy backup checks caddy before the build" "$backup_caddy" "$build"
 assert_before "build precedes migrations" "$build" "$migration"
 assert_before "migrations precede the app recreation" "$migration" "$app_up"
-assert_before "the app is healthy before curved:latest moves" "$app_up" "$latest"
-assert_before "caddy is reloaded before curved:latest moves" "$caddy_up" "$latest"
-pass "deploy order is db < backup < build < migrate < app up < latest tag"
+assert_before "the app recreation precedes the caddy start" "$app_up" "$caddy_up"
+assert_before "caddy starts before it reloads" "$caddy_up" "$caddy_reload"
+assert_before "the caddy reload precedes the app healthcheck" "$caddy_reload" "$healthcheck_app"
+assert_before "the app healthcheck precedes the app-rs healthcheck" "$healthcheck_app" "$healthcheck_rs"
+assert_before "both internal healthchecks precede curved:latest" "$healthcheck_rs" "$latest"
+pass "deploy order is db < backup < build < migrate < app up < reload/healthcheck < latest tag"
 
 build_line=$(grep -F -- ' build app' "$D" | head -n 1)
 case "$build_line" in
@@ -363,13 +380,19 @@ pass "state records the released tag, sha, and UTC timestamp"
 require_line "probe header" "Authorization: Bearer $TOKEN" "$C"
 require_line "probe path" "https://release.test/api/projects" "$C"
 require_line "internal CA" "--cacert" "$C"
-pass "the probe sends the bearer token to /api/projects with the internal CA"
+O="$LOGDIR/order.log"
+require_line "reload in the combined order" "exec -T caddy caddy reload --config /etc/caddy/Caddyfile" "$O"
+reload_order=$LINE
+require_line "probe in the combined order" "https://release.test/api/projects" "$O"
+probe_order=$LINE
+assert_before "the caddy reload precedes the public probe" "$reload_order" "$probe_order"
+pass "the probe sends the bearer token to /api/projects with the internal CA after the caddy reload"
 
 # --- Migration failure isolation -------------------------------------------
 new_logdir migfail
 STATE="$TMP_DIR/state/migfail"
 unset SMOKE_CURL_FAIL SMOKE_DOCKER_MISSING_IMAGE || true
-export SMOKE_DOCKER_FAIL="migrate.ts"
+export SMOKE_DOCKER_FAIL="/curved migrate"
 
 run_release migfail "${COMMON[@]}" --state-file "$STATE"
 unset SMOKE_DOCKER_FAIL
@@ -381,6 +404,30 @@ assert_no_line "no app recreation" "up -d --no-deps" "$D"
 assert_no_line "no latest tag" "tag curved:" "$D"
 [ ! -e "$STATE" ] || fail "a failed migration wrote the state file"
 pass "a failed migration exits nonzero before touching app, caddy, latest, or state"
+
+# --- Internal healthcheck failure is fatal before the tag or state ---------
+new_logdir hcfail
+STATE="$TMP_DIR/state/hcfail"
+seed_state "$STATE"
+cp "$STATE" "$TMP_DIR/state/hcfail.before"
+unset SMOKE_CURL_FAIL SMOKE_DOCKER_MISSING_IMAGE || true
+export SMOKE_DOCKER_FAIL="/curved healthcheck"
+
+run_release hcfail "${COMMON[@]}" --state-file "$STATE"
+unset SMOKE_DOCKER_FAIL
+[ "$RC" -ne 0 ] || fail "a failed internal healthcheck exited zero"
+out_contains "healthcheck failure" "the app healthcheck failed"
+D="$LOGDIR/docker.log"
+C="$LOGDIR/curl.log"
+require_line "migration ran" "run --rm --no-deps -T app /curved migrate" "$D"
+require_line "both app services were recreated" "up -d --no-deps --wait --wait-timeout 600 app app-rs" "$D"
+require_line "caddy reloaded before the healthcheck" "exec -T caddy caddy reload --config /etc/caddy/Caddyfile" "$D"
+require_line "healthcheck attempted" "exec -T app /curved healthcheck" "$D"
+assert_no_line "no latest tag after a failed healthcheck" "tag curved:" "$D"
+cmp -s "$TMP_DIR/state/hcfail.before" "$STATE" \
+  || fail "a failed internal healthcheck changed the state file"
+[ ! -s "$C" ] || fail "a failed internal healthcheck still probed the public endpoint"
+pass "a failed internal healthcheck is fatal before the probe, latest tag, or state write"
 
 # --- Pre-deploy backup failure is fatal before anything moves --------------
 new_logdir backfail
@@ -400,7 +447,7 @@ out_contains "backup failure" \
 D="$LOGDIR/docker.log"
 require_line "backup dump attempted" "pg_dump" "$D"
 assert_no_line "no build after a failed backup" " build app" "$D"
-assert_no_line "no migrations after a failed backup" "migrate.ts" "$D"
+assert_no_line "no migrations after a failed backup" "/curved migrate" "$D"
 assert_no_line "no container recreation after a failed backup" "up -d --no-deps" "$D"
 assert_no_line "no latest tag after a failed backup" "tag curved:" "$D"
 cmp -s "$TMP_DIR/state/backfail.before" "$STATE" \
@@ -560,13 +607,16 @@ require_line "image inspect" "image inspect curved:$ROLLBACK_SHA" "$D"
 inspect_line=$LINE
 require_line "rollback image" "CURVED_IMAGE=curved:$ROLLBACK_SHA compose" "$D"
 rollback_image_line=$LINE
-require_line "rollback app up" "up -d --no-deps --wait app" "$D"
+require_line "rollback app up" "up -d --no-deps --wait app app-rs" "$D"
 rollback_app=$LINE
 require_line "rollback caddy up" "up -d --no-deps caddy" "$D"
 rollback_caddy=$LINE
+require_line "rollback caddy reload" "exec -T caddy caddy reload --config /etc/caddy/Caddyfile" "$D"
+rollback_reload=$LINE
 assert_before "the image exists before it is deployed" "$inspect_line" "$rollback_app"
-assert_before "the app comes up before caddy is reloaded" "$rollback_app" "$rollback_caddy"
-assert_no_line "rollback runs no migrations" "migrate.ts" "$D"
+assert_before "the app comes up before caddy is started" "$rollback_app" "$rollback_caddy"
+assert_before "caddy starts before it reloads" "$rollback_caddy" "$rollback_reload"
+assert_no_line "rollback runs no migrations" "/curved migrate" "$D"
 assert_no_line "rollback takes no pre-deploy backup" "pg_dump" "$D"
 assert_no_line "rollback does not move latest" "tag curved:" "$D"
 require_line "rollback probe header" "Authorization: Bearer $TOKEN" "$C"

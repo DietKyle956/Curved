@@ -21,8 +21,8 @@ Every merged milestone leaves `main` releasable. Three rules make that true:
    Caddy. Both processes keep running.
 3. **The schema is owned once.** `migrations/*.sql` is the only DDL source. One
    runner applies it per environment per release, under the existing advisory lock
-   (`src/adapters/postgres/migrate.ts:7,83`) and `schema_migrations` ledger
-   (`migrate.ts:32-55`).
+   (`crates/curved-postgres/src/migrate.rs:19,83-111`) and `schema_migrations` ledger
+   (`migrate.rs:21-27`).
 
 ## 1. Cutover model
 
@@ -33,7 +33,7 @@ Every merged milestone leaves `main` releasable. Three rules make that true:
 | Command resolution | `npm run cli` / `node src/composition/cli.ts` (`package.json:29`) | one `curved` binary; `package.json` `cli` deleted |
 | CLI code | `src/adapters/cli/`, `src/composition/cli.ts` | `curved-cli` + composition; TypeScript CLI files deleted |
 | Server, MCP | Node | unchanged Node |
-| Migrations | Node runner (`package.json:27`, `scripts/db.sh:65`) | local gates run `curved migrate`; deployment switches at B0 (below) |
+| Migrations | Node runner (deleted with B0) | local gates and deployment run `curved migrate`; B0's image carries `/curved` |
 | Data | same Postgres, same rows | no migration, no backfill |
 | Rollback | - | revert the commit and restore the npm script; no data action |
 
@@ -51,15 +51,16 @@ On a clean machine install the binary as `curved`. On this workstation
 `node "$CURVED_CHECKOUT/src/composition/{mcp,cli}.ts"`; do not overwrite it. Point
 its CLI branch at the checkout binary (`target/release/curved` or an installed
 `curved-bin`) in Phase A, leave its `mcp` branch on Node until B6, then switch it
-with `curved mcp`. [Observed on this workstation.] Once the image contains
-`/curved` at B0, host token minting moves to
-`docker compose run ... /curved agent add` as in `06-operations.md`; before that,
-use the local binary or the Node CLI.
+with `curved mcp`. [Observed on this workstation.] The B0 image carries `/curved` at its root, so host token minting is
+`docker compose run --rm --no-deps -T app /curved agent add <name>` as in
+`06-operations.md`; the workstation binary path remains an alternative for
+operators without the image.
 
 `curved migrate` is implemented and conformance-tested in Phase A. Local
-`scripts/db.sh` and acceptance switch to it in Phase A; deployment keeps
-`node src/composition/migrate.ts` until B0, when the image contains the binary.
-Exactly one runner executes per environment; the Node runner is deleted at B0.
+`scripts/db.sh` and acceptance drive it in Phase A; at B0 the image carries
+`/curved`, so the release migrates with `/curved migrate` in a one-shot
+container. Exactly one runner executes per environment; the Node runner is
+deleted with B0 and no fallback runner ships.
 
 Phase A exit: `curved` passes the complete golden CLI corpus, the acceptance CLI
 leg, and `./scripts/clean-state.sh`; the Node CLI files are gone from `main`.
@@ -125,8 +126,8 @@ plan.
 ### 1.3 Coexistence checklist
 
 - [ ] Migrations run once, before either app starts, in a one-shot container
-      (`deploy/release.sh:380-386`). During cutover that command is
-      `curved migrate`; the Node runner is deleted at B0.
+      (`deploy/release.sh`). At B0 that command is `/curved migrate`; the Node
+      runner is deleted with the B0 image.
 - [ ] The Rust runner matches the ledger, lexicographic order, one transaction per
       file, and `pg_advisory_lock(727274)`. The merged `curved migrate` reproduces
       the existing CLI verb's output: `already up to date\n` when nothing applies,
@@ -141,11 +142,12 @@ plan.
       never split. A slice is the smallest unit that can be flipped back.
 - [ ] The Caddy snippet is the only route-ownership source; no route is listed in
       two matchers, and the default handler catches everything else.
-- [ ] Both apps are healthchecked before a matcher flips: `app-rs` via
-      `curved healthcheck`, `app` via its authenticated probe.
+- [ ] Both apps are healthchecked before a matcher flips: `app-rs` and `app` via
+      `curved healthcheck` at B0 (database ping plus listener), with `app`'s
+      authenticated `/api/projects` probe still proving the Node edge.
 - [ ] Any operation that stops the application for a restore stops both writers:
-      `deploy/restore.sh` must stop `app` and `app-rs` (`restore.sh:248`
-      currently stops only `app`), and the drill path must leave both running.
+      `deploy/restore.sh` stops `app` and `app-rs` for a production restore, and
+      the `--database` drill path leaves both running.
 - [ ] The shared contract is one checked-in generated module,
       `web/src/domain/contract.generated.ts`, produced from the Rust domain by
       `cargo xtask contract` and pinned by fixtures on both sides before any
@@ -215,7 +217,7 @@ which route failed.
 
 | # | Slice | Routes / process | Port tests from | DB paths exercised | Special exit |
 |---|---|---|---|---|---|
-| B0 | Foundation, no routes | `curved serve`, `curved healthcheck`, `curved migrate` | `test/migrate.test.ts`, `test/http.test.ts` helpers | migrations, pool, `schema_migrations` | schema dump identical to Node runner; no public prefix |
+| B0 | Foundation, no routes | `curved serve`, `curved healthcheck`, `curved migrate` | `crates/curved-testing/tests/migrate.rs`, `test/http.test.ts` helpers | migrations, pool, `schema_migrations` | schema catalog identical to the checked-in golden; no public prefix |
 | B1 | Reads | `GET /api/me`, `/projects`, `/projects/:key`, `/projects/:key/features`, `/issues`, `/issues/:key`, `/api/ready`, `/api/passkeys/available` | `test/http.test.ts:162,301,330-846`, `test/projects.test.ts`, `test/feature-http.test.ts:203-251`, `test/issues.test.ts`, `test/agents.test.ts:191-309` | projects, issues, events, labels, relations, features, agents | 404-before-401; `allowedTransitions`; filters; progress/spec exclusions |
 | B2 | Session | `POST/DELETE /api/session` | `test/http.test.ts:182-267`, `test/sessions.test.ts` | `auth_sessions` | cookie attributes, 204, revoked row |
 | B3 | Project/feature writes | `POST/PATCH/DELETE /projects...`, feature create/move | `test/projects.test.ts:43-446`, `test/http.test.ts:330-597`, `test/feature-http.test.ts:143-327` | projects, issues, events, labels, relations, features; purge setting | delete cascade + key reuse; human-only moves; `issue_events` append-only |
@@ -300,9 +302,11 @@ Do not normalize error codes or messages. `agent_busy`, `illegal_transition`,
   columns. Exclude `applied_at` or normalize it.
 - Keep the acceptance guard tables (`scripts/acceptance.mjs:22-31`) as a second
   line of defense against writing the default `curved` database.
-- Before B0, migrate two empty databases with the Node runner and the Rust runner
-  and compare the `schema_migrations` version rows plus `pg_dump --schema-only`
-  byte-for-byte. The SQL files are the same; the runner must not change the
+- The pre-B0 schema comparison is recorded: migrating two empty databases with
+  the Node runner and the Rust runner produced identical `schema_migrations`
+  version rows and `pg_dump --schema-only` output, and
+  `crates/curved-testing/tests/migrate.rs` now pins the catalog against the
+  checked-in golden. The SQL files are the same; the runner must not change the
   resulting schema.
 
 ### 3.5 Concurrency and race cases
@@ -317,7 +321,7 @@ Port these as multi-connection tests, not sequential ones:
   the same project returns `agent_busy`; a claim in another free project succeeds
   (`test/agents.test.ts:360-414`).
 - Migration: two runners at once apply each file once
-  (`test/migrate.test.ts:26-49`).
+  (`crates/curved-testing/tests/migrate.rs`).
 
 For claim, assert the invariant set, not which agent wins; the winner is
 scheduler-dependent.
@@ -329,16 +333,24 @@ Keep `scripts/acceptance-browser.mjs` unchanged. It drives the built SPA through
 (`scripts/acceptance.mjs:2978-3043`). Because the browser leg includes passkeys
 and session login, it needs one origin that reaches both owners until B10. The
 acceptance orchestrator therefore starts three processes for a mixed run: Node
-`app`, Rust `app-rs`, and Caddy with a test config that imports
+`app`, Rust `app-rs`, and the pinned `caddy:2.10-alpine` Docker image run with
+`--network host` and a generated test config that imports
 `deploy/routes.caddy`; the browser and HTTP base URLs are Caddy's port, and every
 HTTP/SSE/browser request goes through Caddy so routing is exercised. Both apps
 receive the same UI token, webhook secret, `CURVED_WEBAUTHN_ORIGINS` for the Caddy
 origin, and RP ID; otherwise cookie and passkey flows diverge by port. Wait for
 Caddy to answer `/api/projects` (401 without a bearer, 200 with one) before
-starting the browser. Caddy is a new prerequisite (`CADDY_BIN`, or the
-`caddy:2.10-alpine` image through Docker). For a Rust-only final run, start only
-`app-rs` and point the driver at it. A browser failure blocks the slice even if
-the HTTP differential is green.
+starting the browser.
+
+The acceptance site is plain `http://localhost:<port>` with `auto_https off` and
+no TLS; `localhost` is a secure context, so the WebAuthn leg and the cookie
+attributes work unchanged, while browser TLS stays covered by
+`scripts/compose-smoke.sh` and `deploy/verify-host.sh`. Docker is already
+mandatory for the acceptance Postgres, so the pinned image adds no host
+prerequisite, and it matches the version production runs. This is decided:
+acceptance uses `caddy:2.10-alpine` through Docker, never a host `CADDY_BIN`. For
+a Rust-only final run, start only `app-rs` and point the driver at it. A browser
+failure blocks the slice even if the HTTP differential is green.
 
 ### 3.7 Proposed commands
 
@@ -370,11 +382,10 @@ Current entries:
 | CLI | every command and `--help` under an invalid server-only env (`PORT`, `COOKIE_SECURE`, WebAuthn values) | Node validates config eagerly and aborts with exit 1 and empty stdout (`src/composition/cli.ts:9` -> `config.ts:137-138`); Rust validates lazily, so the command runs or `--help` prints normally | SPEC decision 19 |
 | Migration output | standalone Node runner vs `curved migrate` | The Node runner prints one `applied <version>` line per applied file; `curved migrate` reproduces the CLI verb, printing `already up to date\n` or the comma-joined versions (`v1, v2\n`) | SPEC decision 7 |
 
-The migration entry exists only because the differential can still execute the
-standalone Node runner during the transition; the merged `curved migrate` itself
-matches the existing Node CLI verb, and deploy and acceptance never parse the
-retired per-line output. Any further intended divergence must be added here in
-the same PR that introduces it.
+The migration entry records the retired standalone Node runner's output; the
+merged `curved migrate` matches the existing CLI verb, and deploy and acceptance
+never parse the retired per-line output. Any further intended divergence must be
+added here in the same PR that introduces it.
 
 ## 4. CI plan
 
@@ -383,7 +394,7 @@ the same PR that introduces it.
 | Job | Runs on | Contents |
 |---|---|---|
 | `verify-web` | every PR | Node 26, `npm ci`, typecheck (server+web until B11, then web only), `build:web`, `check:docs`, web-only `check:arch`, `npm test` (remaining Node suites; after B11 only the contract and web/tooling tests) |
-| `verify-rust` | every PR | Postgres service; `npm ci` + `build:web` first (the release build embeds `web/dist`), then `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo xtask arch`, `cargo build --release --locked` |
+| `verify-rust` | every PR | Postgres service; `npm ci` + `build:web` first (the release build embeds `web/dist`), then `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo xtask arch`, `cargo xtask contract --check`, `cargo build --release --locked` |
 | `parity` | every PR | Postgres service, both builds, golden replay + live differential, acceptance with `--skip-browser` on the current stack (Node-only before B0, mixed Caddy stack after) |
 | `browser` | `main`, and PRs labeled `browser` | full acceptance including `acceptance-browser.mjs` |
 | `deploy` | `main` only, after the above | existing SSH release; added parity checks below |
@@ -416,9 +427,9 @@ does not block the merge is not a gate. `deploy` must `needs` every required job
   every job that needs them; the Rust job adds `dtolnay/rust-toolchain` and the
   cache step. Build `web/dist` before any Rust step that embeds it
   (`06-operations.md` §4.1).
-- Install Caddy in the `parity` and `browser` jobs (the static binary or the
-  official action); the mixed acceptance stack runs it. Pin the same major
-  version as `deploy/Caddyfile` (`caddy:2.10-alpine`).
+- The mixed acceptance stack runs the pinned `caddy:2.10-alpine` image through
+  Docker, so `parity` and `browser` need no host Caddy binary or setup action.
+  Pin the same version as the production compose stack (`caddy:2.10-alpine`).
 
 ### Architecture check
 
@@ -475,13 +486,13 @@ both servers must print their own line, and a test asserts it.
 | `package.json` `build` | A | Edit | `cargo build --release --locked` + `build:web` |
 | `package.json` `db` | A | Edit | `scripts/db.sh` invokes `curved migrate` |
 | `package.json` `acceptance` | A, B0 | Edit | Entry builds Rust, starts the mixed stack, runs the new harness |
-| `package.json` `migrate` | A | Replace | `curved migrate`; Node runner stays only in deployment until B0 |
+| `package.json` `migrate` | A | Replace | `curved migrate`; the Node runner is deleted with B0 |
 | `package.json` `start` | B11 | Replace | `curved serve` after Node is removed; until then it starts Node |
 | `package.json` `mcp` | B6 | Replace | `curved mcp` |
 | `package.json` `dev`, `build:web` | all | Keep | Vite/SPA toolchain remains |
 | `scripts/init.sh` | A, B0 | Edit | Install/check/build include cargo; start command names the active server(s) |
-| `scripts/db.sh` | A | Edit | Node migrate line (`db.sh:65`) becomes `curved migrate` |
-| `scripts/acceptance.sh` | A, B0 | Edit | Build Rust and `web/dist`; keep `db.sh --no-migrate`; require Caddy for the mixed run |
+| `scripts/db.sh` | A | Edit | already invokes `curved migrate` through `CURVED_CLI_BIN` |
+| `scripts/acceptance.sh` | A, B0 | Edit | Build Rust and `web/dist`; keep `db.sh --no-migrate`; require Docker for the pinned Caddy image |
 | `scripts/acceptance.mjs` | A, B0 | Edit | Binary, MCP, stack starter, migrate, base URL; add owner-log assertions |
 | `scripts/acceptance-browser.mjs` | A | Keep | No transport assumptions; only the base URL moves |
 | `scripts/clean-state.sh` | A | Keep | Already calls `init.sh` and prunes `target` (`clean-state.sh:36,84-96`); verify the new baseline |
@@ -499,8 +510,8 @@ both servers must print their own line, and a test asserts it.
 | `deploy/routes.caddy` | B0-B10 | Edit | One matcher/handle block per slice, most-specific first; the only route table |
 | `deploy/Caddyfile` | B0 | Edit | Import `routes.caddy` and replace the existing proxy handles; keep TLS/HSTS/compression/SSE rules |
 | `deploy/docker-compose.yml` | B0, B11 | Edit | Add `app-rs` with `APP_RS_UPSTREAM` and a `/curved healthcheck` probe; mount `routes.caddy` into Caddy and pass both upstream env vars; remove Node and rename at B11 |
-| `deploy/release.sh` | B0 | Edit | Build the image, migrate with `/curved migrate`, recreate `app` and `app-rs`, wait both healthy, probe both internally (`curved healthcheck` for `app-rs` until `/api/projects` is native, authenticated API for `app`), reload Caddy, then run the public probe; rollback recreates both app services and reloads |
-| `deploy/restore.sh` | B0, B11 | Edit | B0 stops both `app` and `app-rs` (`:248` currently stops only `app`); B11 reverts to `app` after the rename |
+| `deploy/release.sh` | B0 | Edit | Build the image, migrate with `/curved migrate`, recreate `app` and `app-rs` and wait for the compose healthchecks, bring Caddy up and run `exec -T caddy caddy reload --config /etc/caddy/Caddyfile`, then run `exec -T app /curved healthcheck` and `exec -T app-rs /curved healthcheck`, then the public probe, tag, and state; rollback recreates both app services and reloads |
+| `deploy/restore.sh` | B0, B11 | Edit | B0 stops both `app` and `app-rs` for a production restore and keeps both running for a `--database` drill; B11 reverts to `app` after the rename |
 | `deploy/verify-host.sh` | B11 | Edit | HMAC via `exec app node -e` (`:1046`) becomes `/curved hmac`; distroless has no Node |
 | `Dockerfile` | B0, B11 | Edit | Follow `06-operations.md` §5: Rust builder + web stage; the transition image serves both `app` (Node) and `app-rs` (`/curved`); B11 removes Node and its runtime |
 | `.dockerignore`, `.gitignore` | A | Edit | Add `target/`; keep `crates/` in the build context |
@@ -528,13 +539,13 @@ should only need verification, not edits.
 | Static caching/MIME drift | M | M | SHA-256 assets; exact headers; traversal and 503 cases; Caddy compression unchanged | `test/http.test.ts:1670-1716`, `src/adapters/static/spa.ts:25-100` |
 | Claim race | M | H | Same `FOR UPDATE SKIP LOCKED` shape; partial unique index; 50-run multi-agent differential; assert invariants | `migrations/0013_claim_per_project.sql`, `test/agents.test.ts:360-414` |
 | Webhook HMAC/raw body | L | H | HMAC over raw bytes before parsing; constant-time compare; 1 MiB cap; replay ignored | `src/adapters/github/signature.ts:6-18`, `test/github.test.ts:211+` |
-| Schema drift/two runners | M | H | One runner per environment; same lock/ledger/output; schema-dump conformance before B0; expand/contract only | `migrate.ts:7-55`, `test/migrate.test.ts` |
+| Schema drift/two runners | M | H | One runner per environment; same lock/ledger/output; schema-dump conformance recorded before B0; expand/contract only | `crates/curved-postgres/src/migrate.rs`, `crates/curved-testing/tests/migrate.rs` |
 | Dual-writer window (Phase A → B6) | H | M | HTTP writes stay Node until their slice; CLI/MCP unify at B6; no schema change in the window; parity corpus and DB constraints are the guard | section 1.3, `test/issues.test.ts:205` |
 | Caddy matcher mistake or unknown-path 404 | M | H | Matchers most-specific first; one snippet; unknown `/api` stays 404 from the default owner; owner-log assertion per slice | `02-http-parity.md` §12, section 2.2 |
 | `deploy/routes.caddy` rollback not covered by tag rollback | M | H | Revert `deploy/routes.caddy` explicitly and `caddy reload`; rehearse before each slice; `release.sh` reloads after `up` | `06-operations.md` §6.2 |
 | JSON/date serialization drift | M | M | Exact ISO-8601 milliseconds, date-only fields, null vs absent; canonical JSON diff; literal messages | section 3.3 |
 | Performance regression in native routes | M | L | Keep the query shapes and counts (the labels listing budget stays), measure p95 on the read slice against Node before flipping, and keep the SSE 1 s bound; the database remains the bottleneck | `test/labels.test.ts` query budget, section 2.1 |
-| Browser gate needs a mixed origin | M | M | Acceptance starts Caddy with the same route snippet; `CADDY_BIN`/image fallback; final run is Rust-only | section 3.6 |
+| Browser gate needs a mixed origin | M | M | Acceptance runs the pinned `caddy:2.10-alpine` image over `--network host` with a plain `http://localhost:<port>` site importing `deploy/routes.caddy`; TLS stays gated by compose/verify-host; final run is Rust-only | section 3.6 |
 | Shared-contract drift during deletion | M | M | Generate and check in `web/src/domain/contract.generated.ts` and pin with fixtures on both sides before deleting `src/` (`09` §8) | `scripts/check-architecture.mjs:88-100` |
 | Node leaves the runtime and host tooling breaks | M | M | Grep the deploy tree for `node` before B11; replace `verify-host.sh:1046`; Node stays only for web build/tests | section 5 |
 
@@ -567,8 +578,13 @@ the deployed database, so local code and the deployed commit stay identical
 1. **Passkeys.** `07` selects `webauthn-rs`; confirm it reproduces
    `@simplewebauthn` v14 option/response JSON and recorded browser bytes. Decision
    due at B10.
-2. **Caddy in acceptance.** Confirm the acceptance stack uses a `CADDY_BIN` or the
-   `caddy:2.10-alpine` image; both add a prerequisite. Pick one before B0.
+2. **Caddy in acceptance (decided before B0).** The mixed stack uses the pinned
+   `caddy:2.10-alpine` Docker image over `--network host` with a plain
+   `http://localhost:<port>` site (`auto_https off`, no TLS) that imports the
+   checked-in `deploy/routes.caddy`; Docker is already required for the
+   acceptance Postgres, so there is no host `CADDY_BIN` and no second edge
+   version to maintain. Browser TLS stays covered by compose smoke and
+   `verify-host`.
 3. **MCP timing.** This plan moves MCP after the agent flow (B6). If Phase A
    overruns, moving it earlier is acceptable only when its transcript parity is
    already green; it must not remain Node past B6.

@@ -1,0 +1,26 @@
+{
+  "statuses": ["backlog", "todo", "in_progress", "in_review", "done"],
+  "projectStatuses": ["backlog", "planned", "in_progress", "paused", "completed", "canceled"],
+  "featureStatuses": ["planned", "in_progress", "done"],
+  "eventKinds": [
+    "created",
+    "status",
+    "comment",
+    "claim",
+    "release",
+    "review_submitted",
+    "blocked",
+    "unblocked",
+    "labels",
+    "relation",
+    "spec"
+  ],
+  "actorTypes": ["agent", "human", "git", "system"],
+  "projectKeyPattern": "^[A-Z][A-Z0-9]{1,9}$",
+  "validProjectKeys": ["CRV", "TAC9", "A1", "ABCDEFGHIJ", "AB12"],
+  "invalidProjectKeys": ["", "A", "abcdefghijk", "1AC", "CR-V", "crv", "A2345678901"],
+  "priority": {
+    "numeric": true,
+    "values": [1, 2, 3, 4]
+  }
+}

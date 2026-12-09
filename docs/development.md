@@ -5,6 +5,8 @@
 - Node 26 with npm, the Rust toolchain pinned by `rust-toolchain.toml` (`rustup`
   installs it on first use), and Docker with the Compose plugin for the local
   Postgres.
+- The pinned `caddy:2.10-alpine` Docker image for the acceptance mixed stack;
+  Docker pulls it on first use, so no host Caddy binary is needed.
 - Chromium for the browser acceptance leg; see [Acceptance gate](#acceptance-gate).
 - `dig` for DNS diagnosis of the deployed host. It ships in the `bind` package;
   on Arch run `sudo pacman -S bind`. Reach for it instead of `getent hosts` when
@@ -23,7 +25,8 @@
   `http://127.0.0.1:4747`; start `npm start` in another terminal.
 - `npm run build` - typecheck, then build the SPA into `web/dist`.
 - `npm start` - run the Node HTTP server and SPA on `PORT` (default 4747);
-  requires `CURVED_UI_TOKEN`. Run `npm run build` first for the SPA.
+  requires `CURVED_UI_TOKEN`. Run `npm run build` first for the SPA. The B0
+  acceptance stack runs it beside `target/release/curved serve` and Caddy.
 - `./scripts/init.sh` - print the last ten commits, install, build the Rust
   binary, database, check, build.
 - `./scripts/clean-state.sh` - end-of-session gate.
@@ -62,8 +65,9 @@
   current Node oracle (`PARITY_UPDATE=1`). The CLI corpus is frozen and is left
   untouched. Only run it for an intended contract change, and commit the
   reviewed golden diff with that change.
-- `npm run check` - typecheck, the import-direction architecture check, the
-  documentation link/anchor/path check, then the tests.
+- `npm run check` - typecheck, the architecture check (import direction and
+  contract declarations), the documentation link/anchor/path check, then the
+  tests.
 
 ## Parity harness
 
@@ -94,19 +98,22 @@ The Rust workspace under `crates/` and `xtask/` holds the ported core and the
 `curved` binary: the pure domain rules, the application ports and use cases, the
 Postgres repositories and transaction store, the crypto helpers, the LISTEN event
 hub, the embedded migration runner behind `curved migrate`, and the CLI itself.
-Since the Phase A cutover the binary serves every CLI path; the HTTP server and
-the MCP server remain Node until their Phase B slices (MCP at B6). See
+Since the Phase A cutover the binary serves every CLI path. At B0
+`curved serve` starts the Rust listener beside Node with no public route, and
+`curved healthcheck` checks a Postgres ping plus that listener; public HTTP
+routes stay on Node until B1 and later, and MCP until B6. See
 [Rust architecture](rust-rewrite/07-rust-architecture.md). Rust gates run
 locally with:
 
 - `cargo fmt --all --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo xtask arch`
+- `cargo xtask contract --check`
 - `cargo test --workspace -- --test-threads=1`
 - `cargo build --workspace --release`
 
-The same commands run in the `Rust` CI job. Node remains required for the SPA
-build and the existing Node gates.
+The same commands, including `cargo xtask contract --check`, run in the `Rust`
+CI job. Node remains required for the SPA build and the existing Node gates.
 
 ## Rolling back the Phase A cutover
 
@@ -168,7 +175,9 @@ gets no migrations), builds the Rust CLI with
 `npm run build:web` so the browser leg exercises the tree under test, then hands
 off to `node scripts/acceptance.mjs`. The script exports `CURVED_CLI_BIN`
 (default `target/release/curved`), so the throwaway database migration and every
-CLI leg drive the Rust binary while the orchestrator itself stays on Node.
+CLI leg drive the Rust binary while the orchestrator itself stays on Node. The
+orchestrator also starts `target/release/curved serve` and the pinned Caddy
+image, so HTTP, SSE, and browser traffic crosses the mixed stack.
 
 The orchestrator creates one throwaway database,
 `curved_acceptance_<pid>_<epoch>`, from `DATABASE_URL` (falling back to the repo
@@ -195,8 +204,13 @@ The orchestrator creates one throwaway database,
 - `mcp` - the twelve tools over NDJSON stdio, checked against the expected
   `tools/list` names, including `create_feature`, `list_features`,
   `add_relation`, and `remove_relation`.
-- `server` - `npm start` on a free port until it prints its listening line, with
-  fresh `CURVED_UI_TOKEN` and `GITHUB_WEBHOOK_SECRET` values.
+- `server` - the orchestrator starts Node `app` (`npm start`) and Rust
+  `app-rs` (`target/release/curved serve`) on free ports, plus the pinned
+  `caddy:2.10-alpine` image over `--network host` with a plain
+  `http://localhost:<port>` site importing `deploy/routes.caddy`. Every HTTP,
+  SSE, and browser request goes through Caddy, and the stack waits for
+  `/api/projects` to answer 401 without a bearer and 200 with one before
+  starting the browser.
 - `http+sse` - the UI bearer and the session cookie, the `ready` frame, an
   `issues_changed` frame for the acceptance project, the feature routes on
   their own `HFE` project (create as a human, list with and without `?status=`,
@@ -246,7 +260,8 @@ The orchestrator creates one throwaway database,
   comment body each render from markdown, and the description fields and the
   comment box each carry a preview toggle.
 
-Prerequisites: Docker with Postgres from `docker compose up -d`, and Chromium
+Prerequisites: Docker with Postgres from `docker compose up -d`, the pinned
+`caddy:2.10-alpine` image for the mixed stack (Docker pulls it), and Chromium
 found on `PATH` as `chromium`, `chromium-browser`, `google-chrome`, or
 `google-chrome-stable`, or named by `CHROMIUM_BIN`.
 
@@ -273,8 +288,8 @@ fails when any row of `projects`, `issues`, `issue_events`, `agents`, `labels`,
 The gate builds on the other two entry points rather than replacing them:
 `./scripts/init.sh` is still the baseline (install, Rust build, database, check,
 build) and `./scripts/clean-state.sh` is still the end-of-session gate. This is
-the only one that runs the CLI, MCP server, HTTP server, webhook, and SPA
-together.
+the only one that runs the CLI, MCP server, both HTTP servers, Caddy, webhook,
+and SPA together.
 
 `./scripts/init.sh` prints the last ten commits from `gh` (falling back to
 `git log`) and the current gate result; session evidence lives in git and PR

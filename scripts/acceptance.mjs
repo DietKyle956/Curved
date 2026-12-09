@@ -1,6 +1,16 @@
 #!/usr/bin/env node
 // End-to-end acceptance gate for every non-browser entry point (LAS-155).
-// Plain Node ESM: one throwaway database, one HTTP server, one check table.
+// Plain Node ESM: one throwaway database, one mixed Node + Rust + Caddy stack,
+// one check table. Every HTTP leg enters through Caddy, so the gate exercises
+// the deployed routing; deploy/routes.caddy hands the GET read paths, the
+// POST/DELETE session routes, the POST/PATCH/DELETE project and feature
+// writes, the issue create/patch/label/unblock writes, and the B5 agent flow
+// (issue transition/comments/relations/block/release and claim-next) to the
+// Rust service by default, and `--reads-node` (or READS_UPSTREAM),
+// `--session-node` (or SESSION_UPSTREAM), `--writes-node` (or
+// WRITES_UPSTREAM), `--issues-node` (or ISSUES_UPSTREAM), and `--agent-node`
+// (or AGENT_UPSTREAM) prove the same gate with Node owning any slice, so each
+// rollback direction stays verifiable independently.
 //
 // The gate never touches the default `curved` database's rows: it captures a
 // per-table digest of them up front, runs every leg against
@@ -8,15 +18,22 @@
 // any default row changed. `--keep` skips the drop and prints the name.
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { dirname, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** The CLI legs drive the Rust binary, never the retired Node entry point. */
 const CLI_BIN = process.env.CURVED_CLI_BIN?.trim() || resolve(ROOT, "target/release/curved");
+/** The second app process; by default it owns the HTTP read routes. */
+const RS_BIN = process.env.CURVED_RS_BIN?.trim() || resolve(ROOT, "target/release/curved");
+/** The same edge image the deployment runs, pinned in deploy/docker-compose.yml. */
+const CADDY_IMAGE = "caddy:2.10-alpine";
+/** The checked-in route table; the acceptance Caddy imports this exact file. */
+const ROUTES_SNIPPET = resolve(ROOT, "deploy/routes.caddy");
 const DEFAULT_DATABASE_URL = "postgres://curved:curved@127.0.0.1:55432/curved";
 const ADMIN_DATABASE = "postgres";
 const ACCEPTANCE_PREFIX = "curved_acceptance_";
@@ -61,6 +78,12 @@ const SSE_READY_TIMEOUT_MS = 5_000;
 const SSE_CHANGE_TIMEOUT_MS = 1_000;
 const STOP_GRACE_MS = 5_000;
 const CHILD_TIMEOUT_MS = 60_000;
+/** Bound on each app's retained stdout; the request log is one line per request. */
+const LOG_RETAIN_LIMIT = 200_000;
+/** How long a request-log line may take to appear after its response finished. */
+const LOG_WAIT_TIMEOUT_MS = 5_000;
+/** A path only the Rust service answers, so its log line cannot be Node's. */
+const OWNER_PROBE_PATH = "/__acceptance_owner_probe__";
 /**
  * Backlog rows seeded before the browser leg. With the palette's action rows
  * they overflow the panel's `calc(100dvh - 12vh - 1rem)` height at the browser
@@ -68,10 +91,37 @@ const CHILD_TIMEOUT_MS = 60_000;
  */
 const PALETTE_FILLER_ISSUES = 24;
 
-const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep]
+const USAGE = `Usage: node scripts/acceptance.mjs [--skip-browser] [--keep] [--reads-node] [--session-node] [--writes-node] [--issues-node] [--agent-node]
 
-  --skip-browser  Skip the browser leg (scripts/acceptance-browser.mjs).
-  --keep          Keep the throwaway database and print its name.
+  --skip-browser   Skip the browser leg (scripts/acceptance-browser.mjs).
+  --keep           Keep the throwaway database and print its name.
+  --reads-node     Assert the HTTP read routes are owned by the Node app rather
+                   than the Rust app-rs, the same gate for a reads rollback.
+                   READS_UPSTREAM=app:4747 has the same effect.
+  --session-node   Assert POST and DELETE /api/session are owned by the Node app
+                   rather than the Rust app-rs, the same gate for a session
+                   rollback. SESSION_UPSTREAM=app:4747 has the same effect.
+  --writes-node    Assert POST, PATCH, and DELETE on /api/projects and
+                   /api/projects/* are owned by the Node app rather than the
+                   Rust app-rs, the same gate for a project/feature writes
+                   rollback. WRITES_UPSTREAM=app:4747 has the same effect.
+  --issues-node    Assert issue create, patch, label replacement, and unblock
+                   are owned by the Node app rather than the Rust app-rs, the
+                   same gate for an issue writes rollback.
+                   ISSUES_UPSTREAM=app:4747 has the same effect.
+  --agent-node     Assert the agent flow (issue transition, comments, relation
+                   add/remove, block, release, and claim-next) is owned by the
+                   Node app rather than the Rust app-rs, the same gate for an
+                   agent-flow rollback. AGENT_UPSTREAM=app:4747 has the same
+                   effect.
+
+scripts/acceptance.sh runs this file six times by default: the caller's flags
+(default route table), then --session-node --skip-browser, then
+--writes-node --skip-browser, then --issues-node --skip-browser, then
+--agent-node --skip-browser, then --reads-node --skip-browser, so each matcher
+direction is gated on its own. Passing --reads-node, --session-node,
+--writes-node, --issues-node, --agent-node, READS_UPSTREAM, SESSION_UPSTREAM,
+WRITES_UPSTREAM, ISSUES_UPSTREAM, or AGENT_UPSTREAM selects a single direction.
 
 Legs: database, cli, mcp, server, http+sse, webhook, palette-seed, browser.
 `;
@@ -88,6 +138,8 @@ class AcceptanceFailure extends Error {
 let checks = 0;
 /** Children still alive, with whether they lead their own process group. */
 const supervised = new Map();
+/** Extra teardown owned by a started child: temp files, the Caddy container. */
+const cleanupSteps = [];
 
 function log(line) {
   process.stdout.write(`${line}\n`);
@@ -195,7 +247,15 @@ function withTimeout(promise, timeoutMs, leg, label) {
 }
 
 function parseArgs(argv) {
-  const options = { skipBrowser: false, keep: false };
+  const options = {
+    skipBrowser: false,
+    keep: false,
+    readsNode: false,
+    sessionNode: false,
+    writesNode: false,
+    issuesNode: false,
+    agentNode: false,
+  };
   for (const arg of argv) {
     if (arg === "--skip-browser") {
       options.skipBrowser = true;
@@ -203,6 +263,26 @@ function parseArgs(argv) {
     }
     if (arg === "--keep") {
       options.keep = true;
+      continue;
+    }
+    if (arg === "--reads-node") {
+      options.readsNode = true;
+      continue;
+    }
+    if (arg === "--session-node") {
+      options.sessionNode = true;
+      continue;
+    }
+    if (arg === "--writes-node") {
+      options.writesNode = true;
+      continue;
+    }
+    if (arg === "--issues-node") {
+      options.issuesNode = true;
+      continue;
+    }
+    if (arg === "--agent-node") {
+      options.agentNode = true;
       continue;
     }
     if (arg === "--help" || arg === "-h") {
@@ -215,6 +295,88 @@ function parseArgs(argv) {
     process.exit(2);
   }
   return options;
+}
+
+/**
+ * Resolves which app owns a slice's route from `--<flag>` or `<envName>`:
+ * `--<flag>` selects Node, an unset env defaults to the Rust service, and
+ * `app[:port]` / `app-rs[:port]` select either side. Anything else is a usage
+ * error.
+ */
+function resolveOwner(options, flag, envName) {
+  if (options[flag]) {
+    return "app";
+  }
+  const override = process.env[envName]?.trim() ?? "";
+  if (override === "") {
+    return "app-rs";
+  }
+  if (override === "app" || override.startsWith("app:")) {
+    return "app";
+  }
+  if (override === "app-rs" || override.startsWith("app-rs:")) {
+    return "app-rs";
+  }
+  process.stderr.write(
+    `acceptance: ${envName}=${JSON.stringify(override)} names neither app nor app-rs\n\n${USAGE}`,
+  );
+  process.exit(2);
+}
+
+/**
+ * The app that owns the HTTP read routes for this run. deploy/routes.caddy
+ * sends the GET read paths to `{$READS_UPSTREAM}`, which defaults to the Rust
+ * service; `--reads-node` or `READS_UPSTREAM=app[:port]` proves the same gate
+ * with Node owning reads, so a rollback stays verifiable end to end.
+ */
+function resolveReadsOwner(options) {
+  return resolveOwner(options, "readsNode", "READS_UPSTREAM");
+}
+
+/**
+ * The app that owns POST and DELETE /api/session for this run.
+ * deploy/routes.caddy sends exactly those methods on `/api/session` to
+ * `{$SESSION_UPSTREAM}`, which defaults to the Rust service; `--session-node`
+ * or `SESSION_UPSTREAM=app[:port]` proves the session slice's rollback
+ * independently of the read routes.
+ */
+function resolveSessionOwner(options) {
+  return resolveOwner(options, "sessionNode", "SESSION_UPSTREAM");
+}
+
+/**
+ * The app that owns the project and feature write routes for this run.
+ * deploy/routes.caddy sends POST, PATCH, and DELETE on `/api/projects` and
+ * `/api/projects/*` to `{$WRITES_UPSTREAM}`, which defaults to the Rust
+ * service; `--writes-node` or `WRITES_UPSTREAM=app[:port]` proves the writes
+ * slice's rollback independently of the read and session routes.
+ */
+function resolveWritesOwner(options) {
+  return resolveOwner(options, "writesNode", "WRITES_UPSTREAM");
+}
+
+/**
+ * The app that owns the issue write routes for this run. deploy/routes.caddy
+ * sends POST on exactly `/api/issues`, PATCH on `/api/issues/:key`, and POST on
+ * the `labels` and `unblock` actions under an issue to `{$ISSUES_UPSTREAM}`,
+ * which defaults to the Rust service; `--issues-node` or
+ * `ISSUES_UPSTREAM=app[:port]` proves the issue writes slice's rollback
+ * independently of the read, session, and project/feature routes.
+ */
+function resolveIssuesOwner(options) {
+  return resolveOwner(options, "issuesNode", "ISSUES_UPSTREAM");
+}
+
+/**
+ * The app that owns the B5 agent-flow routes for this run. deploy/routes.caddy
+ * sends POST on `/api/issues/:key/transition`, `/comments`, `/relations`,
+ * `/block`, and `/release`, DELETE on `/api/issues/:key/relations/:blocking`,
+ * and POST on exactly `/api/claims/next` to `{$AGENT_UPSTREAM}`, which defaults
+ * to the Rust service; `--agent-node` or `AGENT_UPSTREAM=app[:port]` proves the
+ * agent-flow slice's rollback independently of every other matcher.
+ */
+function resolveAgentOwner(options) {
+  return resolveOwner(options, "agentNode", "AGENT_UPSTREAM");
 }
 
 /** Reads a single key out of the repo `.env`, mimicking `loadConfig`. */
@@ -1839,84 +2001,422 @@ async function findFreePort() {
   return port;
 }
 
-async function startServer(databaseUrl) {
-  const leg = "server";
-  const port = await findFreePort();
-  const uiToken = `ui_${randomBytes(18).toString("base64url")}`;
-  const webhookSecret = `whsec_${randomBytes(18).toString("base64url")}`;
+/** Reserves `count` distinct loopback ports; each probe closes before return. */
+async function findFreePorts(count) {
+  const ports = new Set();
+  while (ports.size < count) {
+    ports.add(await findFreePort());
+  }
+  return [...ports];
+}
+
+/** Parses a `CURVED_*_ARGS` override the way the parity driver does. */
+function parseCommandArgs(variable, raw, fallback) {
+  if (raw === undefined) {
+    return [...fallback];
+  }
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return [...fallback];
+  }
+  if (!trimmed.startsWith("[")) {
+    return trimmed.split(/\s+/);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (error) {
+    throw new Error(
+      `${variable} must be a JSON array of strings or a whitespace-separated list`,
+      { cause: error },
+    );
+  }
+  if (
+    !Array.isArray(parsed) ||
+    parsed.some((entry) => typeof entry !== "string")
+  ) {
+    throw new Error(`${variable} must be a JSON array of strings`);
+  }
+  return [...parsed];
+}
+
+/**
+ * The Node app's command. `npm start` is the default; `CURVED_SERVER_BIN` and
+ * `CURVED_SERVER_ARGS` are the same seam the parity driver exposes, so the
+ * stack can run a different server without editing this harness.
+ */
+function nodeServerCommand() {
+  const rawBin = process.env.CURVED_SERVER_BIN;
+  return {
+    bin: rawBin === undefined || rawBin === "" ? "npm" : rawBin,
+    args: parseCommandArgs("CURVED_SERVER_ARGS", process.env.CURVED_SERVER_ARGS, [
+      "start",
+    ]),
+  };
+}
+
+/** One child's captured output, for a failure message. */
+function describeChildLog(logs) {
+  const parts = [];
+  const stderr = logs.stderr.trim();
+  if (stderr !== "") {
+    parts.push(`stderr ${JSON.stringify(truncate(stderr))}`);
+  }
+  const stdout = logs.stdout.trim();
+  if (stdout !== "") {
+    parts.push(`stdout ${JSON.stringify(truncate(stdout))}`);
+  }
+  return parts.length === 0 ? "" : ` (${parts.join("; ")})`;
+}
+
+/**
+ * Spawns one supervised child and retains its stdout for the owner assertions.
+ * With a `readyLine`, `ready` resolves once a whole stdout line equals it;
+ * `exited` always settles on close so a caller can race the startup wait.
+ */
+function startLoggedProcess({
+  bin,
+  args,
+  env,
+  leg,
+  label,
+  readyLine = null,
+}) {
   const child = supervise(
-    spawn("npm", ["start"], {
+    spawn(bin, args, {
       cwd: ROOT,
-      env: {
-        ...process.env,
-        DATABASE_URL: databaseUrl,
-        PORT: String(port),
-        CURVED_UI_TOKEN: uiToken,
-        GITHUB_WEBHOOK_SECRET: webhookSecret,
-        // The browser leg drives a virtual authenticator from CDP, and WebAuthn
-        // requires the relying-party id to match the page origin's host.
-        CURVED_WEBAUTHN_ORIGINS: `http://localhost:${port}`,
-        CURVED_WEBAUTHN_RP_ID: "localhost",
-      },
+      env,
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     }),
     true,
   );
-
-  let stdout = "";
-  let stderr = "";
-  const readyLine = `curved listening on http://127.0.0.1:${port}`;
+  const logs = { stdout: "", stderr: "" };
   const ready = Promise.withResolvers();
-  const timer = setTimeout(() => {
-    ready.reject(
-      new AcceptanceFailure(
-        leg,
-        `server did not print "${readyLine}" within ${SERVER_READY_TIMEOUT_MS}ms${stderr.trim() === "" ? "" : ` (stderr: ${truncate(stderr)})`}`,
-      ),
-    );
-  }, SERVER_READY_TIMEOUT_MS);
+  const exited = Promise.withResolvers();
+  let readySettled = readyLine === null;
+  let pending = "";
+  const timer =
+    readyLine === null
+      ? null
+      : setTimeout(() => {
+          if (readySettled) {
+            return;
+          }
+          readySettled = true;
+          ready.reject(
+            new AcceptanceFailure(
+              leg,
+              `${label} did not print ${JSON.stringify(readyLine)} within ${SERVER_READY_TIMEOUT_MS}ms${describeChildLog(logs)}`,
+            ),
+          );
+        }, SERVER_READY_TIMEOUT_MS);
 
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
-    stdout += chunk;
-    if (stdout.includes(readyLine)) {
-      clearTimeout(timer);
-      ready.resolve();
+    logs.stdout += chunk;
+    if (logs.stdout.length > LOG_RETAIN_LIMIT) {
+      logs.stdout = logs.stdout.slice(-LOG_RETAIN_LIMIT);
+    }
+    if (readyLine === null || readySettled) {
+      return;
+    }
+    pending += chunk;
+    let newline;
+    while ((newline = pending.indexOf("\n")) !== -1) {
+      const line = pending.slice(0, newline);
+      pending = pending.slice(newline + 1);
+      if (line === readyLine) {
+        readySettled = true;
+        clearTimeout(timer);
+        ready.resolve();
+        return;
+      }
     }
   });
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk) => {
     process.stderr.write(chunk);
-    stderr += chunk;
-    if (stderr.length > 20_000) {
-      stderr = stderr.slice(-20_000);
+    logs.stderr += chunk;
+    if (logs.stderr.length > 20_000) {
+      logs.stderr = logs.stderr.slice(-20_000);
     }
   });
   child.once("error", (error) => {
     clearTimeout(timer);
-    ready.reject(
-      new AcceptanceFailure(leg, `could not start npm: ${error.message}`),
-    );
+    if (!readySettled) {
+      readySettled = true;
+      ready.reject(
+        new AcceptanceFailure(leg, `could not start ${label}: ${error.message}`),
+      );
+    }
+    exited.resolve({ code: null, signal: null });
   });
   child.once("close", (code, signal) => {
     clearTimeout(timer);
-    ready.reject(
-      new AcceptanceFailure(
-        leg,
-        `server exited before it listened (code ${code}, signal ${signal})${stderr.trim() === "" ? "" : `: ${truncate(stderr)}`}`,
-      ),
-    );
+    if (!readySettled) {
+      readySettled = true;
+      ready.reject(
+        new AcceptanceFailure(
+          leg,
+          `${label} exited before it was ready (code ${code}, signal ${signal})${describeChildLog(logs)}`,
+        ),
+      );
+    }
+    exited.resolve({ code, signal });
   });
 
-  await ready.promise;
+  return {
+    child,
+    logs,
+    ready: readyLine === null ? null : ready.promise,
+    exited: exited.promise,
+  };
+}
+
+/**
+ * Waits until Caddy routes `GET /api/projects` as 401 without a bearer and 200
+ * with one, which proves the edge reaches a live app through routes.caddy.
+ */
+async function waitForCaddyReady(url, bearer, leg, logs) {
+  const deadline = performance.now() + SERVER_READY_TIMEOUT_MS;
+  let problem = "no response";
+  while (performance.now() < deadline) {
+    try {
+      const anonymous = await fetch(`${url}/api/projects`, {
+        signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+      });
+      await anonymous.text();
+      if (anonymous.status !== 401) {
+        problem = `GET /api/projects returned ${anonymous.status} without a bearer`;
+      } else {
+        const authorized = await fetch(`${url}/api/projects`, {
+          headers: bearer,
+          signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+        });
+        await authorized.text();
+        if (authorized.status === 200) {
+          return;
+        }
+        problem = `GET /api/projects returned ${authorized.status} with the acceptance bearer`;
+      }
+    } catch (error) {
+      problem = error instanceof Error ? error.message : String(error);
+    }
+    await delay(100);
+  }
+  throw new AcceptanceFailure(
+    leg,
+    `caddy did not serve GET /api/projects as 401 then 200 within ${SERVER_READY_TIMEOUT_MS}ms: ${problem}${describeChildLog(logs)}`,
+  );
+}
+
+/** Waits for a retained log to contain `expected`; a request line lands after its response finishes. */
+async function waitForLogText(read, expected, leg, label) {
+  const deadline = performance.now() + LOG_WAIT_TIMEOUT_MS;
+  while (performance.now() < deadline) {
+    if (read().includes(expected)) {
+      return;
+    }
+    await delay(25);
+  }
+  throw new AcceptanceFailure(
+    leg,
+    `${label} did not log ${JSON.stringify(expected)} within ${LOG_WAIT_TIMEOUT_MS}ms`,
+  );
+}
+
+/** Proves ownership from the logs: the line is in one app's log and never the other's. */
+async function assertOwner(leg, expected, owner, ownerName, other, otherName) {
+  await waitForLogText(owner, expected, leg, ownerName);
+  assert(
+    leg,
+    !other().includes(expected),
+    `${otherName} logged ${JSON.stringify(expected)}, which ${ownerName} should own`,
+  );
+}
+
+/** A SIGKILLed `docker run` client leaves its container behind; force it gone. */
+function removeCaddyContainer(name) {
+  return new Promise((done) => {
+    const child = spawn("docker", ["rm", "--force", name], { stdio: "ignore" });
+    // The child stays referenced so the event loop cannot empty before it
+    // closes; a wedged daemon is killed by the guard instead of wedging
+    // acceptance shutdown, and that guard timer stays referenced too.
+    const guard = setTimeout(() => {
+      child.kill("SIGKILL");
+      done();
+    }, STOP_GRACE_MS);
+    const finish = () => {
+      clearTimeout(guard);
+      done();
+    };
+    child.once("error", finish);
+    child.once("close", finish);
+  });
+}
+
+/**
+ * Starts the mixed acceptance stack: the Node app, the Rust `app-rs` beside it,
+ * and the pinned Caddy image in front, all sharing one throwaway database, one
+ * UI token, and one WebAuthn origin (the Caddy port). Every HTTP leg enters
+ * through Caddy, so the gate exercises the deployed routing; `readsOwner`,
+ * `sessionOwner`, `writesOwner`, `issuesOwner`, and `agentOwner` select which
+ * app deploy/routes.caddy hands the read paths, the POST/DELETE session
+ * routes, the project/feature writes, the issue create/patch/label/unblock
+ * writes, and the B5 agent-flow routes to, independently of each other.
+ */
+async function startStack(
+  databaseUrl,
+  readsOwner,
+  sessionOwner,
+  writesOwner,
+  issuesOwner,
+  agentOwner,
+) {
+  const leg = "server";
+  if (!existsSync(ROUTES_SNIPPET)) {
+    throw new AcceptanceFailure(leg, `${ROUTES_SNIPPET} is missing`);
+  }
+  const [nodePort, rsPort, caddyPort] = await findFreePorts(3);
+  const readsUpstream =
+    readsOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
+  const sessionUpstream =
+    sessionOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
+  const writesUpstream =
+    writesOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
+  const issuesUpstream =
+    issuesOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
+  const agentUpstream =
+    agentOwner === "app" ? `127.0.0.1:${nodePort}` : `127.0.0.1:${rsPort}`;
+  const uiToken = `ui_${randomBytes(18).toString("base64url")}`;
+  const webhookSecret = `whsec_${randomBytes(18).toString("base64url")}`;
+  const sharedEnv = {
+    ...process.env,
+    DATABASE_URL: databaseUrl,
+    CURVED_UI_TOKEN: uiToken,
+    GITHUB_WEBHOOK_SECRET: webhookSecret,
+    // Every leg and the browser share the Caddy origin, so WebAuthn keeps
+    // `localhost` as its relying-party id and the cookies stay plain HTTP.
+    CURVED_WEBAUTHN_ORIGINS: `http://localhost:${caddyPort}`,
+    CURVED_WEBAUTHN_RP_ID: "localhost",
+    COOKIE_SECURE: "0",
+    // Gated per-request `<METHOD> <path> <status>` line on both apps' stdout.
+    CURVED_REQUEST_LOG: "1",
+  };
+
+  const nodeCommand = nodeServerCommand();
+  const node = startLoggedProcess({
+    bin: nodeCommand.bin,
+    args: nodeCommand.args,
+    env: { ...sharedEnv, PORT: String(nodePort) },
+    leg,
+    label: "the Node app",
+    readyLine: `curved listening on http://127.0.0.1:${nodePort}`,
+  });
+  const rs = startLoggedProcess({
+    bin: RS_BIN,
+    args: ["serve"],
+    env: { ...sharedEnv, PORT: String(rsPort) },
+    leg,
+    label: "app-rs",
+    readyLine: `curved listening on http://127.0.0.1:${rsPort}`,
+  });
+
+  const caddyDir = mkdtempSync(join(tmpdir(), "curved-acceptance-caddy-"));
+  const caddyfilePath = join(caddyDir, "Caddyfile");
+  writeFileSync(
+    caddyfilePath,
+    [
+      "{",
+      "\tadmin off",
+      "\tauto_https off",
+      "}",
+      "",
+      "# Plain HTTP on the Caddy origin: `localhost` is already a secure context",
+      "# for WebAuthn, and TLS stays the deployment gates' concern. Both loopback",
+      "# spellings match so the harness can use 127.0.0.1 while chromium uses",
+      "# localhost.",
+      "http://localhost:{$ACCEPTANCE_CADDY_PORT}, http://127.0.0.1:{$ACCEPTANCE_CADDY_PORT} {",
+      "\timport /etc/caddy/routes.caddy",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const containerName = `curved-acceptance-caddy-${process.pid}-${randomBytes(3).toString("hex")}`;
+  const caddy = startLoggedProcess({
+    bin: "docker",
+    args: [
+      "run",
+      "--rm",
+      "--name",
+      containerName,
+      // The apps listen on the host's loopback, so the container shares its net.
+      "--network",
+      "host",
+      "--volume",
+      `${caddyfilePath}:/etc/caddy/Caddyfile:ro`,
+      "--volume",
+      `${ROUTES_SNIPPET}:/etc/caddy/routes.caddy:ro`,
+      "--env",
+      `ACCEPTANCE_CADDY_PORT=${caddyPort}`,
+      "--env",
+      `APP_UPSTREAM=127.0.0.1:${nodePort}`,
+      "--env",
+      `APP_RS_UPSTREAM=127.0.0.1:${rsPort}`,
+      "--env",
+      `READS_UPSTREAM=${readsUpstream}`,
+      "--env",
+      `SESSION_UPSTREAM=${sessionUpstream}`,
+      "--env",
+      `WRITES_UPSTREAM=${writesUpstream}`,
+      "--env",
+      `ISSUES_UPSTREAM=${issuesUpstream}`,
+      "--env",
+      `AGENT_UPSTREAM=${agentUpstream}`,
+      CADDY_IMAGE,
+    ],
+    env: sharedEnv,
+    leg,
+    label: "the caddy container",
+  });
+  cleanupSteps.push(() => {
+    rmSync(caddyDir, { recursive: true, force: true });
+    return Promise.resolve();
+  });
+  cleanupSteps.push(() => removeCaddyContainer(containerName));
+
+  await Promise.all([node.ready, rs.ready]);
+  const baseUrl = `http://127.0.0.1:${caddyPort}`;
+  await Promise.race([
+    waitForCaddyReady(baseUrl, { authorization: `Bearer ${uiToken}` }, leg, caddy.logs),
+    caddy.exited.then(({ code, signal }) => {
+      throw new AcceptanceFailure(
+        leg,
+        `the caddy container exited before it served a request (code ${code}, signal ${signal})${describeChildLog(caddy.logs)}`,
+      );
+    }),
+  ]);
+
   return {
     uiToken,
     webhookSecret,
-    baseUrl: `http://127.0.0.1:${port}`,
-    // Chromium treats `localhost` as a secure context, which WebAuthn requires;
-    // the server listens on every interface, so both hosts reach it.
-    browserBaseUrl: `http://localhost:${port}`,
+    nodePort,
+    rsPort,
+    caddyPort,
+    baseUrl,
+    readsOwner,
+    sessionOwner,
+    writesOwner,
+    issuesOwner,
+    agentOwner,
+    // Chromium treats `localhost` as a secure context, which WebAuthn requires.
+    browserBaseUrl: `http://localhost:${caddyPort}`,
+    logs: {
+      node: () => node.logs.stdout,
+      rs: () => rs.logs.stdout,
+      caddy: () => `${caddy.logs.stdout}${caddy.logs.stderr}`,
+    },
   };
 }
 
@@ -2038,7 +2538,17 @@ async function closeSseStream(state) {
 
 async function httpLeg(server, databaseUrl, alphaToken) {
   const leg = "http+sse";
-  const { baseUrl, uiToken } = server;
+  const {
+    baseUrl,
+    uiToken,
+    rsPort,
+    logs,
+    readsOwner,
+    sessionOwner,
+    writesOwner,
+    issuesOwner,
+    agentOwner,
+  } = server;
   const bearer = { authorization: `Bearer ${uiToken}` };
 
   const me = await fetch(`${baseUrl}/api/me`, {
@@ -2051,6 +2561,147 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     leg,
     meBody?.actor?.type === "human",
     `GET /api/me actor was ${JSON.stringify(meBody)}`,
+  );
+
+  // Route ownership from the two request logs: a read request that entered
+  // through Caddy belongs to whichever app owns reads for this run (app-rs by
+  // default, app with `--reads-node`), and a request sent straight to the Rust
+  // port is app-rs's. The ports are unpublished, so neither log can borrow the
+  // other's traffic. Every read family deploy/routes.caddy hands to @reads gets
+  // its own line below: /api/me, /api/passkeys/available, /api/projects/<key>,
+  // /api/projects/<key>/features, /api/issues (list), /api/issues/<key>, and
+  // /api/ready. /api/projects (list) stays out because an app healthcheck polls
+  // it, so that line can appear in the fallback's log in either direction.
+  const readsNode = readsOwner === "app";
+  const readsOwnerLog = readsNode ? logs.node : logs.rs;
+  const readsOwnerName = readsNode ? "app" : "app-rs";
+  const readsOtherLog = readsNode ? logs.rs : logs.node;
+  const readsOtherName = readsNode ? "app-rs" : "app";
+  const assertReadsOwner = (expected) =>
+    assertOwner(
+      leg,
+      expected,
+      readsOwnerLog,
+      readsOwnerName,
+      readsOtherLog,
+      readsOtherName,
+    );
+
+  // The session slice follows the same rule: POST and DELETE /api/session are
+  // owned by `sessionOwner` (app-rs unless `--session-node` or
+  // SESSION_UPSTREAM points it at app), and the /api/session/passkey* routes
+  // stay with Node.
+  const sessionNode = sessionOwner === "app";
+  const sessionOwnerLog = sessionNode ? logs.node : logs.rs;
+  const sessionOwnerName = sessionNode ? "app" : "app-rs";
+  const sessionOtherLog = sessionNode ? logs.rs : logs.node;
+  const sessionOtherName = sessionNode ? "app-rs" : "app";
+  const assertSessionOwner = (expected) =>
+    assertOwner(
+      leg,
+      expected,
+      sessionOwnerLog,
+      sessionOwnerName,
+      sessionOtherLog,
+      sessionOtherName,
+    );
+
+  // Project and feature writes follow the same rule: POST, PATCH, and DELETE
+  // on /api/projects and /api/projects/* are owned by `writesOwner` (app-rs
+  // unless `--writes-node` or WRITES_UPSTREAM points it at app), and every
+  // write family below gets its own line.
+  const writesNode = writesOwner === "app";
+  const writesOwnerLog = writesNode ? logs.node : logs.rs;
+  const writesOwnerName = writesNode ? "app" : "app-rs";
+  const writesOtherLog = writesNode ? logs.rs : logs.node;
+  const writesOtherName = writesNode ? "app-rs" : "app";
+  const assertWritesOwner = (expected) =>
+    assertOwner(
+      leg,
+      expected,
+      writesOwnerLog,
+      writesOwnerName,
+      writesOtherLog,
+      writesOtherName,
+    );
+
+  // Issue writes follow the same rule: POST on /api/issues, PATCH on
+  // /api/issues/*, and POST on /api/issues/*/labels and /api/issues/*/unblock
+  // are owned by `issuesOwner` (app-rs unless `--issues-node` or
+  // ISSUES_UPSTREAM points it at app). The action routes Node keeps
+  // (transition, comments, relations, block, release) never enter this slice.
+  const issuesNode = issuesOwner === "app";
+  const issuesOwnerLog = issuesNode ? logs.node : logs.rs;
+  const issuesOwnerName = issuesNode ? "app" : "app-rs";
+  const issuesOtherLog = issuesNode ? logs.rs : logs.node;
+  const issuesOtherName = issuesNode ? "app-rs" : "app";
+  const assertIssuesOwner = (expected) =>
+    assertOwner(
+      leg,
+      expected,
+      issuesOwnerLog,
+      issuesOwnerName,
+      issuesOtherLog,
+      issuesOtherName,
+    );
+
+  // The B5 agent flow follows the same rule: POST on the issue transition,
+  // comments, relations, block, and release actions, DELETE on
+  // /api/issues/*/relations/*, and POST on /api/claims/next are owned by
+  // `agentOwner` (app-rs unless `--agent-node` or AGENT_UPSTREAM points it at
+  // app). The matchers mirror deploy/routes.caddy exactly: deeper segments and
+  // methods outside `@agent_flow`, `@agent_flow_delete`, and `@claims` never
+  // enter this slice.
+  const agentNode = agentOwner === "app";
+  const agentOwnerLog = agentNode ? logs.node : logs.rs;
+  const agentOwnerName = agentNode ? "app" : "app-rs";
+  const agentOtherLog = agentNode ? logs.rs : logs.node;
+  const agentOtherName = agentNode ? "app-rs" : "app";
+  const assertAgentOwner = (expected) =>
+    assertOwner(
+      leg,
+      expected,
+      agentOwnerLog,
+      agentOwnerName,
+      agentOtherLog,
+      agentOtherName,
+    );
+
+  await assertReadsOwner("GET /api/me 200");
+
+  // The public sign-in probe is the passkey read family: it is what the sign-in
+  // page asks through Caddy before any credential exists.
+  const available = await fetch(`${baseUrl}/api/passkeys/available`, {
+    headers: bearer,
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    available.status === 200,
+    `GET /api/passkeys/available returned ${available.status}`,
+  );
+  const availableBody = await available.json();
+  assert(
+    leg,
+    typeof availableBody?.available === "boolean",
+    `GET /api/passkeys/available returned ${JSON.stringify(truncate(JSON.stringify(availableBody)))}`,
+  );
+  await assertReadsOwner("GET /api/passkeys/available 200");
+  const ownerProbe = await fetch(`http://127.0.0.1:${rsPort}${OWNER_PROBE_PATH}`, {
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    ownerProbe.status === 404,
+    `direct GET ${OWNER_PROBE_PATH} against app-rs returned ${ownerProbe.status}`,
+  );
+  await assertOwner(
+    leg,
+    `GET ${OWNER_PROBE_PATH} 404`,
+    logs.rs,
+    "app-rs",
+    logs.node,
+    "app",
   );
 
   const session = await fetch(`${baseUrl}/api/session`, {
@@ -2078,6 +2729,9 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     /^curved_session=[A-Za-z0-9_-]{32}$/.test(cookiePair),
     `session cookie was ${cookiePair}, expected an opaque curved_session nonce`,
   );
+  // Only the session owner may have logged the create; the other app never
+  // sees a request for a path outside its matcher.
+  await assertSessionOwner("POST /api/session 200");
 
   const stream = await openSseStream(`${baseUrl}/api/events`, { cookie: cookiePair }, leg);
   assert(leg, stream.response.status === 200, `GET /api/events returned ${stream.response.status}`);
@@ -2108,6 +2762,8 @@ async function httpLeg(server, databaseUrl, alphaToken) {
   );
   const projectId = issuesBody.issues[0].projectId;
   assert(leg, Number.isInteger(projectId), `project id was ${JSON.stringify(projectId)}`);
+  // The list shape of /api/issues; the query string is dropped from both logs.
+  await assertReadsOwner("GET /api/issues 200");
 
   // CRV-3: the HTTP surface carries parent on create and children on detail.
   // Dedicated projects again keep the ${PROJECT_KEY} numbering intact.
@@ -2194,6 +2850,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     featureProjectCreated.status === 201,
     `POST /api/projects ${featureProject} returned ${featureProjectCreated.status}: ${truncate(featureProjectCreated.raw)}`,
   );
+  await assertWritesOwner("POST /api/projects 201");
   const featureProjectId = featureProjectCreated.body?.project?.id;
   assert(
     leg,
@@ -2212,6 +2869,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     featureCreated.status === 201,
     `POST /api/projects/${featureProject}/features returned ${featureCreated.status}: ${truncate(featureCreated.raw)}`,
   );
+  await assertWritesOwner(`POST /api/projects/${featureProject}/features 201`);
   const createdFeature = featureCreated.body?.feature;
   assert(
     leg,
@@ -2303,6 +2961,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     featureMoved.status === 200,
     `PATCH /api/projects/${featureProject}/features/1 returned ${featureMoved.status}: ${truncate(featureMoved.raw)}`,
   );
+  await assertWritesOwner(`PATCH /api/projects/${featureProject}/features/1 200`);
   assert(
     leg,
     featureMoved.body?.feature?.status === "in_progress" &&
@@ -2334,6 +2993,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     agentFeature.status === 201,
     `POST /api/projects/${featureProject}/features (agent) returned ${agentFeature.status}: ${truncate(agentFeature.raw)}`,
   );
+  await assertWritesOwner(`POST /api/projects/${featureProject}/features 201`);
   assert(
     leg,
     agentFeature.body?.feature?.number === 2 &&
@@ -2353,6 +3013,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       agentFeatureMove.body?.error?.code === "forbidden_transition",
     `PATCH /api/projects/${featureProject}/features/2 (agent) returned ${agentFeatureMove.status}: ${truncate(agentFeatureMove.raw)}`,
   );
+  await assertWritesOwner(`PATCH /api/projects/${featureProject}/features/2 403`);
 
   const malformedFeatureNumber = await patchFeature(
     featureProject,
@@ -2365,6 +3026,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       malformedFeatureNumber.body?.error?.code === "not_found",
     `PATCH /api/projects/${featureProject}/features/abc returned ${malformedFeatureNumber.status}: ${truncate(malformedFeatureNumber.raw)}`,
   );
+  await assertWritesOwner(`PATCH /api/projects/${featureProject}/features/abc 404`);
 
   const illegalFeatureMove = await patchFeature(featureProject, 2, "done");
   assert(
@@ -2373,6 +3035,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       illegalFeatureMove.body?.error?.code === "illegal_transition",
     `PATCH /api/projects/${featureProject}/features/2 from planned to done returned ${illegalFeatureMove.status}: ${truncate(illegalFeatureMove.raw)}`,
   );
+  await assertWritesOwner(`PATCH /api/projects/${featureProject}/features/2 409`);
 
   const hierarchyProject = "HIE";
   const hierarchyProjectCreated = await createProject(hierarchyProject, "Hierarchy");
@@ -2381,6 +3044,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     hierarchyProjectCreated.status === 201,
     `POST /api/projects ${hierarchyProject} returned ${hierarchyProjectCreated.status}: ${truncate(hierarchyProjectCreated.raw)}`,
   );
+  await assertWritesOwner("POST /api/projects 201");
   const httpParent = await postIssue({
     project: hierarchyProject,
     title: "HTTP hierarchy parent",
@@ -2396,6 +3060,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     typeof httpParentKey === "string" && httpParentKey.startsWith(`${hierarchyProject}-`),
     `parent issue body was ${JSON.stringify(truncate(httpParent.raw))}`,
   );
+  await assertIssuesOwner("POST /api/issues 201");
   const httpChild = await postIssue({
     project: hierarchyProject,
     title: "HTTP hierarchy child",
@@ -2412,6 +3077,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     typeof httpChildKey === "string" && httpChildKey.startsWith(`${hierarchyProject}-`),
     `child issue body was ${JSON.stringify(truncate(httpChild.raw))}`,
   );
+  await assertIssuesOwner("POST /api/issues 201");
 
   const httpParentDetail = await fetch(`${baseUrl}/api/issues/${httpParentKey}`, {
     headers: bearer,
@@ -2447,6 +3113,8 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     httpChildDetailBody?.issue?.parentKey === httpParentKey,
     `GET /api/issues/${httpChildKey} issue.parentKey was ${JSON.stringify(httpChildDetailBody?.issue?.parentKey)}`,
   );
+  // The detail shape of /api/issues/*; the query string is dropped from both logs.
+  await assertReadsOwner(`GET /api/issues/${httpParentKey} 200`);
 
   const crossProject = "HXO";
   const crossProjectCreated = await createProject(crossProject, "Other");
@@ -2455,6 +3123,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     crossProjectCreated.status === 201,
     `POST /api/projects ${crossProject} returned ${crossProjectCreated.status}: ${truncate(crossProjectCreated.raw)}`,
   );
+  await assertWritesOwner("POST /api/projects 201");
   const crossProjectChild = await postIssue({
     project: crossProject,
     title: "Cross-project child",
@@ -2470,6 +3139,306 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     /is in project/.test(String(crossProjectChild.body?.error?.message ?? "")),
     `cross-project child error was ${JSON.stringify(truncate(crossProjectChild.raw))}`,
   );
+
+  // B4: issue create, patch, label replacement, and unblock re-enter through
+  // Caddy. Each family gets its own request line for assertIssuesOwner, and
+  // the behavior matches the Node contract the Rust route must preserve: field
+  // edits append no event, labels replace as one sorted set with exactly one
+  // event per call, agents may not patch or label, and unblock clears the
+  // reason exactly once.
+  const issueWrite = async (method, path, body, headers = bearer) => {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+    });
+    const raw = await response.text();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+    return { status: response.status, body: parsed, raw };
+  };
+
+  const beforeIssuePatch = await issueDetail(baseUrl, bearer, httpChildKey);
+  assert(
+    leg,
+    beforeIssuePatch.status === 200 && Array.isArray(beforeIssuePatch.body?.events),
+    `GET /api/issues/${httpChildKey} before PATCH returned ${beforeIssuePatch.status}: ${truncate(JSON.stringify(beforeIssuePatch.body))}`,
+  );
+  const issuePatch = await issueWrite("PATCH", `/api/issues/${httpChildKey}`, {
+    title: "HTTP patched child",
+    description: "HTTP patched summary",
+  });
+  assert(
+    leg,
+    issuePatch.status === 200 &&
+      issuePatch.body?.issue?.key === httpChildKey &&
+      issuePatch.body?.issue?.title === "HTTP patched child" &&
+      issuePatch.body?.issue?.description === "HTTP patched summary" &&
+      issuePatch.body?.issue?.parentKey === httpParentKey,
+    `PATCH /api/issues/${httpChildKey} returned ${issuePatch.status}: ${truncate(issuePatch.raw)}`,
+  );
+  await assertIssuesOwner(`PATCH /api/issues/${httpChildKey} 200`);
+  const afterIssuePatch = await issueDetail(baseUrl, bearer, httpChildKey);
+  assert(
+    leg,
+    afterIssuePatch.body?.events?.length === beforeIssuePatch.body.events.length,
+    `PATCH /api/issues/${httpChildKey} changed the timeline from ${beforeIssuePatch.body.events.length} to ${JSON.stringify(afterIssuePatch.body?.events?.length)}, expected no new event`,
+  );
+
+  const agentIssuePatch = await issueWrite(
+    "PATCH",
+    `/api/issues/${httpChildKey}`,
+    { title: "Agent edit" },
+    { authorization: `Bearer ${alphaToken}` },
+  );
+  assert(
+    leg,
+    agentIssuePatch.status === 403 &&
+      agentIssuePatch.body?.error?.code === "forbidden_transition",
+    `PATCH /api/issues/${httpChildKey} (agent) returned ${agentIssuePatch.status}: ${truncate(agentIssuePatch.raw)}`,
+  );
+  await assertIssuesOwner(`PATCH /api/issues/${httpChildKey} 403`);
+
+  const issueLabels = await issueWrite("POST", `/api/issues/${httpChildKey}/labels`, {
+    labels: [" zeta ", "Bug", "bug"],
+  });
+  assert(
+    leg,
+    issueLabels.status === 200 &&
+      JSON.stringify(issueLabels.body?.issue?.labels) ===
+        JSON.stringify(["Bug", "bug", "zeta"]),
+    `POST /api/issues/${httpChildKey}/labels returned ${issueLabels.status}: ${truncate(issueLabels.raw)}`,
+  );
+  await assertIssuesOwner(`POST /api/issues/${httpChildKey}/labels 200`);
+  const firstLabelTimeline = await issueDetail(baseUrl, bearer, httpChildKey);
+  const firstLabelEvents = (firstLabelTimeline.body?.events ?? []).filter(
+    (event) => event?.kind === "labels",
+  );
+  assert(
+    leg,
+    firstLabelEvents.length === 1,
+    `GET /api/issues/${httpChildKey} listed ${firstLabelEvents.length} labels events after one set, expected 1`,
+  );
+
+  const agentIssueLabels = await issueWrite(
+    "POST",
+    `/api/issues/${httpChildKey}/labels`,
+    { labels: [] },
+    { authorization: `Bearer ${alphaToken}` },
+  );
+  assert(
+    leg,
+    agentIssueLabels.status === 403 &&
+      agentIssueLabels.body?.error?.code === "forbidden_transition",
+    `POST /api/issues/${httpChildKey}/labels (agent) returned ${agentIssueLabels.status}: ${truncate(agentIssueLabels.raw)}`,
+  );
+  await assertIssuesOwner(`POST /api/issues/${httpChildKey}/labels 403`);
+
+  const clearedLabels = await issueWrite("POST", `/api/issues/${httpChildKey}/labels`, {
+    labels: [],
+  });
+  assert(
+    leg,
+    clearedLabels.status === 200 &&
+      Array.isArray(clearedLabels.body?.issue?.labels) &&
+      clearedLabels.body.issue.labels.length === 0,
+    `POST /api/issues/${httpChildKey}/labels (clear) returned ${clearedLabels.status}: ${truncate(clearedLabels.raw)}`,
+  );
+  await assertIssuesOwner(`POST /api/issues/${httpChildKey}/labels 200`);
+  const clearedLabelTimeline = await issueDetail(baseUrl, bearer, httpChildKey);
+  const clearedLabelEvents = (clearedLabelTimeline.body?.events ?? []).filter(
+    (event) => event?.kind === "labels",
+  );
+  assert(
+    leg,
+    clearedLabelEvents.length === 2,
+    `GET /api/issues/${httpChildKey} listed ${clearedLabelEvents.length} labels events after a set and a clear, expected 2`,
+  );
+
+  // Unblock needs a blocked issue: create one, let the agent claim it, and use
+  // the Node-owned POST /api/issues/<key>/block to put it in that state.
+  const unblockProbe = await postIssue({
+    project: hierarchyProject,
+    title: "HTTP unblock probe",
+    status: "todo",
+  });
+  assert(
+    leg,
+    unblockProbe.status === 201,
+    `POST /api/issues unblock probe returned ${unblockProbe.status}: ${truncate(unblockProbe.raw)}`,
+  );
+  await assertIssuesOwner("POST /api/issues 201");
+  const unblockKey = unblockProbe.body?.issue?.key;
+  assert(
+    leg,
+    typeof unblockKey === "string" && unblockKey.startsWith(`${hierarchyProject}-`),
+    `unblock probe body was ${JSON.stringify(truncate(unblockProbe.raw))}`,
+  );
+
+  const unblockClaim = await runCli(databaseUrl, ["claim", hierarchyProject], alphaToken);
+  assert(
+    leg,
+    unblockClaim.code === 0 && unblockClaim.stdout.trim() === `claimed ${unblockKey}`,
+    `claim ${hierarchyProject} exited ${unblockClaim.code}: ${describe(unblockClaim)}`,
+  );
+
+  const blockProbe = await issueWrite(
+    "POST",
+    `/api/issues/${unblockKey}/block`,
+    { reason: "acceptance block" },
+    { authorization: `Bearer ${alphaToken}` },
+  );
+  assert(
+    leg,
+    blockProbe.status === 200 &&
+      blockProbe.body?.issue?.key === unblockKey &&
+      blockProbe.body?.issue?.blockedReason === "acceptance block",
+    `POST /api/issues/${unblockKey}/block returned ${blockProbe.status}: ${truncate(blockProbe.raw)}`,
+  );
+  // Block is a B5 agent-flow action, so it follows the agent owner rather than
+  // the issue-write slice.
+  await assertAgentOwner(`POST /api/issues/${unblockKey}/block 200`);
+
+  const unblockedProbe = await issueWrite(
+    "POST",
+    `/api/issues/${unblockKey}/unblock`,
+    {},
+  );
+  assert(
+    leg,
+    unblockedProbe.status === 200 &&
+      unblockedProbe.body?.issue?.key === unblockKey &&
+      unblockedProbe.body?.issue?.blockedReason === null,
+    `POST /api/issues/${unblockKey}/unblock returned ${unblockedProbe.status}: ${truncate(unblockedProbe.raw)}`,
+  );
+  await assertIssuesOwner(`POST /api/issues/${unblockKey}/unblock 200`);
+
+  const reUnblockedProbe = await issueWrite(
+    "POST",
+    `/api/issues/${unblockKey}/unblock`,
+    {},
+  );
+  assert(
+    leg,
+    reUnblockedProbe.status === 400 &&
+      reUnblockedProbe.body?.error?.code === "validation",
+    `POST /api/issues/${unblockKey}/unblock again returned ${reUnblockedProbe.status}: ${truncate(reUnblockedProbe.raw)}`,
+  );
+  await assertIssuesOwner(`POST /api/issues/${unblockKey}/unblock 400`);
+
+  // B5: the agent flow (transition, comments, relations add/remove, block,
+  // release, and claim-next) re-enters through Caddy. Each family below gets
+  // its own line for assertAgentOwner, and the B4 write interleaved at the end
+  // stays on assertIssuesOwner, so the two slices' rollbacks are proven
+  // independently. Block was already covered above; its assertion moved to the
+  // agent owner.
+  const issueTransition = await issueWrite(
+    "POST",
+    `/api/issues/${httpChildKey}/transition`,
+    { to: "todo", body: "acceptance agent-flow transition" },
+  );
+  assert(
+    leg,
+    issueTransition.status === 200 &&
+      issueTransition.body?.issue?.key === httpChildKey &&
+      issueTransition.body?.issue?.status === "todo",
+    `POST /api/issues/${httpChildKey}/transition returned ${issueTransition.status}: ${truncate(issueTransition.raw)}`,
+  );
+  await assertAgentOwner(`POST /api/issues/${httpChildKey}/transition 200`);
+
+  const issueComment = await issueWrite(
+    "POST",
+    `/api/issues/${httpParentKey}/comments`,
+    { body: "acceptance agent-flow comment" },
+  );
+  assert(
+    leg,
+    issueComment.status === 201 &&
+      issueComment.body?.event?.kind === "comment" &&
+      issueComment.body?.event?.body === "acceptance agent-flow comment",
+    `POST /api/issues/${httpParentKey}/comments returned ${issueComment.status}: ${truncate(issueComment.raw)}`,
+  );
+  await assertAgentOwner(`POST /api/issues/${httpParentKey}/comments 201`);
+
+  const relationAdd = await issueWrite(
+    "POST",
+    `/api/issues/${httpParentKey}/relations`,
+    { blocking: httpChildKey },
+  );
+  assert(
+    leg,
+    relationAdd.status === 200 &&
+      relationAdd.body?.issue?.key === httpParentKey,
+    `POST /api/issues/${httpParentKey}/relations returned ${relationAdd.status}: ${truncate(relationAdd.raw)}`,
+  );
+  await assertAgentOwner(`POST /api/issues/${httpParentKey}/relations 200`);
+
+  const relationRemove = await issueWrite(
+    "DELETE",
+    `/api/issues/${httpParentKey}/relations/${httpChildKey}`,
+  );
+  assert(
+    leg,
+    relationRemove.status === 200 &&
+      relationRemove.body?.issue?.key === httpParentKey,
+    `DELETE /api/issues/${httpParentKey}/relations/${httpChildKey} returned ${relationRemove.status}: ${truncate(relationRemove.raw)}`,
+  );
+  await assertAgentOwner(
+    `DELETE /api/issues/${httpParentKey}/relations/${httpChildKey} 200`,
+  );
+
+  // Block cleared the agent's earlier claim, so claim-next now takes a ready
+  // HIE issue over the agent lane; releasing that same issue proves both ends
+  // of the queue routes on the agent owner.
+  const agentClaim = await issueWrite(
+    "POST",
+    `/api/claims/next?project=${hierarchyProject}`,
+    undefined,
+    { authorization: `Bearer ${alphaToken}` },
+  );
+  assert(
+    leg,
+    agentClaim.status === 201 &&
+      typeof agentClaim.body?.issue?.key === "string" &&
+      agentClaim.body.issue.key.startsWith(`${hierarchyProject}-`),
+    `POST /api/claims/next (${hierarchyProject}) returned ${agentClaim.status}: ${truncate(agentClaim.raw)}`,
+  );
+  await assertAgentOwner("POST /api/claims/next 201");
+  const agentClaimKey = agentClaim.body.issue.key;
+
+  const agentRelease = await issueWrite(
+    "POST",
+    `/api/issues/${agentClaimKey}/release`,
+    undefined,
+    { authorization: `Bearer ${alphaToken}` },
+  );
+  assert(
+    leg,
+    agentRelease.status === 200 &&
+      agentRelease.body?.issue?.key === agentClaimKey &&
+      agentRelease.body?.issue?.status === "todo" &&
+      agentRelease.body?.issue?.claimedBy === null,
+    `POST /api/issues/${agentClaimKey}/release returned ${agentRelease.status}: ${truncate(agentRelease.raw)}`,
+  );
+  await assertAgentOwner(`POST /api/issues/${agentClaimKey}/release 200`);
+
+  const issuePatchAfterAgentFlow = await issueWrite(
+    "PATCH",
+    `/api/issues/${httpChildKey}`,
+    { priority: 2 },
+  );
+  assert(
+    leg,
+    issuePatchAfterAgentFlow.status === 200 &&
+      issuePatchAfterAgentFlow.body?.issue?.priority === 2,
+    `PATCH /api/issues/${httpChildKey} after the agent flow returned ${issuePatchAfterAgentFlow.status}: ${truncate(issuePatchAfterAgentFlow.raw)}`,
+  );
+  await assertIssuesOwner(`PATCH /api/issues/${httpChildKey} 200`);
 
   const commentStartedAt = performance.now();
   const comment = await runCli(databaseUrl, [
@@ -2561,6 +3530,29 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     JSON.stringify(projectDetailBody?.project) === JSON.stringify(tac),
     `GET /api/projects/${PROJECT_KEY} returned ${JSON.stringify(truncate(JSON.stringify(projectDetailBody)))}`,
   );
+  // The detail shape of /api/projects/*.
+  await assertReadsOwner(`GET /api/projects/${PROJECT_KEY} 200`);
+
+  // The features list is the other /api/projects/* shape the matcher claims.
+  // PROJECT_KEY stays feature-free before the browser leg, so this is a plain
+  // empty list and adds no rows the browser's empty-state assertion could see.
+  const projectFeaturesResponse = await fetch(
+    `${baseUrl}/api/projects/${PROJECT_KEY}/features`,
+    { headers: bearer, signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS) },
+  );
+  assert(
+    leg,
+    projectFeaturesResponse.status === 200,
+    `GET /api/projects/${PROJECT_KEY}/features returned ${projectFeaturesResponse.status}`,
+  );
+  const projectFeaturesBody = await projectFeaturesResponse.json();
+  assert(
+    leg,
+    Array.isArray(projectFeaturesBody?.features) &&
+      projectFeaturesBody.features.length === 0,
+    `GET /api/projects/${PROJECT_KEY}/features returned ${JSON.stringify(truncate(JSON.stringify(projectFeaturesBody)))}`,
+  );
+  await assertReadsOwner(`GET /api/projects/${PROJECT_KEY}/features 200`);
 
   const projectPatchResponse = await fetch(`${baseUrl}/api/projects/${PROJECT_KEY}`, {
     method: "PATCH",
@@ -2588,6 +3580,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       name: patchedProject?.name,
     })}`,
   );
+  await assertWritesOwner(`PATCH /api/projects/${PROJECT_KEY} 200`);
 
   const projectCreateResponse = await fetch(`${baseUrl}/api/projects`, {
     method: "POST",
@@ -2610,6 +3603,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
       projectCreateBody?.project?.progress?.total === 0,
     `POST /api/projects returned ${JSON.stringify(truncate(JSON.stringify(projectCreateBody)))}`,
   );
+  await assertWritesOwner("POST /api/projects 201");
 
   const opsIssue = await runCli(databaseUrl, [
     "issue",
@@ -2642,6 +3636,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     typeof opsArchiveBody?.project?.archivedAt === "string",
     `PATCH /api/projects/OPS archivedAt was ${JSON.stringify(truncate(JSON.stringify(opsArchiveBody)))}`,
   );
+  await assertWritesOwner("PATCH /api/projects/OPS 200");
 
   const readyAllResponse = await fetch(`${baseUrl}/api/ready`, {
     headers: bearer,
@@ -2661,6 +3656,9 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     !readyKeys.some((key) => key.startsWith("OPS-")),
     `GET /api/ready listed archived-project issues: ${JSON.stringify(truncate(JSON.stringify(readyAllBody)))}`,
   );
+  // The query string is dropped from both logs, so this line covers /api/ready
+  // and /api/ready?project=... alike.
+  await assertReadsOwner("GET /api/ready 200");
 
   const readyOpsResponse = await fetch(`${baseUrl}/api/ready?project=OPS`, {
     headers: bearer,
@@ -2728,6 +3726,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     tempCreateResponse.status === 201,
     `POST /api/projects TMP returned ${tempCreateResponse.status}`,
   );
+  await assertWritesOwner("POST /api/projects 201");
   const tempIssue = await runCli(databaseUrl, ["issue", "add", "TMP", "Doomed task"]);
   assert(
     leg,
@@ -2740,6 +3739,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     tempFeature.status === 201 && tempFeature.body?.feature?.number === 1,
     `POST /api/projects/TMP/features returned ${tempFeature.status}: ${truncate(tempFeature.raw)}`,
   );
+  await assertWritesOwner("POST /api/projects/TMP/features 201");
 
   const tempDeleteResponse = await fetch(`${baseUrl}/api/projects/TMP`, {
     method: "DELETE",
@@ -2752,6 +3752,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     tempDeleteResponse.status === 204,
     `DELETE /api/projects/TMP returned ${tempDeleteResponse.status}`,
   );
+  await assertWritesOwner("DELETE /api/projects/TMP 204");
 
   const deletedProjectResponse = await fetch(`${baseUrl}/api/projects/TMP`, {
     headers: bearer,
@@ -2788,6 +3789,7 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     tempRecreateResponse.status === 201,
     `POST /api/projects TMP after delete returned ${tempRecreateResponse.status}`,
   );
+  await assertWritesOwner("POST /api/projects 201");
   const tempReDeleteResponse = await fetch(`${baseUrl}/api/projects/TMP`, {
     method: "DELETE",
     headers: { ...bearer, "content-type": "application/json" },
@@ -2799,8 +3801,54 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     tempReDeleteResponse.status === 204,
     `DELETE /api/projects/TMP again returned ${tempReDeleteResponse.status}`,
   );
+  await assertWritesOwner("DELETE /api/projects/TMP 204");
 
+  // The SSE stream opened with `cookiePair` stays live through logout, so its
+  // state is captured first and the cleanup below is still asserted.
   const streamFailure = stream.failure;
+
+  // CRV-41: logout revokes the session server-side and clears the cookie. It
+  // runs after every cookie-dependent assertion above (the feature reads still
+  // authenticate with `cookiePair`), so the revocation cannot strand a later
+  // leg, and the SSE stream opened with that cookie is only closed below.
+  const logout = await fetch(`${baseUrl}/api/session`, {
+    method: "DELETE",
+    headers: { cookie: cookiePair },
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(leg, logout.status === 204, `DELETE /api/session returned ${logout.status}`);
+  const logoutBody = await logout.text();
+  assert(
+    leg,
+    logoutBody === "",
+    `DELETE /api/session body was ${JSON.stringify(truncate(logoutBody))}`,
+  );
+  const clearedCookie = logout.headers.get("set-cookie");
+  assert(
+    leg,
+    clearedCookie === "curved_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
+    `DELETE /api/session set-cookie was ${JSON.stringify(clearedCookie)}`,
+  );
+  await assertSessionOwner("DELETE /api/session 204");
+
+  // The revoked cookie must no longer authenticate. Reads may be served by
+  // either app depending on the run, so only the rejection shape is asserted.
+  const revoked = await fetch(`${baseUrl}/api/me`, {
+    headers: { cookie: cookiePair },
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    leg,
+    revoked.status === 401,
+    `GET /api/me with the revoked cookie returned ${revoked.status}`,
+  );
+  const revokedBody = await revoked.json();
+  assert(
+    leg,
+    revokedBody?.error?.code === "not_authenticated",
+    `GET /api/me with the revoked cookie returned ${JSON.stringify(truncate(JSON.stringify(revokedBody)))}`,
+  );
+
   await closeSseStream(stream);
   assert(
     leg,
@@ -3261,6 +4309,16 @@ function shutdown() {
       }
     }
 
+    for (const step of cleanupSteps.splice(0).reverse()) {
+      try {
+        await step();
+      } catch (error) {
+        cleanupProblems.push(
+          `cleaning up after a child failed: ${normalizeFailure(error, gate.currentLeg).reason}`,
+        );
+      }
+    }
+
     const dropProblem = await dropThrowawayDatabase();
     if (dropProblem !== null) {
       cleanupProblems.push(dropProblem);
@@ -3322,6 +4380,11 @@ process.once("SIGTERM", () => {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  const readsOwner = resolveReadsOwner(options);
+  const sessionOwner = resolveSessionOwner(options);
+  const writesOwner = resolveWritesOwner(options);
+  const issuesOwner = resolveIssuesOwner(options);
+  const agentOwner = resolveAgentOwner(options);
   const defaultUrl = defaultDatabaseUrl();
   const databaseName = `${ACCEPTANCE_PREFIX}${process.pid}_${Math.floor(Date.now() / 1000)}`;
   if (!databaseName.startsWith(ACCEPTANCE_PREFIX)) {
@@ -3387,15 +4450,25 @@ async function main() {
 
     gate.currentLeg = "server";
     legChecks = checks;
-    const server = await startServer(acceptanceUrl);
-    pass("server", `listening on ${server.baseUrl}`);
+    const server = await startStack(
+      acceptanceUrl,
+      readsOwner,
+      sessionOwner,
+      writesOwner,
+      issuesOwner,
+      agentOwner,
+    );
+    pass(
+      "server",
+      `node on :${server.nodePort}, app-rs on :${server.rsPort}, caddy on ${server.baseUrl}, reads on ${server.readsOwner}, session on ${server.sessionOwner}, writes on ${server.writesOwner}, issues on ${server.issuesOwner}, agent on ${server.agentOwner}`,
+    );
 
     gate.currentLeg = "http+sse";
     legChecks = checks;
     await httpLeg(server, acceptanceUrl, alphaToken);
     pass(
       "http+sse",
-      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE`,
+      `${checks - legChecks} checks: bearer, session cookie, ready frame, issues_changed, feature routes/cascade, project detail/PATCH/archive/DELETE, issue create/PATCH/labels/unblock, agent transition/comment/relation/block/release/claim-next, read-route ownership for every @reads family, session ownership, write-route ownership for every project/feature write, issue write-route ownership, agent-flow ownership for every @agent_flow, @agent_flow_delete, and @claims route, and logout revocation`,
     );
 
     gate.currentLeg = "webhook";

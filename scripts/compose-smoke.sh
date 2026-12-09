@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Production compose stack gate: build the app image through deploy/, boot the
-# full stack (Postgres, app, Caddy) as an isolated compose project, and assert
-# the deployment contract end to end over TLS. The gate then takes a nightly
-# backup set through deploy/backup.sh and restores it through deploy/restore.sh
-# (Postgres into a drill database, Caddy in place). The stack and its volumes
-# are always removed; the smoke image is removed unless `--keep` is given.
+# full stack (Postgres, the Node app, the Rust app-rs service beside it, Caddy)
+# as an isolated compose project, and assert the deployment contract end to end
+# over TLS. Migrations run once through `/curved migrate` before either app
+# starts, and route ownership (the read paths, POST/DELETE /api/session, the
+# project/feature writes, the issue create/patch/label/unblock writes, and the
+# B5 agent flow) is read from the two services' request logs. The gate then
+# takes a nightly backup set through deploy/backup.sh and restores it through
+# deploy/restore.sh (Postgres into a drill database, Caddy in place).
+# The stack and its volumes are always removed; the smoke image is removed
+# unless `--keep` is given.
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -141,6 +146,63 @@ POSTGRES_PASSWORD="$(secret)" || fail "failed to generate the Postgres password"
 UI_TOKEN="$(secret)" || fail "failed to generate the UI token"
 WEBHOOK_SECRET="$(secret)" || fail "failed to generate the webhook secret"
 
+# Reads are a route-table slice, not a build: READS_UPSTREAM names the app that
+# serves the GET read paths in deploy/routes.caddy. The default is the Rust
+# service; `READS_UPSTREAM=app:4747 scripts/compose-smoke.sh` proves the
+# rollback direction with the same assertions.
+READS_UPSTREAM="${READS_UPSTREAM:-app-rs:4747}"
+case "$READS_UPSTREAM" in
+  app|app:*) READS_OWNER="app"; READS_OTHER="app-rs" ;;
+  app-rs|app-rs:*) READS_OWNER="app-rs"; READS_OTHER="app" ;;
+  *) fail "READS_UPSTREAM=${READS_UPSTREAM} names neither app nor app-rs" ;;
+esac
+
+# Session create/logout is a second route-table slice: SESSION_UPSTREAM names
+# the app that serves POST and DELETE /api/session. It defaults to the Rust
+# service and reverts independently of READS_UPSTREAM.
+SESSION_UPSTREAM="${SESSION_UPSTREAM:-app-rs:4747}"
+case "$SESSION_UPSTREAM" in
+  app|app:*) SESSION_OWNER="app"; SESSION_OTHER="app-rs" ;;
+  app-rs|app-rs:*) SESSION_OWNER="app-rs"; SESSION_OTHER="app" ;;
+  *) fail "SESSION_UPSTREAM=${SESSION_UPSTREAM} names neither app nor app-rs" ;;
+esac
+
+# Project and feature writes are a third route-table slice: WRITES_UPSTREAM
+# names the app that serves POST, PATCH, and DELETE on /api/projects and
+# /api/projects/*. It defaults to the Rust service and reverts independently of
+# the read and session routes.
+WRITES_UPSTREAM="${WRITES_UPSTREAM:-app-rs:4747}"
+case "$WRITES_UPSTREAM" in
+  app|app:*) WRITES_OWNER="app"; WRITES_OTHER="app-rs" ;;
+  app-rs|app-rs:*) WRITES_OWNER="app-rs"; WRITES_OTHER="app" ;;
+  *) fail "WRITES_UPSTREAM=${WRITES_UPSTREAM} names neither app nor app-rs" ;;
+esac
+
+# Issue writes are a fourth route-table slice: ISSUES_UPSTREAM names the app
+# that serves POST /api/issues, PATCH /api/issues/*, and POST
+# /api/issues/*/labels and /api/issues/*/unblock. It defaults to the Rust
+# service and reverts independently of the other three slices; the remaining
+# issue actions stay with the Node fallback.
+ISSUES_UPSTREAM="${ISSUES_UPSTREAM:-app-rs:4747}"
+case "$ISSUES_UPSTREAM" in
+  app|app:*) ISSUES_OWNER="app"; ISSUES_OTHER="app-rs" ;;
+  app-rs|app-rs:*) ISSUES_OWNER="app-rs"; ISSUES_OTHER="app" ;;
+  *) fail "ISSUES_UPSTREAM=${ISSUES_UPSTREAM} names neither app nor app-rs" ;;
+esac
+
+# The B5 agent flow is a fifth route-table slice: AGENT_UPSTREAM names the app
+# that serves POST on /api/issues/*/transition, /comments, /relations, /block,
+# and /release, DELETE on /api/issues/*/relations/*, and POST on
+# /api/claims/next. It defaults to the Rust service and reverts independently
+# of the other four slices; issue create/patch/labels/unblock stay on
+# ISSUES_UPSTREAM, and reads plus the fallback keep their owners.
+AGENT_UPSTREAM="${AGENT_UPSTREAM:-app-rs:4747}"
+case "$AGENT_UPSTREAM" in
+  app|app:*) AGENT_OWNER="app"; AGENT_OTHER="app-rs" ;;
+  app-rs|app-rs:*) AGENT_OWNER="app-rs"; AGENT_OTHER="app" ;;
+  *) fail "AGENT_UPSTREAM=${AGENT_UPSTREAM} names neither app nor app-rs" ;;
+esac
+
 cat > "$ENV_FILE" <<EOF
 POSTGRES_USER=$POSTGRES_USER
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
@@ -155,6 +217,11 @@ CURVED_DB_PORT=$DB_PORT
 CURVED_HTTP_PORT=$HTTP_PORT
 CURVED_HTTPS_PORT=$HTTPS_PORT
 CURVED_IMAGE=$SMOKE_IMAGE
+READS_UPSTREAM=$READS_UPSTREAM
+SESSION_UPSTREAM=$SESSION_UPSTREAM
+WRITES_UPSTREAM=$WRITES_UPSTREAM
+ISSUES_UPSTREAM=$ISSUES_UPSTREAM
+AGENT_UPSTREAM=$AGENT_UPSTREAM
 EOF
 chmod 600 "$ENV_FILE"
 
@@ -175,12 +242,36 @@ tls_status() {
 
 printf 'compose-smoke: starting %s (db %s, http %s, https %s)\n' \
   "$PROJECT_NAME" "$DB_PORT" "$HTTP_PORT" "$HTTPS_PORT"
-if ! "${COMPOSE[@]}" up -d --build --wait; then
+if ! "${COMPOSE[@]}" build app; then
+  fail "could not build $SMOKE_IMAGE"
+fi
+printf 'compose-smoke: starting db\n'
+if ! "${COMPOSE[@]}" up -d --wait --wait-timeout 300 db; then
+  fail "db did not report healthy"
+fi
+# `serve` never migrates, and neither app should start against an unmigrated
+# schema, so apply the schema once through the image's Rust runner.
+printf 'compose-smoke: applying migrations with /curved migrate\n'
+if ! migrate_output="$("${COMPOSE[@]}" run --rm --no-deps -T app /curved migrate 2>&1)"; then
+  printf '%s\n' "$migrate_output" >&2
+  fail "/curved migrate failed"
+fi
+printf 'compose-smoke: PASS migrations applied through /curved migrate\n'
+if ! "${COMPOSE[@]}" up -d --wait; then
   printf 'compose-smoke: stack did not report healthy; recent logs follow\n' >&2
   "${COMPOSE[@]}" logs --tail=100 >&2 || true
   fail "docker compose up did not report a healthy stack"
 fi
 printf 'compose-smoke: PASS stack is up and healthy\n'
+
+for service in app app-rs; do
+  cid="$("${COMPOSE[@]}" ps -q "$service" 2>/dev/null || true)"
+  [ -n "$cid" ] || fail "$service has no container"
+  health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' \
+    "$cid" 2>/dev/null || true)"
+  [ "$health" = "healthy" ] || fail "$service health is '${health:-unknown}' (expected healthy)"
+done
+printf 'compose-smoke: PASS app and app-rs are healthy\n'
 
 # Caddy's internal CA only exists after it provisions the localhost site, so
 # poke the TLS listener until the root certificate shows up in /data.
@@ -308,6 +399,57 @@ if ! printf '%s' "$body" | grep -q 'SMK-1'; then
 fi
 printf 'compose-smoke: PASS created issue SMK-1 through Caddy\n'
 
+# Issue writes are the fourth route-table slice. PATCH and label replacement
+# each get one real request so the ownership block below can prove the lines
+# land in ISSUES_UPSTREAM's app and never the other.
+status="$(tls_curl -o "$TMP_DIR/issue-patch.json" -w '%{http_code}' -X PATCH \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"title":"Through Caddy (patched)"}' \
+  "$base_url/api/issues/SMK-1" || true)"
+[ "$status" = "200" ] || fail "PATCH /api/issues/SMK-1 returned ${status:-nothing} (expected 200)"
+
+status="$(tls_curl -o "$TMP_DIR/issue-labels.json" -w '%{http_code}' -X POST \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"labels":["smoke"]}' \
+  "$base_url/api/issues/SMK-1/labels" || true)"
+[ "$status" = "200" ] || fail "POST /api/issues/SMK-1/labels returned ${status:-nothing} (expected 200)"
+printf 'compose-smoke: PASS patched SMK-1 and set its labels through Caddy\n'
+
+# Project and feature writes are the third route-table slice. A throwaway
+# project carries one real request per @writes family - create, edit, feature
+# create, feature move, and delete - so the ownership block below can prove the
+# lines land in WRITES_UPSTREAM's app and never the other.
+status="$(tls_curl -o "$TMP_DIR/write-project.json" -w '%{http_code}' -X POST \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"key":"WRK","name":"Writes"}' \
+  "$base_url/api/projects" || true)"
+[ "$status" = "201" ] || fail "POST /api/projects WRK returned ${status:-nothing} (expected 201)"
+
+status="$(tls_curl -o "$TMP_DIR/write-project-patch.json" -w '%{http_code}' -X PATCH \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"summary":"Smoke summary","status":"planned"}' \
+  "$base_url/api/projects/WRK" || true)"
+[ "$status" = "200" ] || fail "PATCH /api/projects/WRK returned ${status:-nothing} (expected 200)"
+
+status="$(tls_curl -o "$TMP_DIR/write-feature.json" -w '%{http_code}' -X POST \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"title":"Smoke feature"}' \
+  "$base_url/api/projects/WRK/features" || true)"
+[ "$status" = "201" ] || fail "POST /api/projects/WRK/features returned ${status:-nothing} (expected 201)"
+
+status="$(tls_curl -o "$TMP_DIR/write-feature-patch.json" -w '%{http_code}' -X PATCH \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"status":"in_progress"}' \
+  "$base_url/api/projects/WRK/features/1" || true)"
+[ "$status" = "200" ] || fail "PATCH /api/projects/WRK/features/1 returned ${status:-nothing} (expected 200)"
+
+status="$(tls_curl -o "$TMP_DIR/write-project-delete.json" -w '%{http_code}' -X DELETE \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"confirmKey":"WRK"}' \
+  "$base_url/api/projects/WRK" || true)"
+[ "$status" = "204" ] || fail "DELETE /api/projects/WRK returned ${status:-nothing} (expected 204)"
+printf 'compose-smoke: PASS project/feature writes (create, edit, feature create/move, delete) through Caddy\n'
+
 body="$(tls_curl -H "Cookie: $cookie_pair" "$base_url/api/ready?project=SMK" || true)"
 if ! printf '%s' "$body" | grep -q 'SMK-1'; then
   fail "GET /api/ready?project=SMK does not list SMK-1: $body"
@@ -335,6 +477,50 @@ print(issues[0]["projectId"])' 2>/dev/null || true)"
 case "$project_id" in
   ''|*[!0-9]*) fail "could not read the project id from GET /api/issues: $issues_body" ;;
 esac
+
+# The B5 agent flow is the fifth route-table slice. One real request per
+# @agent_flow shape goes through Caddy before the SSE leg: a transition on
+# SMK-1, a relation add/remove against a backlog peer, and the comment that
+# drives the stream below. Block, release, and claim-next need an agent
+# credential the smoke does not mint, so their human-authenticated probes (403)
+# prove the same lane ownership without mutating anything. The issue create for
+# the peer stays on ISSUES_UPSTREAM; only the action under it enters this slice.
+status="$(tls_curl -o "$TMP_DIR/agent-transition.json" -w '%{http_code}' -X POST \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"to":"in_progress"}' \
+  "$base_url/api/issues/SMK-1/transition" || true)"
+[ "$status" = "200" ] || fail "POST /api/issues/SMK-1/transition returned ${status:-nothing} (expected 200)"
+
+status="$(tls_curl -o "$TMP_DIR/agent-peer.json" -w '%{http_code}' -X POST \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"project":"SMK","title":"Agent flow peer","status":"backlog"}' \
+  "$base_url/api/issues" || true)"
+[ "$status" = "201" ] || fail "POST /api/issues agent-flow peer returned ${status:-nothing} (expected 201)"
+
+status="$(tls_curl -o "$TMP_DIR/agent-relation-add.json" -w '%{http_code}' -X POST \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"blocking":"SMK-2"}' \
+  "$base_url/api/issues/SMK-1/relations" || true)"
+[ "$status" = "200" ] || fail "POST /api/issues/SMK-1/relations returned ${status:-nothing} (expected 200)"
+
+status="$(tls_curl -o "$TMP_DIR/agent-relation-remove.json" -w '%{http_code}' -X DELETE \
+  -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  "$base_url/api/issues/SMK-1/relations/SMK-2" || true)"
+[ "$status" = "200" ] || fail "DELETE /api/issues/SMK-1/relations/SMK-2 returned ${status:-nothing} (expected 200)"
+
+status="$(tls_status -X POST -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{"reason":"ownership probe"}' \
+  "$base_url/api/issues/SMK-1/block" || true)"
+[ "$status" = "403" ] || fail "POST /api/issues/SMK-1/block (human) returned ${status:-nothing} (expected 403)"
+
+status="$(tls_status -X POST -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{}' "$base_url/api/issues/SMK-1/release" || true)"
+[ "$status" = "403" ] || fail "POST /api/issues/SMK-1/release (human) returned ${status:-nothing} (expected 403)"
+
+status="$(tls_status -X POST -H "Cookie: $cookie_pair" -H 'content-type: application/json' \
+  --data-binary '{}' "$base_url/api/claims/next" || true)"
+[ "$status" = "403" ] || fail "POST /api/claims/next (human) returned ${status:-nothing} (expected 403)"
+printf 'compose-smoke: PASS agent transition, relations, and block/release/claim probes through Caddy\n'
 
 printf 'compose-smoke: streaming /api/events while commenting on SMK-1\n'
 curl -sN --max-time 60 --cacert "$CA_FILE" \
@@ -415,6 +601,179 @@ status="$(tls_status -X POST -H 'content-type: application/json' \
 [ "$status" = "401" ] || fail "unsigned POST /webhooks/github returned ${status:-nothing} (expected 401)"
 printf 'compose-smoke: PASS unsigned POST /webhooks/github is 401 through Caddy\n'
 
+# Both services log every served request as `<METHOD> <path> <status>` when
+# CURVED_REQUEST_LOG=1, so the log lines prove which process owns a route: the
+# read paths belong to READS_UPSTREAM's app, POST and DELETE /api/session
+# belong to SESSION_UPSTREAM's app, the project/feature writes belong to
+# WRITES_UPSTREAM's app, the issue create/patch/label writes belong to
+# ISSUES_UPSTREAM's app, the agent-flow issue actions and claim-next belong to
+# AGENT_UPSTREAM's app, the fallback request above must show up only in app,
+# and a direct request to the Rust service must show up only in app-rs.
+printf 'compose-smoke: checking request ownership between app and app-rs\n'
+
+# Prints the owning service's log tail and fails when `expected` is missing
+# from it, then fails when the other service logged the same line.
+assert_owner() {
+  local owner="$1"
+  local other="$2"
+  local expected="$3"
+  local logged=0
+  for _ in $(seq 1 10); do
+    if "${COMPOSE[@]}" logs --no-log-prefix "$owner" 2>/dev/null \
+      | grep -Fq "$expected"; then
+      logged=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$logged" -ne 1 ]; then
+    printf 'compose-smoke: %s log tail follows\n' "$owner" >&2
+    "${COMPOSE[@]}" logs --tail=40 "$owner" >&2 || true
+    fail "$owner did not log the request as '$expected'"
+  fi
+  if "${COMPOSE[@]}" logs --no-log-prefix "$other" 2>/dev/null \
+    | grep -Fq "$expected"; then
+    fail "$other logged '$expected', which $owner should own"
+  fi
+}
+
+assert_read_owner() {
+  assert_owner "$READS_OWNER" "$READS_OTHER" "$1"
+}
+
+assert_session_owner() {
+  assert_owner "$SESSION_OWNER" "$SESSION_OTHER" "$1"
+}
+
+assert_writes_owner() {
+  assert_owner "$WRITES_OWNER" "$WRITES_OTHER" "$1"
+}
+
+assert_issues_owner() {
+  assert_owner "$ISSUES_OWNER" "$ISSUES_OTHER" "$1"
+}
+
+assert_agent_owner() {
+  assert_owner "$AGENT_OWNER" "$AGENT_OTHER" "$1"
+}
+
+# /api/me rather than /api/projects: app's own healthcheck polls /api/projects,
+# so that line would appear in app's log even when reads are app-rs's. The
+# bearer is the one credential both services share at B1.
+status="$(tls_status -H "Authorization: Bearer $UI_TOKEN" "$base_url/api/me" || true)"
+[ "$status" = "200" ] || fail "GET /api/me returned ${status:-nothing} (expected 200)"
+
+# GET /api/projects/SMK is the project-detail shape; the /api/projects list is
+# still avoided because the app healthcheck polls it. /api/ready and
+# /api/issues/SMK-1 were already requested above, and both services drop the
+# query string, so /api/ready?project=SMK logs as `/api/ready`.
+status="$(tls_status -H "Cookie: $cookie_pair" "$base_url/api/projects/SMK" || true)"
+[ "$status" = "200" ] || fail "GET /api/projects/SMK returned ${status:-nothing} (expected 200)"
+
+assert_read_owner 'GET /api/me 200'
+assert_read_owner 'GET /api/projects/SMK 200'
+assert_read_owner 'GET /api/ready 200'
+assert_read_owner 'GET /api/issues/SMK-1 200'
+printf 'compose-smoke: PASS GET /api/me, /api/projects/SMK, /api/ready, and /api/issues/SMK-1 are served only by %s (READS_UPSTREAM)\n' \
+  "$READS_OWNER"
+
+# The POST at the session check above is the only session create; its log line
+# proves the session matcher's owner in either direction.
+assert_session_owner 'POST /api/session 200'
+printf 'compose-smoke: PASS POST /api/session is served only by %s (SESSION_UPSTREAM)\n' \
+  "$SESSION_OWNER"
+
+# Every @writes family has one real request line from the project/feature write
+# block above: project create and edit, feature create and move, project delete.
+assert_writes_owner 'POST /api/projects 201'
+assert_writes_owner 'PATCH /api/projects/WRK 200'
+assert_writes_owner 'POST /api/projects/WRK/features 201'
+assert_writes_owner 'PATCH /api/projects/WRK/features/1 200'
+assert_writes_owner 'DELETE /api/projects/WRK 204'
+printf 'compose-smoke: PASS project/feature writes are served only by %s (WRITES_UPSTREAM)\n' \
+  "$WRITES_OWNER"
+
+# The issue create at the SMK seed and the PATCH/label requests after it are one
+# real line per @issue_create, @issue_patch, and @issue_actions family.
+assert_issues_owner 'POST /api/issues 201'
+assert_issues_owner 'PATCH /api/issues/SMK-1 200'
+assert_issues_owner 'POST /api/issues/SMK-1/labels 200'
+printf 'compose-smoke: PASS issue create/patch/labels are served only by %s (ISSUES_UPSTREAM)\n' \
+  "$ISSUES_OWNER"
+
+# The B5 agent flow has one real line per matcher shape: the transition and
+# relation POSTs, the relation DELETE, the comment that drove the SSE leg, and
+# the human-rejected block, release, and claim probes. Each line must appear in
+# AGENT_UPSTREAM's app and never the other.
+assert_agent_owner 'POST /api/issues/SMK-1/transition 200'
+assert_agent_owner 'POST /api/issues/SMK-1/relations 200'
+assert_agent_owner 'DELETE /api/issues/SMK-1/relations/SMK-2 200'
+assert_agent_owner 'POST /api/issues/SMK-1/comments 201'
+assert_agent_owner 'POST /api/issues/SMK-1/block 403'
+assert_agent_owner 'POST /api/issues/SMK-1/release 403'
+assert_agent_owner 'POST /api/claims/next 403'
+printf 'compose-smoke: PASS agent-flow issue actions and claim-next are served only by %s (AGENT_UPSTREAM)\n' \
+  "$AGENT_OWNER"
+app_logged=0
+for _ in $(seq 1 10); do
+  if "${COMPOSE[@]}" logs --no-log-prefix app 2>/dev/null \
+    | grep -Fq 'POST /webhooks/github 401'; then
+    app_logged=1
+    break
+  fi
+  sleep 1
+done
+if [ "$app_logged" -ne 1 ]; then
+  printf 'compose-smoke: app log tail follows\n' >&2
+  "${COMPOSE[@]}" logs --tail=40 app >&2 || true
+  fail "app did not log the fallback request as 'POST /webhooks/github 401'"
+fi
+if "${COMPOSE[@]}" logs --no-log-prefix app-rs 2>/dev/null \
+  | grep -Fq 'POST /webhooks/github 401'; then
+  fail "app-rs logged /webhooks/github, which the fallback routes to app"
+fi
+owner_probe="/__compose_smoke_owner_probe__"
+"${COMPOSE[@]}" exec -T caddy wget -q -O /dev/null \
+  "http://app-rs:4747$owner_probe" >/dev/null 2>&1 || true
+owner_logged=0
+for _ in $(seq 1 10); do
+  if "${COMPOSE[@]}" logs --no-log-prefix app-rs 2>/dev/null \
+    | grep -Fq "GET $owner_probe 404"; then
+    owner_logged=1
+    break
+  fi
+  sleep 1
+done
+if [ "$owner_logged" -ne 1 ]; then
+  printf 'compose-smoke: app-rs log tail follows\n' >&2
+  "${COMPOSE[@]}" logs --tail=40 app-rs >&2 || true
+  fail "app-rs did not log a direct request as 'GET $owner_probe 404'"
+fi
+if "${COMPOSE[@]}" logs --no-log-prefix app 2>/dev/null \
+  | grep -Fq "GET $owner_probe 404"; then
+  fail "app logged a request sent directly to app-rs"
+fi
+printf 'compose-smoke: PASS the fallback is served by app and app-rs logs only its own requests\n'
+
+# Logout is the DELETE half of the session matcher; this is the last request in
+# the script that needs the login cookie.
+logout_headers="$TMP_DIR/logout.headers"
+status="$(tls_curl -D "$logout_headers" -o "$TMP_DIR/logout.body" \
+  -w '%{http_code}' -X DELETE -H "Cookie: $cookie_pair" \
+  "$base_url/api/session" || true)"
+[ "$status" = "204" ] || fail "DELETE /api/session returned ${status:-nothing} (expected 204)"
+if [ -s "$TMP_DIR/logout.body" ]; then
+  fail "DELETE /api/session returned a body (expected empty)"
+fi
+expected_cleared_cookie='curved_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure'
+cleared_cookie="$(tr -d '\r' < "$logout_headers" | grep -i '^set-cookie:' \
+  | sed 's/^[^:]*:[[:space:]]*//' | head -n 1 || true)"
+[ "$cleared_cookie" = "$expected_cleared_cookie" ] \
+  || fail "DELETE /api/session set-cookie is '${cleared_cookie:-none}' (expected '$expected_cleared_cookie')"
+assert_session_owner 'DELETE /api/session 204'
+printf 'compose-smoke: PASS DELETE /api/session clears the cookie and is served only by %s (SESSION_UPSTREAM)\n' \
+  "$SESSION_OWNER"
+
 db_binding="$("${COMPOSE[@]}" port db 5432 2>/dev/null || true)"
 db_binding="${db_binding//[[:space:]]/}"
 [ "$db_binding" = "127.0.0.1:$DB_PORT" ] \
@@ -430,6 +789,14 @@ case "$app_binding" in
   *) fail "app publishes host port '${app_binding}' (expected compose-network only)" ;;
 esac
 printf 'compose-smoke: PASS app is not published on the host\n'
+
+app_rs_binding="$("${COMPOSE[@]}" port app-rs 4747 2>/dev/null || true)"
+app_rs_binding="${app_rs_binding//[[:space:]]/}"
+case "$app_rs_binding" in
+  ""|":0") ;;
+  *) fail "app-rs publishes host port '${app_rs_binding}' (expected compose-network only)" ;;
+esac
+printf 'compose-smoke: PASS app-rs is not published on the host\n'
 
 if ! sed -i 's/^CURVED_HSTS_MAX_AGE=.*/CURVED_HSTS_MAX_AGE=31536000/' "$ENV_FILE"; then
   fail "could not enable CURVED_HSTS_MAX_AGE in the smoke env file"
@@ -451,6 +818,17 @@ if [ "$hsts_ready" -ne 1 ]; then
   fail "GET / did not send 'Strict-Transport-Security: max-age=31536000' within 20s of enabling CURVED_HSTS_MAX_AGE"
 fi
 printf 'compose-smoke: PASS HSTS max-age=31536000 served after enabling CURVED_HSTS_MAX_AGE\n'
+
+# The route snippet is a bind-mounted file, so a container recreate is not
+# guaranteed to reload it; the deployment reloads explicitly and must keep
+# serving through the fallback.
+printf 'compose-smoke: reloading the Caddy config and re-probing the fallback\n'
+if ! "${COMPOSE[@]}" exec -T caddy caddy reload --config /etc/caddy/Caddyfile; then
+  fail "caddy reload --config /etc/caddy/Caddyfile failed"
+fi
+status="$(tls_status "$base_url/" || true)"
+[ "$status" = "200" ] || fail "GET / returned ${status:-nothing} after caddy reload (expected 200)"
+printf 'compose-smoke: PASS caddy reload kept the fallback serving 200\n'
 
 # Backup and restore leg. deploy/backup.sh nightly archives Postgres and the
 # Caddy volumes; the published set must verify on its own. The Postgres restore
@@ -510,6 +888,13 @@ restored_key="$("${COMPOSE[@]}" exec -T db psql -U "$POSTGRES_USER" -d "$restore
 [ "$restored_key" = "SMK-1" ] \
   || fail "the restored $restore_db database does not contain SMK-1 (got '${restored_key:-nothing}')"
 printf 'compose-smoke: PASS Postgres restore drill into %s contains SMK-1\n' "$restore_db"
+
+running_services="$("${COMPOSE[@]}" ps --status running --services 2>/dev/null || true)"
+for service in app app-rs; do
+  printf '%s\n' "$running_services" | grep -Fxq "$service" \
+    || fail "the Postgres drill stopped $service"
+done
+printf 'compose-smoke: PASS Postgres drill left app and app-rs running\n'
 
 if ! ./deploy/restore.sh caddy "$backup_set" --yes \
   --env-file "$ENV_FILE" --compose-file "$COMPOSE_FILE" --project "$PROJECT_NAME"; then

@@ -5,19 +5,31 @@ import { createPorts } from "../../src/adapters/postgres/ports.ts";
 import { createAgent } from "../../src/application/agents.ts";
 import { createIssue } from "../../src/application/issues.ts";
 import { createProject } from "../../src/application/projects.ts";
-import { startServer } from "./lib/command.ts";
+import {
+  rustServerCommand,
+  startServer,
+  type ServerHandle,
+} from "./lib/command.ts";
 import {
   resetParityDatabase,
   withParityDatabase,
 } from "./lib/db.ts";
-import { checkJsonGolden } from "./lib/golden.ts";
+import { checkJsonGolden, PARITY_UPDATE } from "./lib/golden.ts";
 import {
   captureResponse,
+  diff,
   type CapturedResponse,
 } from "./lib/normalize.ts";
 
 const UI_TOKEN = "parity-ui-token";
 const WEBHOOK_SECRET = "parity-webhook-secret";
+
+/** Golden step ids for the four B4 issue writes, by action family. */
+const ISSUE_WRITE_STEP = /^issues\.(?:create|patch|labels|unblock)\./;
+
+/** Golden step ids for the B5 agent flow: issue actions and claims. */
+const AGENT_FLOW_STEP =
+  /^(?:issues\.(?:transition|comments|relations|block|release)|claims\.next)\./;
 
 type AuthLane = "agent" | "human-bearer" | "human-cookie" | "none";
 
@@ -36,17 +48,167 @@ interface IssueResponse {
   issue: { key: string; status: string };
 }
 
+interface FeatureResponse {
+  feature: { number: number; status: string };
+}
+
+interface ProjectResponse {
+  project: { priority: number | null; archivedAt: string | null };
+}
+
+interface ProjectListResponse {
+  projects: { key: string }[];
+}
+
 interface RawCall {
   captured: CapturedResponse;
   setCookie: string | null;
 }
 
 /**
+ * The B4 issue writes: POST on exactly `/api/issues`, PATCH on
+ * `/api/issues/<one segment>`, and POST on `/api/issues/<one segment>/labels`
+ * or `/api/issues/<one segment>/unblock`. This is the exact segment mirror of
+ * the `@issue_create`, `@issue_patch`, and `@issue_actions` matchers in
+ * `deploy/routes.caddy`, so an extra segment, any other action, or any other
+ * method under `/api/issues` stays on the Node fallback.
+ */
+function isIssueWriteRequest(method: string, target: string): boolean {
+  const path = target.split("?", 1)[0] ?? target;
+  // ["", "api", "issues", <key?>, <action?>] for a rooted path.
+  const segments = path.split("/");
+  if (segments[0] !== "" || segments[1] !== "api" || segments[2] !== "issues") {
+    return false;
+  }
+  const key = segments[3];
+  if (segments.length === 3) {
+    return method === "POST";
+  }
+  if (segments.length === 4) {
+    return method === "PATCH" && key !== undefined && key !== "";
+  }
+  if (segments.length === 5) {
+    return (
+      method === "POST" &&
+      key !== undefined &&
+      key !== "" &&
+      (segments[4] === "labels" || segments[4] === "unblock")
+    );
+  }
+  return false;
+}
+
+/**
+ * The B5 agent flow: POST on `/api/issues/<one segment>/transition`,
+ * `comments`, `relations`, `block`, or `release`, DELETE on
+ * `/api/issues/<one segment>/relations/<one segment>`, and POST on exactly
+ * `/api/claims/next`. This is the exact segment mirror of the `@agent_flow`,
+ * `@agent_flow_delete`, and `@claims` matchers in `deploy/routes.caddy`: a
+ * deeper path, any other action (`labels` and `unblock` belong to the B4 issue
+ * writes), and any other method under `/api/issues` stay with their earlier
+ * owner, so deeper segments Node happens to ignore never reach Rust.
+ */
+function isAgentFlowRequest(method: string, target: string): boolean {
+  const path = target.split("?", 1)[0] ?? target;
+  // ["", "api", "issues"|"claims", <key?>, <action?>] for a rooted path.
+  const segments = path.split("/");
+  if (segments[0] !== "" || segments[1] !== "api") {
+    return false;
+  }
+  if (segments.length === 4 && segments[2] === "claims") {
+    return method === "POST" && segments[3] === "next";
+  }
+  if (segments[2] !== "issues") {
+    return false;
+  }
+  const key = segments[3];
+  if (key === undefined || key === "") {
+    return false;
+  }
+  if (segments.length === 5) {
+    return (
+      method === "POST" &&
+      (segments[4] === "transition" ||
+        segments[4] === "comments" ||
+        segments[4] === "relations" ||
+        segments[4] === "block" ||
+        segments[4] === "release")
+    );
+  }
+  if (segments.length === 6) {
+    return (
+      method === "DELETE" &&
+      segments[4] === "relations" &&
+      segments[5] !== undefined &&
+      segments[5] !== ""
+    );
+  }
+  return false;
+}
+
+/**
+ * A request owned by the native Rust service behind Caddy: a GET whose path is
+ * in the read cluster (B1), POST/DELETE on exactly `/api/session` (B2), a
+ * POST/PATCH/DELETE on exactly `/api/projects` or under `/api/projects/` (B3),
+ * one of the four issue writes (B4), or an agent-flow issue action or claim
+ * (B5). Everything else in the frozen dialogue still goes to Node. Keep this
+ * list in sync with the `@reads`, `@session`, `@writes`, `@issue_create`,
+ * `@issue_patch`, `@issue_actions`, `@agent_flow`, `@agent_flow_delete`, and
+ * `@claims` matchers in `deploy/routes.caddy`.
+ */
+function isRustRequest(method: string, target: string): boolean {
+  const path = target.split("?", 1)[0] ?? target;
+  if (path === "/api/session") {
+    return method === "POST" || method === "DELETE";
+  }
+  if (method === "GET") {
+    return (
+      path === "/api/me" ||
+      path === "/api/ready" ||
+      path === "/api/passkeys/available" ||
+      path === "/api/projects" ||
+      path.startsWith("/api/projects/") ||
+      path === "/api/issues" ||
+      path.startsWith("/api/issues/")
+    );
+  }
+  if (isIssueWriteRequest(method, target)) {
+    return true;
+  }
+  if (isAgentFlowRequest(method, target)) {
+    return true;
+  }
+  return (
+    (method === "POST" || method === "PATCH" || method === "DELETE") &&
+    (path === "/api/projects" || path.startsWith("/api/projects/"))
+  );
+}
+
+interface ScenarioOptions {
+  /**
+   * Routes all native slices (reads, session, project, issue writes, and the
+   * agent flow) to Rust.
+   */
+  rustOwned: boolean;
+}
+
+/** Reads a project list body's keys for archived-inclusion assertions. */
+function projectKeys(captured: CapturedResponse): string[] {
+  const parsed = JSON.parse(captured.body) as ProjectListResponse;
+  return parsed.projects.map((project) => project.key);
+}
+
+/**
  * One deterministic HTTP scenario against the real server and a parity
  * database. Every request's status, allowlisted headers, and normalized body
- * are recorded in order so the golden freezes the whole dialogue.
+ * are recorded in order so the golden freezes the whole dialogue. In
+ * mixed-owner mode the same dialogue runs with its GET read cluster, the
+ * POST/DELETE `/api/session` ids, the project and feature write ids, the four
+ * B4 issue write ids, and the B5 agent-flow ids served by the Rust binary while
+ * both processes share one throwaway database, so the writes that precede a
+ * read are visible to the native service.
  */
-test("http api parity scenario", async () => {
+async function runHttpApiScenario(options: ScenarioOptions): Promise<void> {
   await withParityDatabase(async (database) => {
     await resetParityDatabase(database);
 
@@ -80,18 +242,27 @@ test("http api parity scenario", async () => {
       await seedDb.close();
     }
 
-    const server = await startServer({
-      env: {
-        DATABASE_URL: database.url,
-        CURVED_UI_TOKEN: UI_TOKEN,
-        GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
-        COOKIE_SECURE: "false",
-      },
-    });
+    const serverEnv = {
+      DATABASE_URL: database.url,
+      CURVED_UI_TOKEN: UI_TOKEN,
+      GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
+      COOKIE_SECURE: "false",
+    };
+    const server = await startServer({ env: serverEnv });
 
+    let rustServer: ServerHandle | undefined;
     try {
+      if (options.rustOwned) {
+        rustServer = await startServer({
+          env: serverEnv,
+          command: rustServerCommand(),
+        });
+      }
       const steps: Step[] = [];
       let cookiePair = "";
+      let rustRequests = 0;
+      let issueWriteRequests = 0;
+      let agentFlowRequests = 0;
 
       function authHeaders(lane: AuthLane): Record<string, string> {
         switch (lane) {
@@ -121,7 +292,20 @@ test("http api parity scenario", async () => {
           headers["content-type"] = "application/json";
           payload = JSON.stringify(body);
         }
-        const response = await fetch(`${server.baseUrl}${path}`, {
+        const target =
+          rustServer !== undefined && isRustRequest(method, path)
+            ? rustServer
+            : server;
+        if (target === rustServer) {
+          rustRequests += 1;
+          if (ISSUE_WRITE_STEP.test(id)) {
+            issueWriteRequests += 1;
+          }
+          if (AGENT_FLOW_STEP.test(id)) {
+            agentFlowRequests += 1;
+          }
+        }
+        const response = await fetch(`${target.baseUrl}${path}`, {
           method,
           headers,
           body: payload,
@@ -162,12 +346,97 @@ test("http api parity scenario", async () => {
         return captured;
       }
 
+      /**
+       * Sends one request to a specific server without recording a golden
+       * step. Used for the direct Node-vs-Rust differential checks.
+       */
+      async function directCall(
+        target: ServerHandle,
+        method: string,
+        path: string,
+        lane: AuthLane,
+        body?: unknown,
+      ): Promise<CapturedResponse> {
+        const headers = authHeaders(lane);
+        let payload: string | undefined;
+        if (body !== undefined) {
+          headers["content-type"] = "application/json";
+          payload = JSON.stringify(body);
+        }
+        const response = await fetch(`${target.baseUrl}${path}`, {
+          method,
+          headers,
+          body: payload,
+        });
+        return captureResponse(response);
+      }
+
+      /** Runs one Node write through the real HTTP path with a status check. */
+      async function nodeWrite(
+        id: string,
+        method: string,
+        path: string,
+        lane: AuthLane,
+        body: unknown,
+        expectedStatus: number,
+      ): Promise<CapturedResponse> {
+        const captured = await directCall(server, method, path, lane, body);
+        assert.equal(
+          captured.status,
+          expectedStatus,
+          `${id}: expected status ${expectedStatus}`,
+        );
+        return captured;
+      }
+
+      /**
+       * Gets the same read from both servers and asserts normalized parity.
+       * Status, allowlisted headers, and the normalized JSON body must match;
+       * no golden file is consulted. Returns the Rust capture.
+       */
+      async function compareRead(
+        id: string,
+        path: string,
+        lane: AuthLane,
+      ): Promise<CapturedResponse> {
+        const rust = rustServer;
+        assert.ok(rust !== undefined, `${id}: the Rust server must be running`);
+        const [nodeCaptured, rustCaptured] = await Promise.all([
+          directCall(server, "GET", path, lane),
+          directCall(rust, "GET", path, lane),
+        ]);
+        assert.equal(rustCaptured.status, nodeCaptured.status, `${id}: status`);
+        assert.deepEqual(
+          rustCaptured.headers,
+          nodeCaptured.headers,
+          `${id}: headers`,
+        );
+        const difference = diff(nodeCaptured.body, rustCaptured.body);
+        assert.equal(difference, null, `${id}: body\n${difference}`);
+        return rustCaptured;
+      }
+
       // Identity: human bearer, agent bearer, unauthenticated.
       await call("me.human-bearer", "GET", "/api/me", "human-bearer", undefined, 200);
       await call("me.agent", "GET", "/api/me", "agent", undefined, 200);
       await call("me.unauthenticated", "GET", "/api/me", "none", undefined, 401, "not_authenticated");
 
-      // Sign in to obtain the human session cookie used by cookie lanes.
+      // Sign in to obtain the human session cookie used by cookie lanes. A
+      // rejected token must not set a cookie.
+      const rejected = await rawCall(
+        "session.login.wrong-token",
+        "POST",
+        "/api/session",
+        "none",
+        { token: "wrong-token" },
+        401,
+        "not_authenticated",
+      );
+      assert.equal(
+        rejected.setCookie,
+        null,
+        "a rejected login must not set a cookie",
+      );
       const login = await rawCall(
         "session.login",
         "POST",
@@ -259,13 +528,44 @@ test("http api parity scenario", async () => {
         400,
         "validation",
       );
-      await call(
+      const prioritySet = await call(
+        "projects.patch.priority",
+        "PATCH",
+        "/api/projects/TAC",
+        "human-bearer",
+        { priority: 2 },
+        200,
+      );
+      assert.equal(
+        (JSON.parse(prioritySet.body) as ProjectResponse).project.priority,
+        2,
+        "an explicit priority must be stored",
+      );
+      const renamed = await call(
         "projects.patch.human",
         "PATCH",
         "/api/projects/TAC",
         "human-bearer",
         { name: "Tactics Updated" },
         200,
+      );
+      assert.equal(
+        (JSON.parse(renamed.body) as ProjectResponse).project.priority,
+        2,
+        "an absent priority must stay unchanged",
+      );
+      const priorityCleared = await call(
+        "projects.patch.priority-null",
+        "PATCH",
+        "/api/projects/TAC",
+        "human-bearer",
+        { priority: null },
+        200,
+      );
+      assert.equal(
+        (JSON.parse(priorityCleared.body) as ProjectResponse).project.priority,
+        null,
+        "an explicit null must clear the priority",
       );
       await call(
         "projects.patch.agent",
@@ -314,6 +614,34 @@ test("http api parity scenario", async () => {
         "not_found",
       );
 
+      // Archive is the reversible stop; restore clears the archive stamp.
+      const archived = await call(
+        "projects.archive.human",
+        "PATCH",
+        "/api/projects/OPS",
+        "human-bearer",
+        { archived: true },
+        200,
+      );
+      assert.notEqual(
+        (JSON.parse(archived.body) as ProjectResponse).project.archivedAt,
+        null,
+        "archiving must stamp archivedAt",
+      );
+      const restored = await call(
+        "projects.restore.human",
+        "PATCH",
+        "/api/projects/OPS",
+        "human-bearer",
+        { archived: false },
+        200,
+      );
+      assert.equal(
+        (JSON.parse(restored.body) as ProjectResponse).project.archivedAt,
+        null,
+        "restoring must clear archivedAt",
+      );
+
       // Feature plan lanes.
       await call(
         "features.list.human",
@@ -323,13 +651,60 @@ test("http api parity scenario", async () => {
         undefined,
         200,
       );
-      await call(
+      const firstFeature = await call(
         "features.create.human",
         "POST",
         "/api/projects/TAC/features",
         "human-bearer",
         { title: "Plan the work", description: "First plan" },
         201,
+      );
+      const firstFeatureBody = JSON.parse(firstFeature.body) as FeatureResponse;
+      assert.equal(firstFeatureBody.feature.number, 1, "the first feature is F1");
+      assert.equal(
+        firstFeatureBody.feature.status,
+        "planned",
+        "a new feature starts planned",
+      );
+      const secondFeature = await call(
+        "features.create.second",
+        "POST",
+        "/api/projects/TAC/features",
+        "human-bearer",
+        { title: "Second plan" },
+        201,
+      );
+      const secondFeatureBody = JSON.parse(secondFeature.body) as FeatureResponse;
+      assert.equal(
+        secondFeatureBody.feature.number,
+        2,
+        "TAC's second feature is F2",
+      );
+      assert.equal(
+        secondFeatureBody.feature.status,
+        "planned",
+        "a new feature starts planned",
+      );
+      const otherProjectFeature = await call(
+        "features.create.other-project",
+        "POST",
+        "/api/projects/OPS/features",
+        "human-bearer",
+        { title: "Ops plan" },
+        201,
+      );
+      const otherProjectFeatureBody = JSON.parse(
+        otherProjectFeature.body,
+      ) as FeatureResponse;
+      assert.equal(
+        otherProjectFeatureBody.feature.number,
+        1,
+        "feature numbering restarts per project",
+      );
+      assert.equal(
+        otherProjectFeatureBody.feature.status,
+        "planned",
+        "a new feature starts planned",
       );
       await call(
         "features.move.human",
@@ -373,6 +748,54 @@ test("http api parity scenario", async () => {
         { status: "in_progress" },
         404,
         "not_found",
+      );
+      await call(
+        "features.path.extra-segment",
+        "PATCH",
+        "/api/projects/TAC/features/1/preview",
+        "human-bearer",
+        { status: "in_progress" },
+        404,
+        "not_found",
+      );
+      await call(
+        "features.path.non-numeric",
+        "PATCH",
+        "/api/projects/TAC/features/one",
+        "human-bearer",
+        { status: "in_progress" },
+        404,
+        "not_found",
+      );
+      await call(
+        "features.path.zero",
+        "PATCH",
+        "/api/projects/TAC/features/0",
+        "human-bearer",
+        { status: "in_progress" },
+        404,
+        "not_found",
+      );
+      // `Number(segment)` is not a safe integer, so the use case rejects it
+      // with the JavaScript number string in the message.
+      await call(
+        "features.move.number.unsafe",
+        "PATCH",
+        "/api/projects/TAC/features/99999999999999999999999",
+        "human-bearer",
+        { status: "in_progress" },
+        400,
+        "validation",
+      );
+      // A safe integer above int4 passes validation and overflows the column.
+      await call(
+        "features.move.number.overflow",
+        "PATCH",
+        "/api/projects/TAC/features/3000000000",
+        "human-bearer",
+        { status: "in_progress" },
+        500,
+        "internal",
       );
 
       // Issue creation and read/patch lanes.
@@ -727,9 +1150,150 @@ test("http api parity scenario", async () => {
         "illegal_transition",
       );
 
+      if (options.rustOwned) {
+        // Direct Node-vs-Rust differential reads for cases the frozen golden
+        // does not cover. These never append steps and never touch a golden.
+        await compareRead(
+          "reads.passkeys.available",
+          "/api/passkeys/available",
+          "none",
+        );
+        await compareRead(
+          "reads.issues.status-todo",
+          "/api/issues?status=todo",
+          "human-bearer",
+        );
+        await compareRead(
+          "reads.features.status-planned",
+          "/api/projects/TAC/features?status=planned",
+          "human-bearer",
+        );
+        // TAC-4 carries the dialogue's labels and comment; TAC-1 carries its
+        // relation add and remove events.
+        await compareRead(
+          "reads.issues.detail-after-labels-comments",
+          "/api/issues/TAC-4",
+          "human-bearer",
+        );
+        await compareRead(
+          "reads.issues.detail-after-relations",
+          "/api/issues/TAC-1",
+          "human-bearer",
+        );
+
+        // Archived-project inclusion: create and archive a throwaway project
+        // through Node's write route, then read both servers.
+        await nodeWrite(
+          "reads.projects.archive.create",
+          "POST",
+          "/api/projects",
+          "human-bearer",
+          { key: "ARC", name: "Archive me" },
+          201,
+        );
+        await nodeWrite(
+          "reads.projects.archive.archive",
+          "PATCH",
+          "/api/projects/ARC",
+          "human-bearer",
+          { archived: true },
+          200,
+        );
+        const archivedView = await compareRead(
+          "reads.projects.include-archived",
+          "/api/projects?includeArchived=true",
+          "human-bearer",
+        );
+        const defaultView = await compareRead(
+          "reads.projects.default-after-archive",
+          "/api/projects",
+          "human-bearer",
+        );
+        assert.ok(
+          projectKeys(archivedView).includes("ARC"),
+          "includeArchived=true must list the archived project",
+        );
+        assert.ok(
+          !projectKeys(defaultView).includes("ARC"),
+          "the default project list must omit the archived project",
+        );
+      }
+
+      // Session teardown: logout clears the cookie and revokes the row, so the
+      // same cookie is rejected afterwards.
+      const logout = await rawCall(
+        "session.delete",
+        "DELETE",
+        "/api/session",
+        "human-cookie",
+        undefined,
+        204,
+      );
+      assert.equal(
+        logout.setCookie,
+        "curved_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
+        "logout must clear the session cookie",
+      );
+      await call(
+        "session.delete.revoked-cookie",
+        "GET",
+        "/api/me",
+        "human-cookie",
+        undefined,
+        401,
+        "not_authenticated",
+      );
+
+      if (options.rustOwned) {
+        assert.ok(
+          rustRequests > 0,
+          "the replay must send at least one request to the Rust server",
+        );
+        const issueWriteSteps = steps.filter((step) =>
+          ISSUE_WRITE_STEP.test(step.id),
+        );
+        assert.ok(
+          issueWriteSteps.length > 0,
+          "the dialogue must record at least one issue write",
+        );
+        assert.equal(
+          issueWriteRequests,
+          issueWriteSteps.length,
+          "every B4 issue write in the dialogue must be served by Rust",
+        );
+        const agentFlowSteps = steps.filter((step) =>
+          AGENT_FLOW_STEP.test(step.id),
+        );
+        assert.ok(
+          agentFlowSteps.length > 0,
+          "the dialogue must record at least one agent-flow request",
+        );
+        assert.equal(
+          agentFlowRequests,
+          agentFlowSteps.length,
+          "every B5 agent-flow request in the dialogue must be served by Rust",
+        );
+      }
       await checkJsonGolden("http-api.json", { requests: steps });
     } finally {
+      await rustServer?.close();
       await server.close();
     }
-  }, { label: "http_api" });
+  }, { label: options.rustOwned ? "http_api_mixed_owner" : "http_api" });
+}
+
+test("http api parity scenario", async () => {
+  await runHttpApiScenario({ rustOwned: false });
 });
+
+test(
+  "http api mixed-owner parity",
+  {
+    skip: PARITY_UPDATE
+      ? "the golden is recorded from the Node oracle only"
+      : false,
+  },
+  async () => {
+    await runHttpApiScenario({ rustOwned: true });
+  },
+);

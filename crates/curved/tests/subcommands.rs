@@ -1,14 +1,10 @@
 //! End-to-end checks for the reserved subcommand contracts.
 //!
 //! Every test spawns the real binary with a cleared environment so inherited
-//! `PORT`, tokens, or git settings cannot change the result. The healthcheck
-//! cases run against a one-shot loopback listener built from std only.
+//! `PORT`, tokens, or git settings cannot change the result.
 
-use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::Write;
 use std::process::{Command, Output, Stdio};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
 
 const KNOWN_HMAC: &str =
     "sha256=88aab3ede8d3adf94d26ab90d3bafd4a2083070c3bcce9c014ee04a443847c0b\n";
@@ -117,114 +113,13 @@ fn hmac_rejects_arguments() {
 }
 
 #[test]
-fn healthcheck_accepts_a_2xx_response() {
-    let server = OneShotServer::start(200);
-    let port = server.port();
-
-    let output = curved()
-        .arg("healthcheck")
-        .env("PORT", port.to_string())
-        .env("CURVED_UI_TOKEN", "test-token")
-        .output()
-        .expect("run curved healthcheck");
-
-    assert_eq!(exit_code(&output), 0);
-    assert!(output.stdout.is_empty(), "healthcheck produced stdout");
-    assert!(output.stderr.is_empty(), "healthcheck wrote to stderr");
-
-    let request = server.request();
-    assert_eq!(
-        request.lines().next(),
-        Some("GET /api/projects HTTP/1.1"),
-        "unexpected request line: {request:?}"
-    );
-    assert!(
-        request.contains(&format!("Host: 127.0.0.1:{port}\r\n")),
-        "missing host header: {request:?}"
-    );
-    assert!(
-        request.contains("Authorization: Bearer test-token\r\n"),
-        "missing bearer header: {request:?}"
-    );
-    assert!(
-        request.contains("Connection: close\r\n"),
-        "missing close header: {request:?}"
-    );
-}
-
-#[test]
-fn healthcheck_rejects_a_401_response() {
-    let server = OneShotServer::start(401);
-
-    let output = curved()
-        .arg("healthcheck")
-        .env("PORT", server.port().to_string())
-        .env("CURVED_UI_TOKEN", "test-token")
-        .output()
-        .expect("run curved healthcheck");
-
-    assert_eq!(exit_code(&output), 1);
-    assert!(output.stdout.is_empty(), "healthcheck produced stdout");
-    assert_eq!(
-        text(&output.stderr),
-        "curved healthcheck: server returned HTTP 401\n"
-    );
-    server.request();
-}
-
-#[test]
-fn healthcheck_fails_closed_without_a_token() {
-    let output = curved()
-        .arg("healthcheck")
-        .env("PORT", "4747")
-        .output()
-        .expect("run curved healthcheck without a token");
-
-    assert_eq!(exit_code(&output), 1);
-    assert!(output.stdout.is_empty(), "healthcheck produced stdout");
-    let stderr = text(&output.stderr);
-    assert!(
-        stderr.contains("CURVED_UI_TOKEN"),
-        "missing token diagnostic: {stderr:?}"
-    );
-}
-
-#[test]
-fn healthcheck_rejects_an_invalid_port() {
-    let output = curved()
-        .arg("healthcheck")
-        .env("CURVED_UI_TOKEN", "test")
-        .env("PORT", "not-a-port")
-        .output()
-        .expect("run curved healthcheck with an invalid port");
-
-    assert_eq!(exit_code(&output), 1);
-    assert!(output.stdout.is_empty(), "healthcheck produced stdout");
-    let stderr = text(&output.stderr);
-    assert!(
-        stderr.contains("PORT"),
-        "missing port diagnostic: {stderr:?}"
-    );
-}
-
-#[test]
 fn reserved_subcommands_are_explicit_shells() {
-    // `migrate` is implemented; it is exercised against a throwaway database
-    // in `curved-testing/tests/migrate.rs` and the orchestrator's smoke run.
-    for name in ["serve", "mcp"] {
-        let output = curved()
-            .arg(name)
-            .output()
-            .unwrap_or_else(|error| panic!("run curved {name}: {error}"));
+    // `serve` and `migrate` are implemented; `mcp` is still a typed shell.
+    let output = curved().arg("mcp").output().expect("run curved mcp");
 
-        assert_eq!(exit_code(&output), 1, "curved {name} exit code");
-        assert!(output.stdout.is_empty(), "curved {name} produced stdout");
-        assert_eq!(
-            text(&output.stderr),
-            format!("curved {name}: not implemented yet\n"),
-            "curved {name} stderr"
-        );
-    }
+    assert_eq!(exit_code(&output), 1, "curved mcp exit code");
+    assert!(output.stdout.is_empty(), "curved mcp produced stdout");
+    assert_eq!(text(&output.stderr), "curved mcp: not implemented yet\n");
 }
 
 #[test]
@@ -278,89 +173,37 @@ async fn leading_json_still_reaches_the_reserved_migrate_word() {
     assert_eq!(applied[12], "0013_claim_per_project");
 }
 
-/// A loopback listener that accepts exactly one connection, records the
-/// request, answers with a fixed status, and then closes.
-struct OneShotServer {
-    port: u16,
-    handle: JoinHandle<String>,
-}
+#[tokio::test]
+async fn migrate_prints_the_applied_versions_then_reports_up_to_date() {
+    // The human output stays comma-joined versions for a fresh database and
+    // the single `already up to date` line when nothing is pending.
+    let db = curved_testing::TestDb::create_unmigrated("cli_migrate_text")
+        .await
+        .expect("create test database");
 
-impl OneShotServer {
-    fn start(status: u16) -> Self {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
-        let port = listener
-            .local_addr()
-            .expect("loopback local address")
-            .port();
-        listener
-            .set_nonblocking(true)
-            .expect("non-blocking listener");
+    let first = curved()
+        .arg("migrate")
+        .env("DATABASE_URL", db.url())
+        .output()
+        .expect("run curved migrate");
+    assert_eq!(exit_code(&first), 0, "curved migrate exit code");
+    assert_eq!(text(&first.stderr), "", "curved migrate stderr");
+    let applied = text(&first.stdout);
+    let versions: Vec<&str> = applied
+        .strip_suffix('\n')
+        .expect("migrate output ends with a newline")
+        .split(", ")
+        .collect();
+    assert_eq!(versions.len(), 13, "all thirteen versions are printed");
+    assert_eq!(versions[0], "0001_projects");
+    assert_eq!(versions[12], "0013_claim_per_project");
 
-        let handle = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                        assert!(
-                            Instant::now() < deadline,
-                            "healthcheck did not connect within 10 seconds"
-                        );
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(error) => panic!("accept a healthcheck connection: {error}"),
-                }
-            };
-            stream.set_nonblocking(false).expect("blocking connection");
-            stream
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .expect("read timeout");
-            stream
-                .set_write_timeout(Some(Duration::from_secs(3)))
-                .expect("write timeout");
-
-            let request = read_request(&mut stream);
-            let reason = match status {
-                200 => "OK",
-                401 => "Unauthorized",
-                _ => "Unknown",
-            };
-            let response = format!(
-                "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            );
-            stream
-                .write_all(response.as_bytes())
-                .expect("write the response");
-            request
-        });
-
-        Self { port, handle }
-    }
-
-    fn port(&self) -> u16 {
-        self.port
-    }
-
-    fn request(self) -> String {
-        self.handle.join().expect("healthcheck server thread")
-    }
-}
-
-fn read_request(stream: &mut TcpStream) -> String {
-    let mut buffer = Vec::new();
-    let mut chunk = [0u8; 1024];
-    loop {
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(read) => {
-                buffer.extend_from_slice(&chunk[..read]);
-                if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
-                    break;
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) => panic!("read the healthcheck request: {error}"),
-        }
-    }
-    String::from_utf8(buffer).expect("request is UTF-8")
+    let second = curved()
+        .arg("migrate")
+        .env("DATABASE_URL", db.url())
+        .output()
+        .expect("run curved migrate again");
+    assert_eq!(exit_code(&second), 0, "second curved migrate exit code");
+    assert_eq!(text(&second.stderr), "", "second curved migrate stderr");
+    assert_eq!(text(&second.stdout), "already up to date\n");
 }

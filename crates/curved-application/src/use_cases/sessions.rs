@@ -1,6 +1,7 @@
 //! Browser session use cases. Ported from `src/application/sessions.ts`.
 
 use chrono::{DateTime, Duration, Utc};
+use curved_domain::{ErrorCode, ServiceError};
 
 use crate::error::AppResult;
 use crate::ports::{CreateAuthSessionInput, SessionMethod, Store};
@@ -50,6 +51,25 @@ pub async fn create_session(
         cookie_value,
         expires_at,
     })
+}
+
+/// Authenticates a raw session-cookie value. Only a stored, unexpired row
+/// authenticates; the hash is the only thing the lookup sees, exactly like the
+/// TypeScript cookie path. A missing or expired row is `not_authenticated`
+/// with the same message the caller reports.
+pub async fn authenticate_session(store: &dyn Store, cookie_value: &str) -> AppResult<()> {
+    let token_hash = store.tokens().hash(cookie_value);
+    let session = store
+        .sessions()
+        .find_by_token_hash(&token_hash)
+        .await
+        .map_err(map_port)?;
+    if session.is_none() {
+        return Err(
+            ServiceError::new(ErrorCode::NotAuthenticated, "authentication required").into(),
+        );
+    }
+    Ok(())
 }
 
 /// Ends the session behind a cookie value. A missing cookie is a no-op so

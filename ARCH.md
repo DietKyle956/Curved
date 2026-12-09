@@ -17,6 +17,55 @@ The product constraints themselves (status machine, one active claim per agent
 per project, append-only history) are in `AGENTS.md` and `initial_idea.md`. This file is about
 where their implementation lives.
 
+B1/B2/B3/B4/B5 transition state: the production stack runs two backend
+processes from one image while route ownership moves to Rust. Route ownership
+lives in the single checked-in `deploy/routes.caddy` snippet imported by
+`deploy/Caddyfile`. The B1 matcher (`@reads`) sends GET `/api/me`,
+`/api/ready`, `/api/passkeys/available`, `/api/projects`, `/api/projects/*`,
+`/api/issues`, and `/api/issues/*` to `{$READS_UPSTREAM:app-rs:4747}`. B2 adds
+the `@session` matcher, which sends `POST /api/session` and
+`DELETE /api/session` to `{$SESSION_UPSTREAM:app-rs:4747}`. B3 adds the
+`@writes` matcher, which sends `POST` on exactly `/api/projects` and `POST`,
+`PATCH`, and `DELETE` under `/api/projects/*` to
+`{$WRITES_UPSTREAM:app-rs:4747}`; GET on those paths still matches `@reads`, so
+the project and feature reads keep the B1 owner. B4 adds three matchers for
+issue writes: `@issue_create` (`POST /api/issues`), `@issue_patch` (`PATCH` on
+the single segment `/api/issues/*`), and `@issue_actions` (`POST
+/api/issues/*/labels` and `POST /api/issues/*/unblock`), all to
+`{$ISSUES_UPSTREAM:app-rs:4747}`, so issue create, patch, label replacement,
+and unblock are native. B5 adds the agent flow: `@agent_flow` sends `POST` on
+`/api/issues/*/transition`, `/api/issues/*/comments`,
+`/api/issues/*/relations`, `/api/issues/*/block`, and `/api/issues/*/release`,
+`@agent_flow_delete` sends `DELETE` on `/api/issues/*/relations/*`, and
+`@claims` sends `POST /api/claims/next`, all to
+`{$AGENT_UPSTREAM:app-rs:4747}`, so transition, comments, relation add/remove,
+block, release, and claim-next are native. The bare fallback sends everything
+else to `{$APP_UPSTREAM:app:4747}`: Node still owns the webhook, `/api/events`
+(handled by `deploy/Caddyfile`), static assets, and the passkey routes other
+than availability, including `/api/session/passkey*`. The native side is the
+`curved-http` crate: `crates/curved-http/src/app.rs` is the dispatcher, and the
+project, feature, issue write, and agent-flow handlers live in
+`crates/curved-http/src/routes/projects.rs`,
+`crates/curved-http/src/routes/features.rs`,
+`crates/curved-http/src/routes/issues.rs`, and
+`crates/curved-http/src/routes/claims.rs` beside the B1 read modules;
+`crates/curved-composition/src/serve.rs` is the `curved serve` entrypoint. A
+slice rollback is an upstream change plus a Caddy recreate, independently per
+slice: `READS_UPSTREAM=app:4747` reverts reads, `SESSION_UPSTREAM=app:4747`
+reverts session create and logout, `WRITES_UPSTREAM=app:4747` reverts
+project and feature writes, `ISSUES_UPSTREAM=app:4747` reverts issue create,
+patch, label replacement, and unblock, and `AGENT_UPSTREAM=app:4747` reverts
+the agent flow, each in the environment or `deploy/.env`.
+Schema setup belongs to the Rust workspace:
+`crates/curved-postgres/src/migrate.rs` owns the embedded runner, the
+`schema_migrations` ledger SQL, and `MIGRATION_LOCK_KEY`, and
+`crates/curved-composition/src/migrate.rs` is the `curved migrate` entrypoint.
+Releases run it once in a one-shot container before either app service restarts
+(`deploy/release.sh`), so the deleted Node runner and its entrypoint
+(`src/adapters/postgres/migrate.ts`, `src/composition/migrate.ts`) are not on
+any deployment path. The layering rules below are unchanged and still govern
+the Node tree until each route's cutover slice moves it to Rust.
+
 ## 1. Layers and the dependency rule
 
 Dependencies point inward. Always.
@@ -31,9 +80,9 @@ composition roots ->  adapters + application + domain
 |---|---|---|---|
 | Domain | Pure rules and types: status contract, transition graph, actor matrix, claim policy, validation, key parsing, feature status graph, domain errors, shared record types | Nothing but TypeScript and other domain modules | `src/domain/` (`status.ts`, `transition.ts`, `actors.ts`, `claim.ts`, `move-policy.ts`, `validation.ts`, `keys.ts`, `features.ts`, `errors.ts`, `types.ts`, `spec.ts`) |
 | Application | Use cases, ports, transaction boundaries, authorization sequencing, error translation policy, the issue read model, the `EventHub` port | Domain and its own ports | `src/application/` (`ports.ts`, `projects.ts`, `issues.ts`, `issue-read-model.ts`, `features.ts`, `agents.ts`, `queue.ts`, `blocking.ts`, `comments.ts`, `labels.ts`, `relations.ts`, `github.ts`, `sessions.ts`, `passkeys.ts`) |
-| Outbound adapters | Implement ports: Postgres repositories, the pool and pg error helpers, the migration runner, the LISTEN event hub, token codec, constant-time comparison | Domain; application (ports and use cases) | `src/adapters/postgres/` (`ports.ts`, `pool.ts`, `migrate.ts`, `event-hub.ts`, `repositories/`: `projects.ts`, `features.ts`, `issues.ts`, `issue-events.ts`, `issue-meta.ts`, `agents.ts`, `labels.ts`, `relations.ts`, `passkeys.ts`, `passkey-challenges.ts`, `auth-sessions.ts`), `src/adapters/token-codec.ts`, `src/adapters/timing-safe.ts` |
+| Outbound adapters | Implement ports: Postgres repositories, the pool and pg error helpers, the LISTEN event hub, token codec, constant-time comparison | Domain; application (ports and use cases) | `src/adapters/postgres/` (`ports.ts`, `pool.ts`, `event-hub.ts`, `repositories/`: `projects.ts`, `features.ts`, `issues.ts`, `issue-events.ts`, `issue-meta.ts`, `agents.ts`, `labels.ts`, `relations.ts`, `passkeys.ts`, `passkey-challenges.ts`, `auth-sessions.ts`), `src/adapters/token-codec.ts`, `src/adapters/timing-safe.ts` |
 | Inbound adapters | Translate external formats: HTTP routing plus cookies, the Node request/response bridge, MCP schemas plus results, GitHub signature verification, SSE frames, static SPA files | Domain; application (ports and use cases); sanctioned peer adapters only | `src/adapters/http/` (`app.ts`, `transport.ts`, `auth.ts`, `errors.ts`, `webhook.ts`), `src/adapters/mcp/` (`server.ts`, `tools.ts`), `src/adapters/github/` (`signature.ts`, `payload.ts`), `src/adapters/sse/stream.ts`, `src/adapters/static/spa.ts` |
-| Composition roots | Read environment, create the pool and the event hub, construct adapters, wire ports into use cases, own shutdown | Everything inward | `src/composition/` (`config.ts`, `server.ts`, `mcp.ts`, `migrate.ts`) |
+| Composition roots | Read environment, create the pool and the event hub, construct adapters, wire ports into use cases, own shutdown | Everything inward | `src/composition/` (`config.ts`, `server.ts`, `mcp.ts`) |
 
 Server tree:
 
@@ -55,7 +104,7 @@ src/
     queue.ts  comments.ts  blocking.ts  labels.ts  relations.ts  github.ts
     sessions.ts  passkeys.ts
   adapters/
-    postgres/             ports.ts  pool.ts  migrate.ts  event-hub.ts
+    postgres/             ports.ts  pool.ts  event-hub.ts
                           repositories/*.ts
     token-codec.ts        timing-safe.ts
     http/                 app.ts  transport.ts  auth.ts  errors.ts
@@ -64,7 +113,7 @@ src/
     github/               signature.ts  payload.ts
     sse/                  stream.ts
     static/               spa.ts
-  composition/            config.ts  server.ts  mcp.ts  migrate.ts
+  composition/            config.ts  server.ts  mcp.ts
 ```
 
 Adjacent transfers are disambiguated explicitly:
@@ -72,12 +121,13 @@ Adjacent transfers are disambiguated explicitly:
 - `src/adapters/http/transport.ts` owns the Node request/response bridge
   (`toRequest`, `writeResponse`, `streamEventStream`) plus
   `createNodeServer(app)`; `src/composition/server.ts` only wires it.
-- `src/adapters/postgres/migrate.ts` owns the migration runner, the ledger SQL,
-  and `MIGRATION_LOCK_KEY` (727274), exporting
-  `runMigrations({ databaseUrl, migrationsDir? })`. It never reads config.
-  `src/composition/migrate.ts` is only the process entrypoint: load config, call
-  the runner, print `applied <version>` lines or `already up to date`, set the
-  exit code.
+- Schema setup is not in this tree. `crates/curved-postgres/src/migrate.rs`
+  owns the embedded migration runner, the `schema_migrations` ledger SQL, and
+  `MIGRATION_LOCK_KEY` (727274), and `crates/curved-composition/src/migrate.rs`
+  is the `curved migrate` entrypoint. It never reads the HTTP config. The Node
+  runner and its entrypoint were deleted at B0, and `deploy/release.sh` runs
+  `/curved migrate` once in a one-shot `app` container before either app
+  service restarts.
 - `src/adapters/postgres/ports.ts` owns the `bindPorts` per-transaction factory
   and the `createPorts` aggregate factory; `src/adapters/postgres/pool.ts` owns
   the pool, `Db`/`Database`/`createDatabase`, and `pgErrorCode`/
@@ -170,10 +220,9 @@ imports the matrix; that keeps the domain import graph acyclic.
   which imports `issueKeyFromText`). The web-side `KEY_PATTERN` copies in
   `web/src/ui/ProjectSetup.tsx` and `web/src/ui/ProjectDialog.tsx` are gone
   too: the web imports `PROJECT_KEY_PATTERN` through
-  `web/src/domain/project-key.ts` (`isProjectKey`), which imports
-  `src/domain/keys.ts`. Each site imported from `src/domain/keys.ts` while it
-  existed; a future adapter that needs a key format imports it too and never
-  declares its own.
+  `web/src/domain/project-key.ts` (`isProjectKey`), which sources it from
+  `web/src/domain/contract.generated.ts`. A future adapter that needs a key
+  format imports the generated contract module and never declares its own.
 
 ### How legitimate mirrors are bounded
 
@@ -190,18 +239,15 @@ imports the matrix; that keeps the domain import graph acyclic.
   These are a storage-level backstop, never a second implementation. The domain
   module is the source of truth; a value change lands in the domain module and
   the matching migration in the same commit.
-- **Web.** The SPA imports the backend contract instead of redeclaring enums:
-  `web/src/domain/types.ts` imports `ActorType`, `EventKind`, `Priority`, and
-  `Status` from `src/domain/status.ts` and re-exports them, and
-  `web/src/domain/presentation.ts` imports `STATUSES` for ordering. Presentation
-  maps (`STATUS_LABEL`, `STATUS_TONE`, `PRIORITY_LABEL`, `EVENT_LABEL`) are
-  display data, not a copy of the contract, and are allowed in the web domain.
-  The allowlist is the limit: the only backend modules a web module may import
-  are `src/domain/status.ts`, `src/domain/features.ts` (the feature status
-  contract), and `src/domain/keys.ts` (the project key pattern). Both project
-  creation surfaces call `isProjectKey` from `web/src/domain/project-key.ts`,
-  and no second key regex exists in the web tree. Importing any other backend
-  module is forbidden.
+- **Web.** Rust is the source of truth for the shared contract: `cargo xtask
+  contract` emits the checked-in `web/src/domain/contract.generated.ts`, and the
+  SPA imports only that module for the shared enums (status, project status,
+  feature status, priority, event kind, actor type) and `PROJECT_KEY_PATTERN`.
+  Presentation maps (`STATUS_LABEL`, `STATUS_TONE`, `PRIORITY_LABEL`,
+  `EVENT_LABEL`) are display data, not a copy of the contract, and are allowed
+  in the web domain. `cargo xtask contract --check` fails on drift between the
+  generated module and `curved-domain`. No web module may import the backend
+  tree.
 - **Adapter pre-filters.** MCP zod schemas and HTTP field checks may restate a
   numeric bound to produce a fast, well-shaped error at the edge. They may not
   restate a pattern: a zod schema or adapter check that needs a key or name
@@ -226,7 +272,7 @@ Completed path mapping:
 |---|---|
 | `src/db.ts` | `src/adapters/postgres/pool.ts` (pool, transactions, `pgErrorCode`, `pgErrorConstraint`) plus `src/adapters/postgres/ports.ts` |
 | `src/config.ts` | `src/composition/config.ts` (`loadConfig`, `Config`) |
-| `src/migrate.ts` | `src/adapters/postgres/migrate.ts` (runner, ledger SQL, lock) plus `src/composition/migrate.ts` (entrypoint) |
+| `src/migrate.ts` | `crates/curved-postgres/src/migrate.rs` (runner, ledger SQL, lock) plus `crates/curved-composition/src/migrate.rs` (entrypoint); the intermediate `src/adapters/postgres/migrate.ts` and `src/composition/migrate.ts` were deleted at B0 |
 | `src/server.ts` | `src/composition/server.ts` plus `src/adapters/http/transport.ts` |
 | `src/cli.ts` | `crates/curved-cli/` (argv parsing, help, output) plus `crates/curved-composition/`; the TypeScript CLI the mapping first named was deleted in the Phase A cutover |
 | `src/mcp/` | `src/adapters/mcp/` plus `src/composition/mcp.ts` |
@@ -404,7 +450,7 @@ SQL invariants preserved literally:
 | Row lock by key (`select i.id, i.key, p.key as project_key, i.status, i.is_spec, i.claimed_by, i.blocked_reason from issues i join projects p on p.id = i.project_id where i.key = $1 for update of i`), locking only the issue row (`of i`) | `IssueRepository.lockByKey` in `src/adapters/postgres/repositories/issues.ts`, used by `moveIssue`, `submitForReview`, `releaseClaim`, `blockIssue`, and `unblockIssue` |
 | Candidate selection with `for update of i skip locked` | `IssueRepository.lockClaimCandidate` in `src/adapters/postgres/repositories/issues.ts`, called by `claimNext` in `src/application/queue.ts` |
 | Advisory lock keyed by agent: `pg_advisory_xact_lock(727275, hashtext($1))` | `AgentRepository.acquireClaimLock` in `src/adapters/postgres/repositories/agents.ts`, called by `claimNext` in `src/application/queue.ts` |
-| Migration lock: `pg_advisory_lock(727274)` shared by every runner against one database | `src/adapters/postgres/migrate.ts` (`MIGRATION_LOCK_KEY`) |
+| Migration lock: `pg_advisory_lock(727274)` shared by every runner against one database | `crates/curved-postgres/src/migrate.rs` (`MIGRATION_LOCK_KEY`) |
 | Claim fence: unique partial index `issues_one_active_claim_per_agent_project` on `(claimed_by, project_id)` where `status in (in_progress, in_review)` and `claimed_by is not null` | `migrations/0013_claim_per_project.sql`, which drops `issues_one_active_claim_per_agent` from `migrations/0003_agents.sql` |
 | Meta batching: at most two statements, one for labels and one for relations | `IssueMetaRepository.loadForIds` in `src/adapters/postgres/repositories/issue-meta.ts` |
 | Listing budget: one row query plus those two meta statements for a non-empty page | `listIssues` in `src/application/issues.ts`; the empty-project existence check is a separate fallback, not part of the hot path |
@@ -494,7 +540,7 @@ became `web/src/application/workspace.ts` (orchestration) plus
 
 | Layer | Owns | Forbidden | Home |
 |---|---|---|---|
-| Domain | `Issue`, `Project`, `ProjectFeature`, `IssueEvent`, `ReadyQueue`, `Actor`, `IssueTimeline`, `ProjectList`, `NewIssueInput`, `NewFeatureInput`, `ToastKind`, and `ToastItem` types; status/priority/event label and tone maps; feature status label/tone maps; `STATUS_ORDER`; formatting and filtering rules (`initials`, `matchesQuery`, `sortForColumn`, `countByStatus`, `relativeTime`, `absoluteTime`, `eventDetail`); pure route parsing and path builders; a safe markdown parser (`parseMarkdown`, `isSafeMarkdownHref`) that emits a typed block and inline AST; `isProjectKey`, the single project-key validator both creation surfaces use; imports the backend status, feature status, and project key contracts | React, network APIs (`fetch`, `EventSource`), `history`/`window`, adapters, application, UI, browser storage, any backend module except `src/domain/status.ts`, `src/domain/features.ts`, and `src/domain/keys.ts` | `web/src/domain/` (`types.ts`, `presentation.ts`, `routes.ts`, `project-key.ts`, `markdown.ts`) |
+| Domain | `Issue`, `Project`, `ProjectFeature`, `IssueEvent`, `ReadyQueue`, `Actor`, `IssueTimeline`, `ProjectList`, `NewIssueInput`, `NewFeatureInput`, `ToastKind`, and `ToastItem` types; status/priority/event label and tone maps; feature status label/tone maps; `STATUS_ORDER`; formatting and filtering rules (`initials`, `matchesQuery`, `sortForColumn`, `countByStatus`, `relativeTime`, `absoluteTime`, `eventDetail`); pure route parsing and path builders; a safe markdown parser (`parseMarkdown`, `isSafeMarkdownHref`) that emits a typed block and inline AST; `isProjectKey`, the single project-key validator both creation surfaces use; imports the checked-in generated contract module (`contract.generated.ts`) and redeclares no shared enum or key pattern | React, network APIs (`fetch`, `EventSource`), `history`/`window`, adapters, application, UI, browser storage, any backend module | `web/src/domain/` (`contract.generated.ts`, `contract.fixtures.json`, `types.ts`, `presentation.ts`, `routes.ts`, `project-key.ts`, `markdown.ts`) |
 | Application | `ApiPort`, `RealtimePort`, `NavigationPort`, `PasskeyPort`, and `IssuesChangedOptions`; `ApplicationError` and its guards; `useWorkspace` orchestration: auth and session state, project selection, issue/ready/timeline loading, refresh and tick handling, action execution with error mapping, the Ctrl/Cmd+K listener | Adapters, UI, JSX or components, `fetch`, `EventSource`, history writes, backend modules. It may import React hooks (`react` state, effect, memo, callback) but renders nothing | `web/src/application/` (`ports.ts`, `errors.ts`, `workspace.ts`) |
 | Adapters | `createApiClient(): ApiPort` over `fetch`; `useIssuesChanged` and `realtime: RealtimePort` over one `EventSource`; `useHistoryRouter(): NavigationPort` over `pushState`/`replaceState`/`popstate`; `createPasskeysAdapter(): PasskeyPort` over `@simplewebauthn/browser` (WebAuthn registration and sign-in ceremonies) | UI, domain I/O; application modules other than `ports.ts` and `errors.ts` | `web/src/adapters/` (`api-client.ts`, `realtime.ts`, `history.ts`, `passkeys.ts`) |
 | UI | React components and styles only; receives data and callbacks; `ProjectOverview.tsx` renders the project overview, including the numbered Features section, `FeatureDialog.tsx` creates a feature, `Markdown.tsx` renders a parsed markdown AST with React elements, and `MarkdownField.tsx` is a description textarea with a preview toggle | `fetch`, `EventSource`, `history`, adapters, domain I/O | `web/src/ui/` (`AppView.tsx`, `Board.tsx`, `Boot.tsx`, `CommandPalette.tsx`, `DeleteProjectDialog.tsx`, `Dialog.tsx`, `FeatureDialog.tsx`, `IssueDetail.tsx`, `Markdown.tsx`, `MarkdownField.tsx`, `Modal.tsx`, `NewIssueDialog.tsx`, `PasskeysDialog.tsx`, `ProjectDialog.tsx`, `ProjectOverview.tsx`, `ProjectSetup.tsx`, `ProjectsPage.tsx`, `Queue.tsx`, `RelationSelect.tsx`, `RelationsDialog.tsx`, `Shell.tsx`, `SignIn.tsx`, `Toasts.tsx`, `ui.tsx`, `styles.css`) |
@@ -528,7 +574,8 @@ Web tree:
 
 ```
 web/src/
-  domain/       types.ts  presentation.ts  routes.ts  project-key.ts
+  domain/       contract.generated.ts  contract.fixtures.json
+                types.ts  presentation.ts  routes.ts  project-key.ts
                 markdown.ts
   application/  ports.ts  errors.ts  workspace.ts
   adapters/     api-client.ts  realtime.ts  history.ts  passkeys.ts
@@ -578,8 +625,8 @@ for behavior that is not a wire format. The harness never mocks SQL, never
 re-implements a domain rule, and its CLI goldens are frozen now that the Node
 CLI is retired.
 
-The existing suites are the regression contract: 362 tests in 28 files under
-`test/`, run by `npm test`
+The existing suites are the regression contract: the tests under `test/`, run by
+`npm test`
 (`node --test --test-concurrency=1 test/*.test.ts`).
 They need the Postgres from `docker compose` on port 55432: `bash scripts/db.sh`
 bootstraps it, and `test/helpers/db.ts` refuses any database whose name does not
@@ -597,8 +644,8 @@ with it and keeps asserting the same code, message, or state.
 | SSE and the event hub | `test/sse.test.ts`, `test/event-hub.test.ts` with a real hub against Postgres | `ready`/`issues_changed`/`ping` frames, cookie-only stream auth, one LISTEN client shared by subscribers, subscription release on cancel, and feature insert/update notifications reaching the same channel (proven by `test/feature-persistence.test.ts`) |
 | Spawned CLI | `test/parity/cli.test.ts` replays the frozen golden corpus through the Rust `curved` binary selected by `CURVED_CLI_BIN` (default `target/release/curved`) as a child process | argv parsing, output, exit codes, agent token handling |
 | Spawned MCP stdio process | `test/mcp.test.ts` runs `src/composition/mcp.ts` through `StdioClientTransport` | Tool schemas, agent resolution from `CURVED_AGENT_TOKEN`, results and error results |
-| Raw-SQL invariant proofs | `test/events.test.ts` and `test/comments.test.ts` assert SQLSTATE `23001` on UPDATE and DELETE of `issue_events`; `test/projects.test.ts` proves the same DELETE still fails outside the project-delete path; `test/migrate.test.ts` proves concurrent migration runs apply each file once | Database-enforced invariants that no TypeScript test can prove |
-| Import direction | `test/architecture.test.ts` spawns `scripts/check-architecture.mjs` | The repository passes the nine rules; five fixture trees fail: application -> adapter, domain -> `pg`, web ui -> adapter, web application -> adapter, and web domain -> backend module; one fixture proves a web domain module may import the domain key contract (section 9). This is a gate, not behavior coverage |
+| Raw-SQL invariant proofs | `test/events.test.ts` and `test/comments.test.ts` assert SQLSTATE `23001` on UPDATE and DELETE of `issue_events`; `test/projects.test.ts` proves the same DELETE still fails outside the project-delete path; `crates/curved-testing/tests/migrate.rs` proves the embedded runner applies each file once and the schema catalog matches the checked-in golden | Database-enforced invariants that no TypeScript test can prove |
+| Import direction | `test/architecture.test.ts` spawns `scripts/check-architecture.mjs` | The repository passes the nine import rules and the contract-declaration rule; seven fixture trees fail: application -> adapter, domain -> `pg`, web ui -> adapter, web application -> adapter, web domain -> a backend module (a general one and the backend project key contract), and a shared-symbol redeclaration (section 9). This is a gate, not behavior coverage |
 
 Additional rules:
 
@@ -664,17 +711,17 @@ For a new module or a moved one:
 ## 9. Enforcement
 
 `npm run check` is the normal gate. It runs `npm run typecheck` (server and web
-configs), `npm run check:arch`, `npm run check:docs`, and `npm test` (362
-tests). `./scripts/init.sh`
-runs install, database (`bash scripts/db.sh`), check, then build;
-`--no-install` skips only install. `./scripts/clean-state.sh` is the
+configs), `npm run check:arch`, `npm run check:docs`, and `npm test`.
+`./scripts/init.sh` runs install, database (`bash scripts/db.sh`), check, then
+build; `--no-install` skips only install. `./scripts/clean-state.sh` is the
 end-of-session gate.
 
 `npm run check:arch` runs `node scripts/check-architecture.mjs`: plain Node ESM,
 no dependencies. It walks `src/**/*.ts` and `web/src/**/*.ts(x)` (skipping
 `node_modules`, `dist`, and `test`), extracts static imports, side-effect
 imports, dynamic imports, and `require` specifiers, resolves relative paths
-against the repository root, and applies nine rules:
+against the repository root, and applies nine import rules plus one
+source-content rule:
 
 | Rule | Applies to | Forbids |
 |---|---|---|
@@ -682,32 +729,37 @@ against the repository root, and applies nine rules:
 | `application-boundary` | `src/application/**` | `src/adapters/**`, `src/composition/**`, `pg`, `node:*`, `react`, `react-dom` |
 | `adapter-boundary` | `src/adapters/**` | `src/composition/**`, and any other adapter directory outside the sanctioned set `http` -> `github`, `sse`, `static` |
 | `pg-import` | all of `src/**` outside `src/adapters/postgres/**` | `pg` |
-| `web-backend-import` | `web/src/**` | every backend module except exactly `src/domain/status.ts`, `src/domain/features.ts`, and `src/domain/keys.ts` |
+| `web-backend-import` | `web/src/**` | every backend module (no exceptions) |
 | `web-domain-layer` | `web/src/domain/**` | `react`, `react-dom`, web adapters, web application, web ui |
 | `web-application-layer` | `web/src/application/**` | web adapters, web ui |
 | `web-ui-layer` | `web/src/ui/**` | web adapters |
 | `web-adapter-layer` | `web/src/adapters/**` | web ui |
+| `web-contract-declaration` | all of `web/src/**` outside `web/src/domain/contract.generated.ts` | declarations of the shared contract symbols `STATUSES`, `PROJECT_STATUSES`, `FEATURE_STATUSES`, `EVENT_KINDS`, `ACTOR_TYPES`, `PRIORITIES`, `PROJECT_KEY_PATTERN`, `Status`, `ProjectStatus`, `FeatureStatus`, `EventKind`, `ActorType`, `Priority` |
 
 Root-level `src/adapters/*.ts` files have no adapter subdirectory, so
 `adapter-boundary` permits any adapter to import them; that is the shared-utility
 escape hatch in section 1. The four web layer rules apply to the landed
 `web/src/{domain,application,adapters,ui}` directories.
 
-It prints one line per violation, `path: forbidden import "specifier" (rule)`,
-and exits 1; on success it prints `architecture: ok (<N> files)` and exits 0; a
-bad argument exits 2. `--root <dir>` points the walker at another tree, which is
-how `test/architecture.test.ts` runs it: one case proves the real repository
-passes, and six fixture trees: five prove a violation fails for application ->
+It prints one line per violation, `path: forbidden import "specifier" (rule)`
+for an import rule or `path: redeclares contract symbol "SYMBOL"
+(web-contract-declaration)` for a redeclaration, and exits 1; on success it
+prints `architecture: ok (<N> files)` and exits 0; a bad argument exits 2.
+`--root <dir>` points the walker at another tree, which is how
+`test/architecture.test.ts` runs it: one case proves the real repository
+passes, and seven fixture trees prove a violation fails for application ->
 adapter, domain -> `pg`, web ui -> web adapter, web application -> web adapter,
-and web domain -> backend module (`web/src/domain/bad.ts` importing
-`src/application/ports.ts`), and one proves a web domain module may import the
-project key contract (`web/src/domain/good.ts` importing
-`src/domain/keys.ts` passes).
+web domain -> a backend module, both a general one (`web/src/domain/bad.ts`
+importing `src/application/ports.ts`) and the project key contract
+(`web/src/domain/bad-key.ts` importing `src/domain/keys.ts`), and a
+redeclaration of a shared symbol (`web/src/domain/redeclare.ts` declaring
+`Status`); a further fixture (`web/src/domain/reexport.ts`) proves a type-only
+re-export of a contract symbol is allowed.
 
 The `pg` rule is scoped to production code under `src/**`; `test/` is outside
 the walk. The test tree's pg-error assertions import `pgErrorCode` and
-`pgErrorConstraint` from `src/adapters/postgres/pool.ts`, and `test/migrate.test.ts`
-and the event suites keep their raw SQLSTATE assertions.
+`pgErrorConstraint` from `src/adapters/postgres/pool.ts`, and the event suites
+keep their raw SQLSTATE assertions.
 
 Composition roots are exempt by construction: `src/composition/**` may import any
 inward layer, and that is the only place allowed to read `process.env` and
@@ -717,9 +769,10 @@ with `web/src/main.tsx` as the only web composition module.
 
 Two limits worth stating rather than hiding:
 
-- Import direction does not detect a duplicated rule (a copied enum, a second
-  regex). Those stay review items unless the check later grows a
-  symbol-declaration scan.
+- The declaration scan covers only the listed shared contract symbols; a
+  duplicated rule outside that vocabulary (another enum, a second regex) stays
+  a review item. Import direction and declarations are complementary checks, so
+  neither substitutes for the other.
 - Browser globals (`fetch`, `EventSource`, `history`) are not imports, so the
   "UI receives data and callbacks" rule is enforced by review and by the web
   application ports until a lint rule covers them. The specifier scan is also

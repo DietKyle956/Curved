@@ -80,7 +80,21 @@ jobs:
       - name: Docs check
         run: npm run check:docs
 
+      # The test harness sets up its database with the Rust migration runner, so
+      # this job needs `curved` on disk before the tests start. A debug build is
+      # enough; the release artifact belongs to the `rust` job.
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build CLI
+        run: cargo build -p curved
+
       - name: Tests
+        env:
+          CURVED_CLI_BIN: ${{ github.workspace }}/target/debug/curved
         run: npm test
 
       - name: Web build
@@ -134,6 +148,9 @@ jobs:
 
       - name: Architecture boundary
         run: cargo xtask arch
+
+      - name: Web contract
+        run: cargo xtask contract --check
 
       - name: Tests
         run: cargo test --workspace -- --test-threads=1

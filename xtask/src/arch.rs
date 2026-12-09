@@ -124,7 +124,11 @@ fn validate(metadata: &Metadata) -> bool {
 #[rustfmt::skip]
 fn rule_for(crate_name: &str) -> Option<Rule> {
     let rule = match crate_name {
-        "curved-domain" => Rule { internal: &[], external: &["serde"], dev_external: &[] },
+        "curved-domain" => Rule {
+            internal: &[],
+            external: &["serde"],
+            dev_external: &["serde_json"],
+        },
         "curved-application" => Rule {
             internal: &["curved-domain"],
             external: &["async-trait", "chrono", "serde_json"],
@@ -154,6 +158,7 @@ fn rule_for(crate_name: &str) -> Option<Rule> {
             internal: &["curved-application", "curved-domain", "curved-crypto", "curved-github"],
             external: &[
                 "axum",
+                "http-body-util",
                 "serde",
                 "serde_json",
                 "tokio",
@@ -200,7 +205,11 @@ fn rule_for(crate_name: &str) -> Option<Rule> {
             external: &["anyhow", "tokio"],
             dev_external: &["assert_cmd", "predicates", "serde_json", "tokio"],
         },
-        "xtask" => Rule { internal: &[], external: &["cargo_metadata"], dev_external: &[] },
+        "xtask" => Rule {
+            internal: &["curved-domain"],
+            external: &["cargo_metadata"],
+            dev_external: &[],
+        },
         _ => return None,
     };
     Some(rule)
