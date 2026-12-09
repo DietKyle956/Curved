@@ -16,18 +16,22 @@ session slice, the B3 project and feature write slice, the B4 issue write slice,
 the B5 agent flow (issue transition, comments, relations, block, release, and
 claim-next), and the B7 GitHub webhook (signed deliveries served by Rust, with
 the trailing-slash and non-POST forms staying on Node, see
-[Mixed-owner replay](#mixed-owner-replay)). Goldens are reviewed like code and
+[Mixed-owner replay](#mixed-owner-replay)). The SSE stream has a separate
+differential: `http-sse.test.ts` records `GET /api/events` from Node into
+`http-sse.json` and replays the identical dialogue against Rust in normal mode,
+see [SSE differential](#sse-differential). Goldens are reviewed like code and
 never hand-written.
 
 ## Evidence classes
 
-The harness records three kinds of evidence.
+The harness records four kinds of evidence.
 
 | Class | What is driven | What is compared |
 |---|---|---|
 | CLI transcripts | `runCli` in `test/parity/lib/command.ts` spawns the Rust `curved` binary (default `target/release/curved`, selected by `CURVED_CLI_BIN`) with a fixed argv list, a throwaway `DATABASE_URL`, and a seeded agent token | argv, exit code, and normalized stdout and stderr, stored as exact strings; human output is byte-for-byte after `normalizeRawText` replaces only timestamps, tokens, and session cookies, while `--json` stdout is parsed through `normalizeJsonText` (object and array order preserved, two-space indent, trailing newline) and the resulting string is compared exactly, so field-order changes fail |
 | MCP NDJSON | `runMcp` writes JSON-RPC lines to stdio, ends stdin, and splits stdout back into lines | one session record per scenario: the exact input lines, one canonical output line per response, normalized stderr, and the exit code; dynamic values are replaced; only the `tools/list` response has its keys, including the envelope, sorted recursively because that order is not semantic, every other line keeps its order, tool result text payloads keep their order, and error text is byte-for-byte |
 | HTTP fixtures | the `http` API cases use `startServer` to run the real server on a reserved loopback port, plus a second Rust server for the mixed-owner replay; the `http` edge cases call `createApp` in-process against a temporary `web/dist`, and `captureResponse` records each response in both | request id, method, path, and auth lane plus status, allowlisted response headers, and the normalized JSON or text body, in request order |
+| SSE transcript | `http-sse.test.ts` starts the Node oracle and, outside `PARITY_UPDATE=1`, the Rust server on the same throwaway database, signs in with the UI token, seeds a project and an issue through the HTTP API, and reads the stream with a local frame reader instead of `captureResponse` | case id, status, and allowlisted headers plus either the normalized JSON body or the exact `\n\n`-delimited frames, in case order: the two cookie-only 401s, the non-GET and trailing-slash 404s, the exact stream headers, the `ready` frame, and the `issues_changed` frame carrying the bare project id |
 
 The golden classes are the guard. The dual-database differential retired with
 the Node CLI in Phase A, and the frozen CLI corpus replays the same contract
@@ -46,12 +50,14 @@ test/parity/
     mcp.json
     http-api.json
     http-edge.json
+    http-sse.json
   fixtures/cli/comment.md
   lib/
   cli.test.ts
   mcp.test.ts
   http-api.test.ts
   http-edge.test.ts
+  http-sse.test.ts
   core.test.ts
   divergences.toml
 ```
@@ -59,7 +65,9 @@ test/parity/
 Each golden file is one ordered JSON transcript for one surface: `cli.json`
 holds the 36 catalog paths plus every case's argv, exit code, stdout, and
 stderr; `mcp.json` holds the per-scenario session records; `http-api.json` and
-`http-edge.json` hold the captured response sequence in request order.
+`http-edge.json` hold the captured response sequence in request order;
+`http-sse.json` holds the ordered SSE cases, each with its status, allowlisted
+headers, and either the normalized JSON body or the exact stream frames.
 
 The text inside those files is never compared as raw bytes as a whole.
 `checkTextGolden` compares a supplied string against the named file exactly.
@@ -81,13 +89,15 @@ escapes the golden root.
 
 - `npm run parity` replays every case against the current implementation: the
   CLI corpus through the Rust binary, the MCP corpus through the Rust `curved
-  mcp` process, the HTTP corpus through Node, and the HTTP read, session,
+  mcp` process, the HTTP corpus through Node, the HTTP read, session,
   project/feature write, issue write, agent-flow, and GitHub webhook slices
-  through the mixed-owner replay. This is the gate; it never rewrites a file.
+  through the mixed-owner replay, and the SSE differential through both the
+  Node oracle and the Rust server. This is the gate; it never rewrites a file.
 - `npm run parity:generate` sets `PARITY_UPDATE=1` for the same run and
-  regenerates the HTTP goldens from the Node oracle and the MCP golden from the
-  Rust implementation; the mixed-owner replay is skipped in that mode because
-  the HTTP goldens are recorded from Node only. The CLI corpus is frozen and the
+  regenerates the HTTP goldens (including `http-sse.json`) from the Node oracle
+  and the MCP golden from the Rust implementation; the mixed-owner replay and
+  the Rust half of the SSE differential are skipped in that mode because the
+  HTTP goldens are recorded from Node only. The CLI corpus is frozen and the
   generator leaves `test/parity/golden/cli.json` untouched; the generator is
   deleted once Node is retired.
 
@@ -246,6 +256,43 @@ and `POST /api/issues/SMK-1/labels 200`, the agent-flow lines
 plus the trailing-slash `POST /webhooks/github/ 404` in `app`, and the direct
 owner probe only in `app-rs`.
 
+## SSE differential
+
+`test/parity/http-sse.test.ts` (label `http_sse`) freezes `GET /api/events`
+against one throwaway database. `PARITY_UPDATE=1` records the transcript from
+the Node oracle; normal mode runs the identical dialogue against Node and the
+Rust server and compares each transcript with the one `http-sse.json`.
+
+- The transcript is `{ "version": 1, "cases": [...] }`. Every case carries its
+  `id`, `status`, allowlisted `headers`, and either the normalized `body` for a
+  JSON response or the exact `frames` array for the stream. Case order is part
+  of the contract.
+- `sse.unauth` sends no credentials and `sse.bearer-only` sends only
+  `Authorization: Bearer <UI token>`; both must return the exact 401
+  `not_authenticated` JSON body, because the route authenticates by session
+  cookie alone (`EventSource` cannot set headers).
+- `sse.non-get` posts to `/api/events` and `sse.trailing-slash` reads
+  `/api/events/` with a valid session cookie; both return the exact 404
+  `not_found` "route not found" body.
+- `sse.stream` signs in with the UI token, creates project `SSE` and one issue
+  through the server under test, then opens the stream. It asserts status 200,
+  the exact `content-type: text/event-stream; charset=utf-8`,
+  `cache-control: no-cache, no-transform`, and `x-accel-buffering: no` values,
+  no `content-length`, and no `retry:` directive. The first frame is exactly
+  `event: ready\ndata: {}\n\n`. A human comment through the same server then
+  produces exactly `event: issues_changed\ndata: <projectId>\n\n` with the bare
+  decimal project id. Pings start one interval after ready and repeat every
+  25 s, so the case never waits for one: the golden holds no ping or replay
+  frame.
+- A fresh reset database restarts identities, so the fixed `SSE` key always
+  receives project id `1`; the test also asserts the frame id equals the id
+  returned by project creation. The frame is recorded verbatim, not normalized.
+- In normal mode both runs reset the same database and the same golden is
+  checked twice; a mismatch names the server (`node differs from
+  http-sse.json`). The test asserts the stream case read its frames from each
+  server, so a mis-selected corpus cannot pass vacuously. `PARITY_UPDATE=1`
+  records from Node only and skips the Rust run.
+
 ## Throwaway databases
 
 Each scenario group creates a throwaway database on the `TEST_DATABASE_URL`
@@ -324,7 +371,7 @@ another build without changing test code:
 | `CURVED_CLI_BIN`, `CURVED_CLI_ARGS` | the CLI binary and its leading argv | `target/release/curved` and empty argv |
 | `CURVED_MCP_BIN`, `CURVED_MCP_ARGS` | the MCP stdio binary and its leading argv | `target/release/curved` and `["mcp"]` |
 | `CURVED_SERVER_BIN`, `CURVED_SERVER_ARGS` | the HTTP server binary and its leading argv | `node` and `src/composition/server.ts` |
-| `CURVED_RS_BIN`, `CURVED_RS_ARGS` | the Rust server used by the mixed-owner replay, and its leading argv | `CURVED_CLI_BIN` (default `target/release/curved`) and `serve` |
+| `CURVED_RS_BIN`, `CURVED_RS_ARGS` | the Rust server used by the mixed-owner replay and the SSE differential, and its leading argv | `CURVED_CLI_BIN` (default `target/release/curved`) and `serve` |
 
 The `*_ARGS` values accept a JSON array of strings or a whitespace-separated
 list; an empty value falls back to the default argv. Unset `CURVED_CLI_ARGS`
@@ -334,7 +381,7 @@ argument. The MCP selector now defaults to the Rust binary (`["mcp"]`); set
 `CURVED_MCP_BIN=node` and `CURVED_MCP_ARGS='["src/composition/mcp.ts"]'` to
 replay against the legacy Node oracle until CRV-50 retires it. The Node server
 selector stays on its Node default until the Phase B slices that port it; the
-mixed-owner replay always starts the Rust server through
+mixed-owner replay and the SSE differential always start the Rust server through
 `CURVED_RS_BIN`/`CURVED_RS_ARGS`. Child
 processes receive a minimal environment (process basics plus `DATABASE_URL`, the
 Curved tokens and WebAuthn settings, and caller overrides), and `PORT` is never
@@ -358,9 +405,10 @@ from Node:
 1. Change the contract and the corresponding implementation in one pull request.
 2. Run `npm run parity:generate` locally and review the MCP and HTTP golden
    diff. The MCP golden is recorded from the Rust `curved mcp` process; the
-   HTTP golden still comes from the Node oracle. The generator is the only
-   writer; never edit a golden by hand, and it never rewrites the frozen CLI
-   corpus.
+   HTTP goldens, including `http-sse.json`, still come from the Node oracle
+   (the SSE differential skips its Rust half in that mode). The generator is
+   the only writer; never edit a golden by hand, and it never rewrites the
+   frozen CLI corpus.
 3. Commit the regenerated goldens with the contract change. A golden change
    without a contract change is a defect, not an update.
 4. `npm run parity` must pass on the replay before the pull request merges.
