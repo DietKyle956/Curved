@@ -13,8 +13,9 @@ The MCP corpus is now recorded from the Rust implementation (`curved mcp`) and
 replayed against it; the HTTP corpus is still generated from Node while that
 seam remains Node, but is also replayed with the B1 read cluster, the B2
 session slice, the B3 project and feature write slice, the B4 issue write slice,
-and the B5 agent flow (issue transition, comments, relations, block, release,
-and claim-next) served by Rust (see
+the B5 agent flow (issue transition, comments, relations, block, release, and
+claim-next), and the B7 GitHub webhook (signed deliveries plus the non-POST 404)
+served by Rust (see
 [Mixed-owner replay](#mixed-owner-replay)). Goldens are reviewed like code and
 never hand-written.
 
@@ -81,8 +82,8 @@ escapes the golden root.
 - `npm run parity` replays every case against the current implementation: the
   CLI corpus through the Rust binary, the MCP corpus through the Rust `curved
   mcp` process, the HTTP corpus through Node, and the HTTP read, session,
-  project/feature write, issue write, and agent-flow slices through the
-  mixed-owner replay. This is the gate; it never rewrites a file.
+  project/feature write, issue write, agent-flow, and GitHub webhook slices
+  through the mixed-owner replay. This is the gate; it never rewrites a file.
 - `npm run parity:generate` sets `PARITY_UPDATE=1` for the same run and
   regenerates the HTTP goldens from the Node oracle and the MCP golden from the
   Rust implementation; the mixed-owner replay is skipped in that mode because
@@ -111,7 +112,7 @@ oracle alone.
   `/api/session` with no prefix match, so `/api/session/passkey*` stays on Node,
   for the `@writes` matcher, which is `POST` on exactly `/api/projects` plus
   `POST`, `PATCH`, and `DELETE` under `/api/projects/*`, and for the issue
-  write and agent-flow matchers below; GET on those paths still matches
+  write, agent-flow, and webhook matchers below; GET on those paths still matches
   `@reads`, so the project, feature, and issue reads keep the B1 owner. Rust ids
   go to Rust and every other id to Node, so a write in the dialogue is
   immediately visible to the native reads through the shared database.
@@ -164,32 +165,47 @@ oracle alone.
   Every one of them is served by Rust, so the `@agent_flow`,
   `@agent_flow_delete`, and `@claims` matchers are exercised on both their POST
   and DELETE shapes.
+- The B7 GitHub webhook slice follows the same rule: `POST /webhooks/github`
+  and its non-POST 404 are Rust-owned by the `@webhook` matcher on the exact
+  path, which routes to `WEBHOOK_UPSTREAM` (default `app-rs:4747`); the
+  trailing-slash form `/webhooks/github/` stays on Node because the matcher is
+  an exact path match, and `--webhook-node` (or `WEBHOOK_UPSTREAM=app:4747`)
+  reverts the slice to the Node fallback. The dialogue sends an unsigned and a
+  wrong-signature delivery (401), a correctly signed malformed body (400), an
+  ignored push event and an ignored draft pull request, an opened non-draft
+  that moves In Progress -> In Review as the git actor, its replay that is
+  ignored and appends no event, and a closed merged pull request that moves In
+  Review -> Done, following each move with `GET /api/issues/TAC-4` to prove the
+  status and event history; the final `GET /webhooks/github` exercises the
+  non-POST route-not-found 404.
 - Each response is captured exactly as in the all-Node scenario, and the whole
   ordered dialogue is compared against the one frozen `http-api.json`. The
   replay adds no golden and no divergence entry; a response that differs from
   the Node recording fails the same golden check. The scenario asserts at least
   one request took the Rust path, so a mis-selected corpus cannot pass
-  vacuously, and it counts the issue-write and agent-flow ids to assert every
-  one of them was served by the Rust server. The `http-api.json` golden itself
-  stays Node-recorded: `npm run parity:generate` records the issue writes and
-  the agent flow from the Node oracle like every other HTTP step, and the
+  vacuously, and it counts the issue-write, agent-flow, and webhook ids to
+  assert every one of them was served by the Rust server and no webhook step
+  reached Node. The `http-api.json` golden itself stays Node-recorded:
+  `npm run parity:generate` records the issue writes, the agent flow, and the
+  webhook dialogue from the Node oracle like every other HTTP step, and the
   mixed-owner replay only changes which server answers.
 
-The B1, B2, B3, B4, and B5 edges themselves are proven outside the parity
+The B1, B2, B3, B4, B5, and B6 edges themselves are proven outside the parity
 harness, because the goldens describe responses, not which process answered. The
 mixed-owner acceptance stack (`scripts/acceptance.mjs`) starts Node, `app-rs`,
 and the pinned Caddy image with `deploy/routes.caddy` and sends every HTTP leg
 through Caddy, with the read paths, the POST/DELETE session routes, the project
-and feature writes, the issue create/patch/label/unblock writes, and the B5
-agent flow on `app-rs` by default. `scripts/acceptance.sh` runs the gate once
-per matcher direction by default: the caller's flags (the default route table),
-then `--session-node --skip-browser`, then `--writes-node --skip-browser`, then
-`--issues-node --skip-browser`, then `--agent-node --skip-browser`, then
+and feature writes, the issue create/patch/label/unblock writes, the B5 agent
+flow, and the B7 GitHub webhook on `app-rs` by default. `scripts/acceptance.sh`
+runs the gate once per matcher direction by default: the caller's flags (the
+default route table), then `--session-node --skip-browser`, then
+`--writes-node --skip-browser`, then `--issues-node --skip-browser`, then
+`--agent-node --skip-browser`, then `--webhook-node --skip-browser`, then
 `--reads-node --skip-browser`, so each matcher's rollback direction is checked
 in on its own; passing `--reads-node`, `--session-node`, `--writes-node`,
-`--issues-node`, `--agent-node`, `READS_UPSTREAM`, `SESSION_UPSTREAM`,
-`WRITES_UPSTREAM`, `ISSUES_UPSTREAM`, or `AGENT_UPSTREAM` selects a single
-direction.
+`--issues-node`, `--agent-node`, `--webhook-node`, `READS_UPSTREAM`,
+`SESSION_UPSTREAM`, `WRITES_UPSTREAM`, `ISSUES_UPSTREAM`, `AGENT_UPSTREAM`, or
+`WEBHOOK_UPSTREAM` selects a single direction.
 Ownership is asserted from the per-process request log, not from a header: with
 `CURVED_REQUEST_LOG=1` each app prints `<METHOD> <path> <status>`, and for every
 read family in the matcher (`/api/me`, project detail, features, issue list,
@@ -198,12 +214,15 @@ issue detail, `/api/ready`, `/api/passkeys/available`), the session route's
 project create/patch/archive/delete and feature create/move families (including
 the agent 403, the illegal 409, and the malformed-number 404), the issue
 write families' create, PATCH (including the agent 403), label set/clear
-(including the agent 403), and unblock success/400 families, and the agent-flow
+(including the agent 403), and unblock success/400 families, the agent-flow
 families' transition, comment, relation add/remove, block, release, and
-claim-next lines, the gate requires the exact line in the owning app's log
-within 5s and never in the other's, plus a direct probe to the Rust port that
-appears only in `app-rs`'s log. The project list is excluded because the Node
-healthcheck polls it. `npm run smoke:compose`
+claim-next lines, and the webhook families' signed 200, unsigned 401, and
+non-POST route-404 lines on the exact `/webhooks/github` path (owned by
+`app-rs` by default, `app` under `--webhook-node`) while the trailing-slash
+`POST /webhooks/github/ 404` stays in `app`, the gate requires the exact line
+in the owning app's log within 5s and never in the other's, plus a direct probe
+to the Rust port that appears only in `app-rs`'s log. The project list is
+excluded because the Node healthcheck polls it. `npm run smoke:compose`
 makes the same assertions from the deployed compose logs for `/api/me`, project
 detail, `/api/ready`, and issue detail, plus the session route's
 `POST /api/session 200` and `DELETE /api/session 204` lines (the logout probe is
@@ -215,8 +234,10 @@ and `POST /api/issues/SMK-1/labels 200`, the agent-flow lines
 `DELETE /api/issues/SMK-1/relations/SMK-2 200`,
 `POST /api/issues/SMK-1/comments 201`, and the human-rejected
 `POST /api/issues/SMK-1/block 403`, `POST /api/issues/SMK-1/release 403`, and
-`POST /api/claims/next 403` probes, `POST /webhooks/github 401` only in
-`app`, and the direct owner probe only in `app-rs`.
+`POST /api/claims/next 403` probes, the webhook leg's
+`POST /webhooks/github 200` and `POST /webhooks/github 401` lines in `app-rs`
+plus the trailing-slash `POST /webhooks/github/ 404` in `app`, and the direct
+owner probe only in `app-rs`.
 
 ## Throwaway databases
 
