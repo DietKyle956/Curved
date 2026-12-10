@@ -45,8 +45,10 @@ print the top-level usage.
 
 - `--json` - print machine-readable JSON on stdout. The flag is
   position-independent and accepted on every command, before or after the command
-  word, whether or not that command has a JSON form. `curved migrate --json`
-  prints a JSON array of the applied versions, or `[]` when nothing was pending.
+  word, whether or not that command has a JSON form, except after `curved hmac`,
+  which takes no arguments and rejects it with `curved hmac: unexpected
+  argument`. `curved migrate --json` prints a JSON array of the applied versions,
+  or `[]` when nothing was pending.
 - `-h`, `--help` - print help for the resolved command and exit 0.
 
 ## Commands

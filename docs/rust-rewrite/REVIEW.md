@@ -8,7 +8,7 @@ were run; only this file was written.
 Status: historical. The findings and verified claims describe the pre-B0 tree,
 before the Rust service and one-shot migration shipped. In that baseline the CLI
 still lived in `src/adapters/cli/`, the Node server was the only backend process,
-`deploy/routes.caddy` did not exist, and `npm start` was the only HTTP spawn in
+`deploy/routes.caddy` did not exist, and the pre-port Node HTTP launch command was the only HTTP spawn in
 acceptance. The B0 tree now runs `curved serve` and `curved healthcheck` beside
 the Node server, owns schema setup through `curved migrate`, deploys both app
 services from one image, and ships `deploy/routes.caddy`. Read the statements
@@ -49,7 +49,7 @@ the minors can be fixed in the same doc pass the spec already requires.
 | R11 | minor | Webhook | doc: SPEC.md:153 (decision 15) "a constant-time comparison over the raw bytes". Source: HMAC input is the UTF-8 re-encoding of the lossy-decoded text (`src/adapters/github/signature.ts:5-7`) and the comparison is constant-time over SHA-256 of the two signature strings (`src/adapters/timing-safe.ts:8-11`); the webhook body has no content-length precheck, the 1 MiB guard is post-read over UTF-16 units (`src/adapters/github/payload.ts:8`) | Wording as written could produce a correct-looking but different comparison (raw digest of the wrong input), and the absence of a webhook content-length precheck is unstated in SPEC (02 section 9 has the re-encoding note only) | Reword to "constant-time comparison of the hashed signature header against the HMAC over the re-encoded body" and note the post-read UTF-16 cap in SPEC decision 15 |
 | R12 | minor | CLI git-branch | doc: 01-cli-parity.md section 4 "non-alphanumerics collapse to `-`, max 60 slug chars, trailing `-` stripped"; 04-domain-application.md section 1.7 "leading/trailing dashes removed, cut to 60". Source: `src/domain/keys.ts:54-62` strips leading dashes, slices to 60, then strips trailing dashes | Order matters at the boundary: a 60-character slug ending in `-` yields 59 characters today. Both annex statements would produce 60 | State the exact order (strip leading, cut to 60, strip trailing) in both annexes and add a boundary fixture |
 | R13 | minor | SSE design | doc: 07-rust-architecture.md D7 "Custom stream with the exact pinned frames, not `axum::response::sse`"; 02-http-parity.md section 10.3 builds exactly on `axum::response::sse::Sse` wrapping a custom stream with overridden headers | Not a real conflict (custom stream inside the Sse wrapper), but the scaffold contract reads as a prohibition on what the HTTP annex prescribes | Align the wording: the stream logic is custom; the Sse response type may be used only if the three exact headers and no keep-alive comments are preserved |
-| R14 | minor | Documentation DoD | doc: 08-migration-testing.md section 5 documentation list (AGENTS, ARCH, development, cli, operations, provisioning, README) and SPEC M14 ("Architecture, agents, CLI, clients, development, operations, provisioning, and README"). Source: `docs/api.md:3,10,15` and `skills/curved-cli/SKILL.md:73-74` still instruct `node src/composition/...` and `npm run migrate` | Both files go stale at cutover but are absent from every doc-change list; M14's grep exit would catch them, but the inventory that defines "done" is incomplete | Add `docs/api.md` and `skills/curved-cli/SKILL.md` (verify `skills/curved-api/SKILL.md` has no Node references) to the 08 section 5 list and M14 |
+| R14 | minor | Documentation DoD | doc: 08-migration-testing.md section 5 documentation list (AGENTS, ARCH, development, cli, operations, provisioning, README) and SPEC M14 ("Architecture, agents, CLI, clients, development, operations, provisioning, and README"). Source: `docs/api.md:3,10,15` and `skills/curved-cli/SKILL.md:73-74` still instruct the retired Node server entrypoint and `npm run migrate` | Both files go stale at cutover but are absent from every doc-change list; M14's grep exit would catch them, but the inventory that defines "done" is incomplete | Add `docs/api.md` and `skills/curved-cli/SKILL.md` (verify `skills/curved-api/SKILL.md` has no Node references) to the 08 section 5 list and M14 |
 | R15 | minor | Persistence stack | doc: 05-persistence.md sections 5.4/5.5 and exit criteria 7.6 still prescribe `query_as!`/`query!` with a committed `.sqlx/` cache and `SQLX_OFFLINE=true cargo check`, while SPEC.md:139 (decision 8) forbids compile-time macros and the offline cache, and 07 section 2 agrees | Acknowledged in SPEC Further Notes but not corrected in the annex; a reader of 05 alone implements the forbidden design, and 05's own exit criteria would then pass it | Apply the spec's correction to 05 now: runtime `query_as` only, delete the `.sqlx`/SQLX_OFFLINE subsection and exit criterion |
 | R16 | minor | Web contract | doc: SPEC.md:159 (decision 18) generates the shared module from Rust; 09-frontend-contract.md section 8 steps 1-4 hand-copy `src/domain/status.ts`/`features.ts` into `web/src/domain/contract/`; 08-migration-testing.md repeats "duplicated into `web/src/domain/contract/`" (section 1.3 checklist, B11 note, section 5 table, section 9 DoD); 07 D9 emits `contract.generated.ts` | Partially acknowledged in SPEC Further Notes, but 08/09 still instruct hand duplication and three different file layouts (`contract/` dir vs `contract.generated.ts`) | Rewrite 09 section 8 and every 08 mention to the generated checked-in module with fixtures on both sides; fix the target filename in one place |
 | R17 | minor | Parity harness | doc: SPEC Testing Decisions and 08 section 3 define normalization rules but no expected-divergence list. Source: SPEC.md decision 19 makes CLI config validation lazy ("a bad server-only variable no longer breaks `curved issue list` or `--help`"), while today `src/composition/cli.ts:9` -> `config.ts:137-138` aborts the CLI on a bad `PORT`/`COOKIE_SECURE`/WebAuthn value | The dual-binary differential compares stderr/exit byte-for-byte; every `--help` or CLI run under a bad env will fail the harness by design unless the divergence is allowlisted | Add a "documented divergences" section to the harness contract listing the config-validation change (and any others decided, e.g. R1) so the differential can distinguish intended divergence from drift |
@@ -66,7 +66,7 @@ and CI steps), and the SPA wire contract (09 covers every endpoint the SPA calls
 Gaps found:
 
 1. Documentation inventory misses `docs/api.md` and `skills/curved-cli/SKILL.md`, both of
-   which reference `node src/composition/...` today (R14).
+   which reference the retired Node server entrypoint today (R14).
 2. Webhook replay semantics: 04 section 2.2 and 02 section 9 say replays are ignored, but
    nowhere states that suppression is the illegal-transition swallow and that no
    `X-GitHub-Delivery` deduplication exists (`src/application/github.ts:34-36, 96-108`).
@@ -145,8 +145,8 @@ inserted after the agent flow, passkeys moved from wave 2 to B10).
   (`src/adapters/postgres/migrate.ts`); no test pins the output text
   (`test/migrate.test.ts`, read directly).
 - MCP: twelve tools registered alphabetically with the annex-quoted titles
-  (`src/adapters/mcp/server.ts:60-185`, read directly); blank-token hint names
-  `node src/composition/cli.ts agent add <name>` (`server.ts:43-52`, read directly);
+  (retired TypeScript MCP server module `:60-185`, read directly); blank-token hint names
+  the retired TypeScript CLI `agent add <name>` (`:43-52`, read directly);
   `test/mcp.test.ts:1154-1162` pins only the `not_authenticated: ` prefix and the variable
   name (read directly); `-32602` unknown tool, validation prefix, `isError` handling
   (SDK bundle quotes).
@@ -168,7 +168,7 @@ inserted after the agent flow, passkeys moved from wave 2 to B10).
   `app` + `caddy` with no migrations, restore stopping only `app`,
   `deploy/routes.caddy` not existing yet, `verify-host.sh:1046` node HMAC, compose
   healthcheck and chained migrate, acceptance
-  spawning `npm start` with no binary override and matching the exact readiness line,
+  spawning the pre-port Node HTTP launch command with no binary override and matching the exact readiness line,
   verify.yml jobs and Postgres 18 (`deploy/*`, `scripts/*`, `.github/workflows/*`).
   At B0 this list changes: the image carries `/curved`, the release migrates with
   `/curved migrate`, recreates `app` and `app-rs`, reloads Caddy explicitly, and

@@ -195,7 +195,7 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
 |Method and path|Actor|Body and result|
 |---|---|---|
 |`GET /api/me`|human or agent|`{ actor }`|
-|`POST /api/session`|UI token in the `{ token }` body|sets the session cookie -> `{ actor }`|
+|`POST /api/session`|none|`{ token }` carrying the UI token sets the session cookie -> `{ actor }`|
 |`DELETE /api/session`|human or agent|`204`; deletes the session row and clears the cookie|
 |`GET /api/passkeys/available`|none|`{ available, otherDomain }`; `cache-control: no-store`|
 |`GET /api/passkeys`|human|`{ passkeys }`, each with `rpId` and `usable`|
@@ -227,7 +227,7 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
 |`GET /api/ready`|human or agent|`{ ready, busy }` with `busy` a string array; `?project=`|
 |`POST /api/claims/next`|agent|`201 { issue }`; `?project=`|
 |`GET /api/events`|session cookie only|`text/event-stream`|
-|`POST /webhooks/github`|`x-hub-signature-256` HMAC of the raw body|outside `/api`; `{"ok":true}` when an issue moved, `{"ok":true,"ignored":true}` otherwise|
+|`POST /webhooks/github`|git|outside `/api`; the `x-hub-signature-256` HMAC of the raw body is required; `{"ok":true}` when an issue moved, `{"ok":true,"ignored":true}` otherwise|
 
 The session and passkey routes exist for human sign-in and are never needed
 with a `crv_` bearer. Only `GET /api/passkeys/available` and the
