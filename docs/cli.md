@@ -6,8 +6,10 @@ on `PATH`. The binary is the Rust implementation; the former TypeScript CLI is
 retired, and the same binary also carries the reserved `serve`, `migrate`, `mcp`,
 `healthcheck`, `version`, and `hmac` subcommands. Commands run as the human actor
 unless noted; agent commands read `CURVED_AGENT_TOKEN` and never fall back to the
-human actor. Errors print `<code>: <message>` and exit 1; usage errors exit 2 and
-print the top-level usage.
+human actor. Exit codes are 0 for success and no-ops, 1 for service and general
+errors printed as `<code>: <message>`, and 2 for usage errors with the top-level
+usage on stderr. `curved hmac` is the one usage error that prints a single
+`curved hmac: <message>` line with no usage block.
 
 ## Selecting the binary
 
@@ -21,18 +23,30 @@ embeds `web/dist`.
 
 ## Help
 
-Every command and subcommand accepts `--help` (or `-h`): `curved claim --help`
-prints claim's synopsis, positional arguments, and flags, then exits 0. The
-deepest recognised command wins, so `curved issue move --help` and
-`curved help issue move` both describe `issue move`; positionals before the flag
-are ignored. Both forms print the same listing, so `curved issue comment --help`
-documents its `--body-file` and `--as-agent` flags. Unknown option names still
-fail with the top-level usage and exit 2, and unknown command names still fail.
-Bare `curved help`, `curved --help`, and `curved -h` print the top-level usage.
+Every catalogued command and its subcommands (including `migrate`) accept
+`--help` (or `-h`) and exit 0: `curved claim --help` prints claim's synopsis,
+positional arguments, and flags. The deepest recognised command wins, so
+`curved issue move --help` and `curved help issue move` both describe
+`issue move`; positionals before the flag are ignored. Both forms print the same
+listing, so `curved issue comment --help` documents its `--body-file` and
+`--as-agent` flags.
+
+The binary-only `serve`, `mcp`, `healthcheck`, `version`, and `hmac` words are
+dispatched before help resolution, so `curved serve --help` and
+`curved help serve` exit 2 with `unknown command "serve"` plus the top-level
+usage. An unknown option is discarded when `--help` is present, so
+`curved claim --bogus --help` prints claim's help and exits 0; without `--help`
+the commands differ, for example `curved claim --bogus` fails with the top-level
+usage and exit 2 while `curved migrate --bogus` ignores the stray option. Unknown
+command names still fail. Bare `curved help`, `curved --help`, and `curved -h`
+print the top-level usage.
 
 ## Global options
 
-- `--json` - print machine-readable JSON on stdout where a command supports it.
+- `--json` - print machine-readable JSON on stdout. The flag is
+  position-independent and accepted on every command, before or after the command
+  word, whether or not that command has a JSON form. `curved migrate --json`
+  prints a JSON array of the applied versions, or `[]` when nothing was pending.
 - `-h`, `--help` - print help for the resolved command and exit 0.
 
 ## Commands
@@ -181,3 +195,8 @@ cannot be combined with them.
 
 `--actor` accepts `agent`, `human`, `git`, or `system`; actor defaults and the
 legal status edges are enforced by the application layer.
+
+## See also
+
+The [capability matrix](capability-matrix.md) records every CLI, MCP, and HTTP
+operation and which rows are human-only or agent-only.

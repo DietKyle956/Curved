@@ -5,8 +5,9 @@
 The root `Dockerfile` is a multi-stage build. A web stage on `node:26-slim` runs
 `npm ci` and `npm run build:web`; Node exists only in that builder stage. A Rust
 stage installs the musl target for Docker's `TARGETARCH` (`amd64` builds
-`x86_64-unknown-linux-musl`, `arm64` builds `aarch64-unknown-linux-musl`, with
-`rustls` and no OpenSSL), copies `web/dist` from the web stage, and builds
+`x86_64-unknown-linux-musl`, `arm64` builds `aarch64-unknown-linux-musl`; there
+is no TLS client crate because Caddy terminates TLS and the pool connects
+inside the compose network), copies `web/dist` from the web stage, and builds
 `/curved` with the SPA embedded in the release binary. Docker passes
 `CURVED_GIT_SHA` as a build argument to the Rust stage, so the binary's
 `curved version` prints `0.1.0+<sha>`. The `debian:bookworm-slim` runtime copies
@@ -139,7 +140,8 @@ the expected route. Caddy sends every request to `app`; there is no per-slice
 upstream switch to flip. Postgres binds only to
 `127.0.0.1:55432` on the host, so an agent on another machine reaches it through
 `deploy/agent-tunnel.sh`, which forwards local `127.0.0.1:55433` to that host
-loopback port; the stack publishes no database port, and
+loopback port; the database port is published only on the host loopback
+interface, never on a public interface, and
 `deploy/provisioning.md` section 19 has the full agent sequence. `down` without
 `-v` stops and removes the containers while keeping the volumes.
 
@@ -507,12 +509,14 @@ interrupting it, so an in-flight verification is never interrupted by a newer
 push.
 
 The `verify` job runs on `ubuntu-latest` with a 20 minute timeout and read-only
-contents permission. It starts a `postgres:18-alpine` service container
-published on host port 55432 with the same `curved` user, password, and database
-as `docker-compose.yml`, gated by `pg_isready`. It pins Node 26 with the npm
+contents permission. It declares no services and no database environment,
+because it touches neither Postgres nor cargo. It pins Node 26 with the npm
 cache, runs `npm ci`, then the web typecheck, the web architecture check, the
-docs check, the tests, and `npm run build:web`. `DATABASE_URL` and
-`TEST_DATABASE_URL` are set explicitly to the repository defaults,
+docs check, the tests, and `npm run build:web`. The `Rust` and `Parity` jobs
+each start their own `postgres:18-alpine` service container published on host
+port 55432 with the same `curved` user, password, and database as
+`docker-compose.yml`, gated by `pg_isready`, and set `DATABASE_URL` and
+`TEST_DATABASE_URL` explicitly to the repository defaults,
 `postgres://curved:curved@127.0.0.1:55432/curved` and the `curved_test` database
 on the same server. The `Parity` job replays the frozen goldens against the Rust
 binary, and the `Rust` job runs the cargo gates plus `cargo xtask contract

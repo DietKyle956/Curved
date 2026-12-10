@@ -195,6 +195,15 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
 |Method and path|Actor|Body and result|
 |---|---|---|
 |`GET /api/me`|human or agent|`{ actor }`|
+|`POST /api/session`|UI token in the `{ token }` body|sets the session cookie -> `{ actor }`|
+|`DELETE /api/session`|human or agent|`204`; deletes the session row and clears the cookie|
+|`GET /api/passkeys/available`|none|`{ available, otherDomain }`; `cache-control: no-store`|
+|`GET /api/passkeys`|human|`{ passkeys }`, each with `rpId` and `usable`|
+|`POST /api/passkeys/options`|human|registration options|
+|`POST /api/passkeys`|human|`201 { passkey }`|
+|`DELETE /api/passkeys/:id`|human|`204`|
+|`POST /api/session/passkey/options`|none|login options|
+|`POST /api/session/passkey`|none|`{ actor }` plus the session cookie|
 |`GET /api/projects`|human or agent|`{ projects }` with progress; `?includeArchived=true` adds archived rows|
 |`POST /api/projects`|human|`{ key, name, summary?, description?, status?, priority?, startDate?, targetDate? }` -> `201 { project }`|
 |`GET /api/projects/:key`|human or agent|`{ project }` with progress|
@@ -218,9 +227,12 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
 |`GET /api/ready`|human or agent|`{ ready, busy }` with `busy` a string array; `?project=`|
 |`POST /api/claims/next`|agent|`201 { issue }`; `?project=`|
 |`GET /api/events`|session cookie only|`text/event-stream`|
+|`POST /webhooks/github`|`x-hub-signature-256` HMAC of the raw body|outside `/api`; `{"ok":true}` when an issue moved, `{"ok":true,"ignored":true}` otherwise|
 
-`/api/session` and `/api/passkeys/*` exist for human sign-in and are not needed
-when using a bearer token.
+The session and passkey routes exist for human sign-in and are never needed
+with a `crv_` bearer. Only `GET /api/passkeys/available` and the
+`POST /api/session/passkey*` pair are unauthenticated; every other passkey
+route accepts the UI bearer or the session cookie.
 
 ## Payloads
 
