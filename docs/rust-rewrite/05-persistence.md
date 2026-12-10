@@ -106,7 +106,7 @@ Lock precedes ledger creation; stay on one connection. The run is **not** one tr
 
 | Caller | Command | Contract |
 |---|---|---|
-| Developer | `curved migrate` (replaces `npm run migrate` -> `node src/composition/migrate.ts`) | `already up to date\n` when nothing was applied, else the comma-joined applied versions (`v1, v2\n`); exit 1 on first failure (`src/adapters/cli/cli.ts:1362-1370`) |
+| Developer | `curved migrate` (replaces the pre-port Node migrate command) | `already up to date\n` when nothing was applied, else the comma-joined applied versions (`v1, v2\n`); exit 1 on first failure (`src/adapters/cli/cli.ts:1362-1370`) |
 | Local | `bash scripts/db.sh` | Wait for Postgres, then `curved migrate`; `--no-migrate` skips (`scripts/db.sh:64-67`) |
 | Container | `/curved migrate`, then start the service | `serve` never migrates; release runs migration as a separate one-shot before `up` (`deploy/docker-compose.yml:44-47`, `deploy/release.sh:382-386`) |
 | Release | `docker compose run --rm --no-deps -T app /curved migrate` | New image before recreate; the exit status decides, not stdout; failure leaves old app serving (`deploy/release.sh:381-388`) |
@@ -258,7 +258,7 @@ Choose sqlx: the maintenance cost is row decoding and schema drift, not binary s
 
 **5.5 Runtime query checking.** No compile-time macros and no offline cache: fixed statements use `query_as`/`query`, dynamic ones `QueryBuilder`, and integration tests are the drift check. Keep the SQL text and binds identical to the TypeScript source so decoding and ordering cannot drift. CI provides Postgres 18 (`.github/workflows/verify.yml:33-35`): run Rust migrations, then `cargo test`. The compile step never reads `DATABASE_URL`.
 
-**5.6 LISTEN task and lifecycle.** `PgListener::connect` uses a dedicated internal pool, so it does not consume request connections. Loop: `recv()` -> `payload().parse::<u32>()` -> `broadcast::send`; on error log and sleep 1s. Stop via `CancellationToken`/`select!`, join on `close`. Start: pool, hub (no connection until first subscriber), bind HTTP. Shutdown: hub join, stop accepting/drain HTTP, `pool.close()`; current order is hub, server, pool (`composition/server.ts:43-70`).
+**5.6 LISTEN task and lifecycle.** `PgListener::connect` uses a dedicated internal pool, so it does not consume request connections. Loop: `recv()` -> `payload().parse::<u32>()` -> `broadcast::send`; on error log and sleep 1s. Stop via `CancellationToken`/`select!`, join on `close`. Start: pool, hub (no connection until first subscriber), bind HTTP. Shutdown: hub join, stop accepting/drain HTTP, `pool.close()`; current order is hub, server, pool (retired Node server composition module, lines 43-70).
 
 ## 6. SQL that depends on Node/pg behavior
 

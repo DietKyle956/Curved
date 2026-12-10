@@ -363,3 +363,9 @@ issue appears in In Review on the board. Repeating the same body replies
 `{"ok":true,"ignored":true}`, because the move has already been made. For the
 merge case send `"action":"closed"` at the top level with `"merged":true` inside
 `pull_request`.
+
+## See also
+
+The [capability matrix](capability-matrix.md) maps every route here to its CLI
+and MCP counterpart and marks the human-only, agent-only, git, public, and
+session lanes.

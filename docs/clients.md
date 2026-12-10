@@ -41,6 +41,34 @@ For development, run `target/release/curved serve` on 4747 and `npm run dev` on
 5173. Vite proxies `/api` to the server, so the session cookie and JSON calls
 work unchanged.
 
+## CLI
+
+`curved` is the Rust binary at `target/release/curved` from a checkout, or on
+`PATH` when installed, and it talks to Postgres directly. It also carries the
+reserved `serve`, `migrate`, `mcp`, `healthcheck`, `version`, and `hmac`
+subcommands. Commands run as the human actor unless noted, agent commands read
+`CURVED_AGENT_TOKEN` and never fall back to the human actor, and `--json` prints
+machine-readable output. The full flag reference is [CLI](cli.md).
+
+The CLI covers the writes and planning operations that are not MCP tools:
+
+| Area | Commands |
+|---|---|
+| Projects | `project add`, `project list`, `project show`, `project edit`, `project archive`, `project restore`, `project delete` |
+| Features | `feature add`, `feature list`, `feature move` |
+| Issue writes | `issue add` (including `--spec`), `issue edit`, `issue label`, `issue comment`, `issue move` |
+| Specs | `issue spec`, `issue unspec` |
+| Queue | `issue block`, `issue unblock`, `ready`, `claim`, `review`, `release` |
+| Relations | `issue relate`, `issue unrelate` |
+| Agent setup | `agent add`, `git-branch` |
+
+Human-only writes arrive through `project`, `issue edit`, `issue label`,
+`issue spec`, `issue unspec`, `issue unblock`, `feature move`, and arbitrary
+`issue move`; `issue add`, `issue list`, `issue show`, `issue comment`,
+`issue relate`, `issue unrelate`, and `feature add` take `--as-agent` to act as
+the agent behind `CURVED_AGENT_TOKEN`. The
+[capability matrix](capability-matrix.md) marks each command's actor lane.
+
 ## MCP server (stdio)
 
 The MCP server speaks JSON-RPC over stdio. It never runs SQL itself.

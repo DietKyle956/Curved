@@ -10,7 +10,7 @@ axum/hyper defaults are `[INFERENCE]` until the parity harness proves them.
 - Node bridge and response writing: `src/adapters/http/transport.ts`.
 - Identity/cookies: `src/adapters/http/auth.ts`; errors: `src/adapters/http/errors.ts`.
 - Webhook: `src/adapters/http/webhook.ts`, `src/adapters/github/{signature,payload}.ts`.
-- SSE: `src/adapters/sse/stream.ts`; static: `src/adapters/static/spa.ts`; wiring: `src/composition/server.ts`.
+- SSE: `src/adapters/sse/stream.ts`; static: `src/adapters/static/spa.ts`; wiring: the retired Node server composition module (`src/composition/`).
 - Contract tests: `test/http.test.ts`, `test/feature-http.test.ts`, `test/sse.test.ts`,
   `test/github.test.ts`, `test/server-entry.test.ts`; edge: `deploy/Caddyfile`; client:
   `web/src/adapters/api-client.ts`, `web/src/adapters/realtime.ts`.
@@ -168,7 +168,7 @@ so a non-empty body with a non-JSON type is 400 even though no field is used.
   `handle` or a write failure before headers; if headers were already sent it destroys the socket.
   Rust mirrors the JSON envelope; do not add a `text/plain` fallback.
 
-Startup/shutdown (`server.ts:10-78`): empty `CURVED_UI_TOKEN` writes
+Startup/shutdown (retired Node server module, lines 10-78): empty `CURVED_UI_TOKEN` writes
 `CURVED_UI_TOKEN is required to start the HTTP server\n` to stderr and exits 1 before Postgres;
 otherwise build pool/hub/app, listen on `PORT` (default 4747), print
 `curved listening on http://127.0.0.1:<port>`. SIGINT/SIGTERM: close hub (LISTEN client), close

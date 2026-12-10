@@ -30,7 +30,7 @@ Every merged milestone leaves `main` releasable. Three rules make that true:
 
 | Item | Before | After Phase A |
 |---|---|---|
-| Command resolution | `npm run cli` / `node src/composition/cli.ts` (`package.json:29`) | one `curved` binary; `package.json` `cli` deleted |
+| Command resolution | `npm run cli` / the retired TypeScript CLI module (`package.json:29`) | one `curved` binary; `package.json` `cli` deleted |
 | CLI code | `src/adapters/cli/`, `src/composition/cli.ts` | `curved-cli` + composition; TypeScript CLI files deleted |
 | Server, MCP | Node | unchanged Node |
 | Migrations | Node runner (deleted with B0) | local gates and deployment run `curved migrate`; B0's image carries `/curved` |
@@ -473,7 +473,7 @@ database leg calls `curved migrate` (`:3212`); and the browser base URL becomes
 Caddy's port. The throwaway-database guard, digest capture, shutdown order,
 palette seed, webhook leg, and browser invocation stay as they are. The
 server-ready contract is the exact line
-`curved listening on http://127.0.0.1:<port>` (`src/composition/server.ts:39`);
+`curved listening on http://127.0.0.1:<port>` (retired TypeScript server module `:39`);
 both servers must print their own line, and a test asserts it.
 
 | Artifact | Phase | Fate | Required change / reason |
@@ -564,7 +564,7 @@ should only need verification, not edits.
 | M7 Agent flow | Transition, comments, relations, block/release, claims native; race corpus green | `npm run parity -- --slice agent --race 50` |
 | M8 MCP | Done (B6): 12 tools native; Rust-recorded transcript frozen; wrapper `mcp` switched | `npm run parity -- --slice mcp`; acceptance |
 | M9 Webhook | Done (B7): `curved serve` owns `POST /webhooks/github`; signed/unsigned/replay/merged parity; Node fallback proves via `--webhook-node` and `WEBHOOK_UPSTREAM=app:4747` | `npm run parity -- --slice webhook`; `npm run smoke:webhook` |
-| M10 SSE | Done (B8): `curved serve` owns `GET /api/events`; the SSE differential (`test/parity/http-sse.test.ts`) compares the cookie-only 401s, the exact three stream headers, the `ready` frame, and one `issues_changed` frame with the bare project id across Node and Rust, and deliberately does not wait 25 s for a ping and has no replay; ping timing (first ping one full interval after `ready`, then every 25 s) is pinned by the `SSE_PING_INTERVAL` constant and Rust unit tests with paused time (`crates/curved-http/src/sse.rs`); reconnect across a Caddy flip gets a fresh `ready` in the compose-smoke `EVENTS_UPSTREAM` flip leg; Node fallback proves via `--events-node` and `EVENTS_UPSTREAM=app:4747` | `npm run parity` (differential); `cargo test -p curved-http` (ping timing); `npm run smoke:compose` (flip/reconnect and frames) |
+| M10 SSE | Done (B8): `curved serve` owns `GET /api/events`; the SSE differential (`test/parity/http-sse.test.ts`) compares the cookie-only 401s, the exact three stream headers, the `ready` frame, and one `issues_changed` frame with the bare project id across Node and Rust, and deliberately does not wait 25 s for a ping and has no replay; ping timing (first ping one full interval after `ready`, then every 25 s) is pinned by the `SSE_PING_INTERVAL` constant and Rust unit tests with paused time (`crates/curved-http/src/sse.rs`); reconnect across a Caddy flip gets a fresh `ready` in the compose-smoke `EVENTS_UPSTREAM` flip leg; Node fallback proves via the Node-events fallback flag and `EVENTS_UPSTREAM=app:4747` | `npm run parity` (differential); `cargo test -p curved-http` (ping timing); `npm run smoke:compose` (flip/reconnect and frames) |
 | M11 Static | Done (B9): assets byte-identical; cache, 503, HEAD, and traversal parity; release embed proven by the release-only static test and container smoke | `npm run parity` (static replay); `cargo test -p curved --release --test http_static -- --test-threads=1`; `npm run acceptance` (browser); `npm run smoke:container`; `npm run smoke:compose` |
 | M12 Passkeys | Registration/login/removal parity; RP-ID binding | `npm run acceptance` (browser) |
 | M13 Retire Node | Fallback to `app-rs`; Node removed; `src/` deleted; generated contract checked in | `npm run check && npm run acceptance`; `smoke:container`, `smoke:compose`, `smoke:release` |

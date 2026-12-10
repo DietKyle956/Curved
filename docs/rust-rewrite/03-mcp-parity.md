@@ -4,7 +4,7 @@ Status: implemented (B6 landed). `curved mcp` is the Rust stdio MCP server:
 wire-compatible with the former TypeScript implementation, serving the twelve
 tools over stdio from the single `curved` binary with the same environment
 contract. The React SPA and HTTP API are untouched by this phase. The Node
-adapter (`src/adapters/mcp/`, `src/composition/mcp.ts`, `npm run mcp`) survives
+adapter (`src/adapters/mcp/`, `src/composition/mcp.ts`, the pre-port Node MCP adapter command) survives
 only as the legacy parity oracle until CRV-50 retires Node.
 
 Evidence: `src/adapters/mcp/{tools,server}.ts`, `src/composition/mcp.ts`,
@@ -18,15 +18,15 @@ client.
 | Item | Contract | Evidence |
 |---|---|---|
 | Count | Exactly 12 tools, no `move_feature` or `move_issue` | `AGENTS.md:54`, `docs/clients.md:121`, `test/mcp.test.ts:20-33`, `scripts/acceptance.mjs:40-53` |
-| Names and order | `add_relation`, `claim_next`, `comment`, `create_feature`, `create_issue`, `get_issue`, `list_features`, `list_ready`, `mark_blocked`, `release_claim`, `remove_relation`, `submit_for_review` | `src/adapters/mcp/server.ts:60-185` |
+| Names and order | `add_relation`, `claim_next`, `comment`, `create_feature`, `create_issue`, `get_issue`, `list_features`, `list_ready`, `mark_blocked`, `release_claim`, `remove_relation`, `submit_for_review` | the retired Node MCP server module (lines 60-185) |
 | Success | One text block, `JSON.stringify(payload, null, 2)`, no `isError`; error text `Input validation error: Invalid arguments for tool <name>: ...` for bad input | `src/adapters/mcp/tools.ts:124-149`, `test/mcp.test.ts:186-189`, `:1221-1239` |
 | Service error | One text block `<code>: <message>` and `isError:true` | `src/adapters/mcp/tools.ts:130-137`, `docs/clients.md:131-135` |
 | Unknown tool | JSON-RPC `-32602`, `Tool <name> not found`; not a tool result | observed probe |
-| Identity | `CURVED_AGENT_TOKEN` string read once at startup; the agent row is looked up on every call; actor is `agent` | `src/composition/mcp.ts:12,19`, `src/adapters/mcp/server.ts:43-52`, `src/adapters/mcp/tools.ts:152-263` |
+| Identity | `CURVED_AGENT_TOKEN` string read once at startup; the agent row is looked up on every call; actor is `agent` | `src/composition/mcp.ts:12,19`, the retired Node MCP server module (lines 43-52), `src/adapters/mcp/tools.ts:152-263` |
 | Transport | Direct Postgres via `DATABASE_URL`; stdout is protocol-only NDJSON, stderr for diagnostics | `docs/clients.md:47-56`, `test/mcp.test.ts:435-444` |
 
 ## 1. Transport contract
-The reference entry point was `npm run mcp` = `node src/composition/mcp.ts`
+The reference entry point was the pre-port Node MCP adapter command, which launched the retired TypeScript server module
 (`package.json:49-50`); the implementation is the single `curved` binary's `mcp` subcommand (one of the
 six reserved words `serve`, `migrate`, `mcp`, `healthcheck`, `version`, `hmac`), with the same
 environment contract, installed as `curved mcp`. There is no separate `curved-mcp` executable;
@@ -72,7 +72,7 @@ Undefined SDK fields (`annotations`, `outputSchema`, `icons`, `execution`,
 | Blank token | `not_authenticated: no agent token: set CURVED_AGENT_TOKEN to a token created with "curved agent add <name>"` |
 | Unknown token | `not_authenticated: agent token is not valid` |
 
-Sources: `src/adapters/mcp/server.ts:43-52`, `src/application/agents.ts:25-35`.
+Sources: the retired Node MCP server module (lines 43-52), `src/application/agents.ts:25-35`.
 The token **string** is read once at startup (`src/composition/mcp.ts:12,19` ->
 `src/composition/config.ts:136`); only the agent row lookup (`authenticateAgent` ->
 `findByTokenHash`) runs on every call, so deleting the agent row starts failing calls. Do not

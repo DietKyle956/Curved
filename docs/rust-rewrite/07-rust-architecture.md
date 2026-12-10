@@ -151,7 +151,7 @@ than the TS peer-adapter rule.
 | TS file | Rust home |
 |---|---|
 | `composition/config.ts` | `curved-composition::config` |
-| `composition/server.ts` | `curved-composition::serve` + `curved/src/main.rs` |
+| the retired TypeScript server module | `curved-composition::serve` + `curved/src/main.rs` |
 | `composition/cli.ts` | `curved-composition::cli` + `curved-cli::run` |
 | `composition/mcp.ts` | `curved-composition::mcp` |
 | `composition/migrate.ts` | `curved-composition::migrate` |
@@ -242,7 +242,7 @@ cookies, signatures, bodies, or passkeys. `RUST_LOG` defaults to `info` for
 
 `serve` uses one `CancellationToken`: on SIGINT/SIGTERM close the hub, cancel
 the token, await `axum::serve` with graceful shutdown (10s bound), then close the
-pool, matching `src/composition/server.ts:47-75`. SSE streams select on the
+pool, matching the retired TypeScript server module `:47-75`. SSE streams select on the
 token and end. `mcp` closes on stdin EOF or signal, then the pool; `cli` closes
 its one pool per invocation. The hub owns one LISTEN task; a lagging SSE consumer
 drops frames with a warning rather than blocking publishers.

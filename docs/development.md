@@ -60,7 +60,8 @@
 - `npm run smoke:backup` - backup gate: drives `deploy/backup.sh` and
   `deploy/restore.sh` against stub binaries, with no Docker, database, or
   network. See [Backups and restore](operations.md#backups-and-restore).
-- `npm test` - tests run against the isolated `curved_test` database.
+- `npm test` - the web and repository checks, with no database. `npm run
+  parity`, below, is the database-backed gate.
 - `npm run parity` - replay every frozen golden through the Rust binary. This
   is the CI gate; it never rewrites a file. See [Parity harness](parity.md).
 - `npm run parity:generate` - regenerate the MCP and HTTP goldens
