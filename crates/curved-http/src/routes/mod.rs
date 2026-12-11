@@ -19,13 +19,29 @@ pub mod session;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method};
 use curved_application::AppResult;
-use curved_application::ports::Store;
+use curved_application::ports::{Store, WebAuthnConfig};
 use percent_encoding::percent_decode_str;
+use serde::Serialize;
 use std::sync::Mutex;
 use tokio::sync::OnceCell;
 
 use crate::app::AppState;
 use crate::auth::{self, AuthContext};
+
+/// The human actor echoed by both session-establishing responses
+/// (`POST /api/session` and `POST /api/session/passkey`).
+#[derive(Serialize)]
+pub(crate) struct SessionBody {
+    pub(crate) actor: ActorBody,
+}
+
+/// The serialized actor shape: `{"type":"human","name":null}`.
+#[derive(Serialize)]
+pub(crate) struct ActorBody {
+    #[serde(rename = "type")]
+    pub(crate) kind: &'static str,
+    pub(crate) name: Option<String>,
+}
 
 /// Everything a route needs from one request. The dispatcher builds it
 /// after splitting the raw path; it borrows the request parts for the branch
@@ -91,6 +107,11 @@ impl<'a> RequestContext<'a> {
     /// The configured UI token, compared against a login body's `token`.
     pub fn ui_token(&self) -> &str {
         self.state.ui_token.as_str()
+    }
+
+    /// The resolved WebAuthn RP ID and origins every ceremony validates with.
+    pub fn webauthn(&self) -> &WebAuthnConfig {
+        &self.state.webauthn
     }
 
     /// Whether the session cookie carries `Secure`.

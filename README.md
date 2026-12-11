@@ -93,9 +93,9 @@ Full rules: [docs/workflow.md](docs/workflow.md).
 Three branch kinds, one direction of travel:
 
 - `main`: released history. Only a human merges the promotion PR here, and a
-  promotion merge to `main` runs `Verify` and then deploys.
+  promotion merge to `main` runs the required checks and then deploys.
 - `working`: the integration branch. Feature pull requests target it and
-  auto-merge once the required `Verify` check passes.
+  auto-merge once the required `Verify`, `Parity`, and `Rust` checks pass.
 - `<KEY>-<slug>`: one branch per Curved issue, cut from `working` with
   `curved git-branch <KEY>`. `Auto-merge to working` deletes it after merge.
 
@@ -103,44 +103,56 @@ Three branch kinds, one direction of travel:
 main                  released history, human-approved merges only
   ^
   |  promotion PR (a human merges after review)
-working               integration branch, Verify-gated
+working               integration branch, Verify/Parity/Rust-gated
   ^
-  |  feature PR (auto-merged when Verify is green)
+  |  feature PR (auto-merged when the required checks are green)
 <KEY>-<slug>          one branch per Curved issue
 ```
 
 ## How it works
 
-During the Rust transition the stack runs two backend processes over Postgres
-18 behind Caddy: the Node 26 `app` serving the JSON API, the SPA, the SSE stream,
-and the GitHub webhook, and the Rust `app-rs` running `/curved serve` with a
-healthcheck and no public route yet. The tree is layered: `src/domain/` holds
-pure rules, `src/application/` the SQL-free use cases and their ports,
-`src/adapters/` the HTTP, MCP, Postgres, and static boundaries, and
-`src/composition/` the entry points. Imports point inward, and `npm run check`
-fails when one does not. [ARCH.md](ARCH.md) is the contract.
+One Rust binary serves every surface. `/curved serve` is the whole web
+application: the `/api` routes, the SPA shell and static assets, `GET
+/api/events` (server-sent events, flushed unbuffered), the passkey routes, and
+`POST /webhooks/github`. Caddy terminates TLS and proxies all traffic to that
+one `app` service. Release builds embed `web/dist` in the binary, so the image
+carries no Node runtime, no `src/`, and no `node_modules`; a Node builder stage
+compiles the SPA only.
 
-The CLI is the Rust `curved` binary, built from the workspace under `crates/`
-with `cargo build --workspace --release --locked` and found at
-`target/release/curved`. It talks to Postgres directly; MCP, the public HTTP
-routes, and the SPA stay on Node for now, with the Rust server running beside it
-for the B0 healthcheck and the routes that follow.
+The code is a Rust workspace under `crates/` plus the web tree under `web/src/`.
+The workspace layers one way: `curved-domain` holds pure rules,
+`curved-application` the SQL-free use cases and their ports,
+`curved-postgres`, `curved-crypto`, `curved-github`, and `curved-webauthn` the
+outbound boundaries, `curved-http`, `curved-mcp`, and `curved-cli` the inbound
+adapters, and `curved-composition` plus the `curved` binary the composition
+roots. `cargo xtask arch` enforces the crate dependency direction;
+`cargo xtask contract` regenerates the SPA's shared contract module from
+`curved-domain`, and `cargo xtask contract --check` fails on drift.
+[ARCH.md](ARCH.md) is the contract.
+
+The CLI is that same `curved` binary, built with `npm run build:web` and then
+`cargo build --workspace --release --locked` (the release build embeds
+`web/dist`) and found at `target/release/curved`. It talks to Postgres directly,
+and `curved mcp` serves the MCP tools over stdio natively. `curved version`
+prints the package version plus the git revision embedded at build time
+(`0.1.0+<sha>`); `curved hmac` signs a body with `GITHUB_WEBHOOK_SECRET` for
+webhook checks.
 
 ## Quick start
 
 ```sh
 npm install
-cargo build --workspace --release --locked   # the Rust CLI
+npm run build:web                            # web/dist, embedded by the release binary
+cargo build --workspace --release --locked   # the Rust binary
 npm run db      # start Postgres and apply migrations
-npm run build
 export CURVED_UI_TOKEN=dev-secret
-npm start
+target/release/curved serve
 ```
 
 Open <http://127.0.0.1:4747>; the first run creates a project. Sign in with a
 passkey (add it from the UI-token form) or with the token. For client work run
-`npm run dev` beside `npm start`, which puts Vite on 5173 and proxies `/api` to
-4747. The CLI is `target/release/curved`; add it to `PATH` or run it by path.
+`npm run dev` in another terminal, which puts Vite on 5173 and proxies `/api`
+to 4747. The CLI is `target/release/curved`; add it to `PATH` or run it by path.
 
 Checks: `npm test`, `npm run check`, `./scripts/init.sh`. The end-to-end gate is
 `npm run acceptance`, documented in
@@ -148,9 +160,10 @@ Checks: `npm test`, `npm run check`, `./scripts/init.sh`. The end-to-end gate is
 
 ## Deploy
 
-The production stack lives in `deploy/`: Postgres, the app image served by both
-the Node `app` and the Rust `app-rs`, and Caddy for TLS, the HTTP-to-HTTPS
-redirect, HSTS, compression, and unbuffered SSE.
+The production stack lives in `deploy/`: Postgres, one `app` service running
+`/curved serve`, and Caddy for TLS, the HTTP-to-HTTPS redirect, HSTS,
+compression, and unbuffered SSE. The release embeds the deployed git commit in
+the binary, so `curved version` identifies the running build.
 
 ```sh
 cp deploy/.env.example deploy/.env
@@ -158,7 +171,7 @@ chmod 600 deploy/.env   # fill in the secrets
 docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
-A promotion merge to `main` runs `Verify` and then deploys through
+A promotion merge to `main` runs the required checks and then deploys through
 `deploy/release.sh`. Host provisioning, backups, releases, and rollback are in
 [docs/operations.md](docs/operations.md) and
 [deploy/provisioning.md](deploy/provisioning.md).
@@ -194,7 +207,7 @@ The same loop is available over MCP over stdio and over the HTTP API:
 | [docs/clients.md](docs/clients.md) | The web client, the MCP server, and the agent skills |
 | [docs/operations.md](docs/operations.md) | Image, Compose stack, host provisioning, backups, releases, CI |
 | [docs/development.md](docs/development.md) | Local commands and the acceptance gate |
-| [docs/parity.md](docs/parity.md) | The frozen-oracle parity harness for the Rust port |
+| [docs/parity.md](docs/parity.md) | The frozen-golden parity harness replayed against the Rust binary |
 | [ARCH.md](ARCH.md) | Architecture contract and the dependency rule |
 | [AGENTS.md](AGENTS.md) | Agent working agreement |
 | [initial_idea.md](initial_idea.md) | Product intent |

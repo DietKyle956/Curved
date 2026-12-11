@@ -9,10 +9,10 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use curved_testing::TestDb;
 use serde_json::{Value, json};
@@ -59,6 +59,9 @@ pub async fn fresh_db(label: &str) -> TestDb {
 pub struct ServerOptions {
     pub ui_token: String,
     pub cookie_secure: Option<String>,
+    pub webhook_secret: Option<String>,
+    /// Directory the SPA is served from; `CURVED_WEB_DIST` when set.
+    pub web_dist: Option<PathBuf>,
 }
 
 impl Default for ServerOptions {
@@ -66,6 +69,8 @@ impl Default for ServerOptions {
         Self {
             ui_token: UI_TOKEN.to_owned(),
             cookie_secure: None,
+            webhook_secret: None,
+            web_dist: None,
         }
     }
 }
@@ -100,6 +105,12 @@ impl Server {
             .stderr(Stdio::piped());
         if let Some(value) = &options.cookie_secure {
             command.env("COOKIE_SECURE", value);
+        }
+        if let Some(value) = &options.webhook_secret {
+            command.env("GITHUB_WEBHOOK_SECRET", value);
+        }
+        if let Some(value) = &options.web_dist {
+            command.env("CURVED_WEB_DIST", value);
         }
         let mut child = command.spawn().expect("spawn curved serve");
 
@@ -153,6 +164,29 @@ impl Server {
         body: Option<&[u8]>,
     ) -> HttpResponse {
         request_at(self.port, method, path, headers, body)
+    }
+
+    /// Sends `SIGTERM` to the child, the signal a deployment stop delivers.
+    pub fn terminate(&self) {
+        let status = Command::new("kill")
+            .arg("-TERM")
+            .arg(self.child.id().to_string())
+            .status()
+            .expect("run kill");
+        assert!(status.success(), "kill -TERM failed: {status}");
+    }
+
+    /// Waits up to `timeout` for the child to exit; `None` if it is still
+    /// running.
+    pub fn wait_for_exit(&mut self, timeout: Duration) -> Option<ExitStatus> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.child.try_wait().expect("poll the serve child") {
+                Some(status) => return Some(status),
+                None if Instant::now() >= deadline => return None,
+                None => thread::sleep(Duration::from_millis(25)),
+            }
+        }
     }
 }
 

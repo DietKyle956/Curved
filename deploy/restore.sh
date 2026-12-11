@@ -5,10 +5,10 @@
 # Caddy restore overwrites the archived volumes. Nothing runs until --yes is
 # given and every artifact passes the set's SHA256SUMS.
 #
-# Postgres restores into POSTGRES_DB stop both app services first and leave
-# them stopped, so the restored data is verified before anything serves from
-# it. Passing --database NAME restores into a separate database as a drill;
-# the app services keep running and the target database is created when absent.
+# Postgres restores into POSTGRES_DB stop the app service first and leave it
+# stopped, so the restored data is verified before anything serves from it.
+# Passing --database NAME restores into a separate database as a drill; the app
+# service keeps running and the target database is created when absent.
 #
 # Usage:
 #   deploy/restore.sh postgres <backup-set-dir> [--database NAME] [--yes]
@@ -51,14 +51,13 @@ Both modes refuse to run without --yes and exit 2 instead.
 
 Postgres:
   The dump is replayed into POSTGRES_DB with pg_restore --clean --if-exists,
-  which replaces the current schema and data. Both app services (app and
-  app-rs) are stopped first and are never started again by this script.
-  Restore service yourself with ./deploy/release.sh rollback <tag> (or bring
-  the app services up with the image that matches this backup) once the data
-  is verified.
+  which replaces the current schema and data. The app service (app) is stopped
+  first and is never started again by this script. Restore service yourself
+  with ./deploy/release.sh rollback <tag> (or bring the app service up with
+  the image that matches this backup) once the data is verified.
 
-  --database NAME restores into a separate database instead. The app services
-  are left running and NAME is created when it does not exist. Use this to
+  --database NAME restores into a separate database instead. The app service
+  is left running and NAME is created when it does not exist. Use this to
   drill a restore and drop the database afterwards.
 
 Caddy:
@@ -245,11 +244,11 @@ restore_postgres() {
   fi
 
   if [ "$target" = "$POSTGRES_DB" ]; then
-    info "stopping the app services; this restore targets the production database"
-    "${COMPOSE[@]}" stop app app-rs || fail "could not stop the app containers"
-    info "app and app-rs are stopped and will stay stopped"
+    info "stopping the app service; this restore targets the production database"
+    "${COMPOSE[@]}" stop app || fail "could not stop the app container"
+    info "app is stopped and will stay stopped"
   else
-    info "restoring into the separate database $target; the app services keep running"
+    info "restoring into the separate database $target; the app service keeps running"
   fi
 
   exists=$("${COMPOSE[@]}" exec -T db psql -U "$POSTGRES_USER" -d postgres \
@@ -274,7 +273,7 @@ restore_postgres() {
   if [ "$target" = "$POSTGRES_DB" ]; then
     tag=$(grep -m 1 '^tag=' "$BACKUP_SET/manifest.txt" 2>/dev/null | cut -d= -f2- || true)
     [ -n "$tag" ] || tag="<tag>"
-    info "the app services stayed stopped; bring them back with ./deploy/release.sh rollback $tag (or up) using the image that matches this backup"
+    info "the app service stayed stopped; bring it back with ./deploy/release.sh rollback $tag (or up) using the image that matches this backup"
   else
     info "this was a drill; drop the restored database with: ${COMPOSE[*]} exec -T db dropdb -U '$POSTGRES_USER' '$target'"
   fi

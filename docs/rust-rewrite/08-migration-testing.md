@@ -30,7 +30,7 @@ Every merged milestone leaves `main` releasable. Three rules make that true:
 
 | Item | Before | After Phase A |
 |---|---|---|
-| Command resolution | `npm run cli` / `node src/composition/cli.ts` (`package.json:29`) | one `curved` binary; `package.json` `cli` deleted |
+| Command resolution | `npm run cli` / the retired TypeScript CLI module (`package.json:29`) | one `curved` binary; `package.json` `cli` deleted |
 | CLI code | `src/adapters/cli/`, `src/composition/cli.ts` | `curved-cli` + composition; TypeScript CLI files deleted |
 | Server, MCP | Node | unchanged Node |
 | Migrations | Node runner (deleted with B0) | local gates and deployment run `curved migrate`; B0's image carries `/curved` |
@@ -47,11 +47,12 @@ reserved subcommands: `serve`, `migrate`, `mcp`, `healthcheck`, `version`, and
 `CURVED_CLI_BIN` (`01-cli-parity.md`).
 
 On a clean machine install the binary as `curved`. On this workstation
-`~/.local/bin/curved:189-194` is a tunnel/env wrapper that currently execs
-`node "$CURVED_CHECKOUT/src/composition/{mcp,cli}.ts"`; do not overwrite it. Point
-its CLI branch at the checkout binary (`target/release/curved` or an installed
-`curved-bin`) in Phase A, leave its `mcp` branch on Node until B6, then switch it
-with `curved mcp`. [Observed on this workstation.] The B0 image carries `/curved` at its root, so host token minting is
+`~/.local/bin/curved:189-194` is a tunnel/env wrapper; it now execs the Rust
+binary for both branches (the MCP branch runs `curved mcp`), so do not overwrite
+it. Pointing the CLI branch at the checkout binary
+(`target/release/curved` or an installed `curved-bin`) was the Phase A step, and
+B6 switched the `mcp` branch from Node to `curved mcp`. [Observed on this
+workstation.] The B0 image carries `/curved` at its root, so host token minting is
 `docker compose run --rm --no-deps -T app /curved agent add <name>` as in
 `06-operations.md`; the workstation binary path remains an alternative for
 operators without the image.
@@ -223,10 +224,10 @@ which route failed.
 | B3 | Project/feature writes | `POST/PATCH/DELETE /projects...`, feature create/move | `test/projects.test.ts:43-446`, `test/http.test.ts:330-597`, `test/feature-http.test.ts:143-327` | projects, issues, events, labels, relations, features; purge setting | delete cascade + key reuse; human-only moves; `issue_events` append-only |
 | B4 | Issue writes I | `POST/PATCH /issues`, labels, unblock | `test/issues.test.ts`, `test/labels.test.ts`, `test/specs.test.ts` | issues, issue_events, labels, issue_labels | spec creation/PATCH rules; PATCH rejects `project`; label replacement |
 | B5 | Agent flow | transition, comments, relations, block, release, claims | `test/transitions.test.ts`, `test/comments.test.ts`, `test/relations.test.ts`, `test/blocking.test.ts`, `test/agents.test.ts:360-414` | issues, issue_events, issue_relations, agents | actor matrix; `agent_busy`; idempotent relations; 50-run claim race |
-| B6 | MCP stdio | `curved mcp`, 12 tools; wrapper `mcp` branch switches | `test/mcp.test.ts`, core suites | agents, projects, issues, events, relations, features | NDJSON transcript identical; token errors exact |
-| B7 | Webhook | `POST /webhooks/github` | `test/github.test.ts:211+` | issues, issue_events | raw-body HMAC, replay ignored, `git` actor, 503 without secret |
-| B8 | SSE | `GET /api/events` | `test/sse.test.ts`, `test/event-hub.test.ts` | `LISTEN issues_changed`, triggers | cookie-only; ready/ping; reconnect across a Caddy reload |
-| B9 | Static | non-API GET/HEAD | `test/http.test.ts:1670-1716` | `web/dist` | byte-identical assets, cache headers, 503, traversal |
+| B6 | MCP stdio | `curved mcp`, 12 tools; wrapper `mcp` branch switches | `test/mcp.test.ts`, core suites | agents, projects, issues, events, relations, features | Landed: NDJSON transcript identical; Rust-recorded golden frozen; token errors exact; Node adapter is oracle-only until CRV-50 |
+| B7 | Webhook | `POST /webhooks/github` | `test/github.test.ts:211+` | issues, issue_events | Landed: exact-path `POST` only (404 otherwise, before the secret), `503 webhook_not_configured` without a secret and before the body, 1 MiB cap, HMAC over the UTF-8 re-encoding with constant-time compare, replay ignored, `git` actor; Caddy matcher defaults to `app-rs` with `WEBHOOK_UPSTREAM=app:4747` rollback |
+| B8 | SSE | `GET /api/events` | `test/sse.test.ts`, `test/event-hub.test.ts` | `LISTEN issues_changed`, triggers | Landed: cookie-only (bearer-only `401 not_authenticated` JSON), exact `text/event-stream; charset=utf-8`, `no-cache, no-transform`, `x-accel-buffering: no` headers with no retry, replay, or content-length, first frame `event: ready\ndata: {}\n\n`, one `event: issues_changed\ndata: <projectId>\n\n` per notification, a ping one interval after ready then every 25 s, one lazy `LISTEN` client per process, unsubscribe on disconnect, fresh `ready` after reconnect; Caddy `@events` matcher defaults to `app-rs` with `EVENTS_UPSTREAM=app:4747` rollback |
+| B9 | Static | non-API GET/HEAD | `test/http.test.ts:1670-1716` | `web/dist` | Landed: native handler in `crates/curved-http/src/spa.rs` (decode failure/NUL/backslash/dot segment -> plain-text 404, index fallback, exact MIME/cache/content-length, `503` with `no-store`, HEAD without a body); release builds embed `web/dist` via `crates/curved-http/build.rs`, debug builds and `CURVED_WEB_DIST` read a directory; `crates/curved/tests/http_static.rs`, the Rust static replay in `test/parity/http-edge.test.ts`, the acceptance/browser static assertions, and container smoke prove byte identity; Caddy `@static` matcher defaults to `app-rs` with `STATIC_UPSTREAM=app:4747` rollback |
 | B10 | Passkeys | `/api/passkeys*`, `/api/session/passkey*` | `test/passkeys.test.ts` | passkey_credentials, webauthn_challenges, auth_sessions | full browser registration + login; RP-ID binding |
 | B11 | Retire Node | fallback to `app-rs`, delete Node service, rename `app-rs` to `app` | remaining Node suites already mapped | none | `src/` deleted; generated contract checked in |
 
@@ -263,8 +264,8 @@ invariants are the product (`ARCH.md:602`).
 | CLI `--json` | same | recursively canonical JSON + exit code | key order is not contract |
 | HTTP | request list in order | status, selected headers, canonical JSON body, final DB digest | SPA calls `JSON.parse` (`web/src/adapters/api-client.ts:62`) |
 | Errors | same corpus | exact `{error:{code,message}}` and status | SPA reads code/message (`api-client.ts:74-78`); tests assert messages |
-| MCP | NDJSON JSON-RPC | canonical JSON, normalized ids, `tools/list` schema | stdio transcript is the agent contract |
-| SSE | one stream per owner | event name sequence, `data` bytes, 1 s change bound (`scripts/acceptance.mjs:59`), 25 s ping (`src/adapters/sse/stream.ts:4`) | timings are assertions, not bytes |
+| MCP | NDJSON JSON-RPC, Rust `curved mcp` | canonical JSON, normalized ids, `tools/list` schema; frozen Rust-recorded transcript | stdio transcript is the agent contract |
+| SSE | one stream per owner | cookie-only 401s, non-GET and trailing-slash 404s, the exact three stream headers, the `ready` frame, and one `issues_changed` frame with the bare project id (`test/parity/http-sse.test.ts`); no ping and no replay | `npm run parity` compares bytes and frames, not timing; Rust unit tests pin the 25 s ping (`crates/curved-http/src/sse.rs`) and `npm run smoke:compose` the flip |
 | Static | `web/dist` files | SHA-256 of bytes + `content-type` + `cache-control` | assets are immutable (`src/adapters/static/spa.ts:25-29`) |
 | Browser | `scripts/acceptance-browser.mjs` | PASS lines and DOM assertions at 390x844 | driver unchanged; only base URL moves |
 
@@ -355,8 +356,8 @@ failure blocks the slice even if the HTTP differential is green.
 ### 3.7 Proposed commands
 
 ```sh
-npm run parity:generate        # record golden files from the Node stack (transition only)
-npm run parity                 # replay golden CLI + HTTP + MCP against Rust
+npm run parity:generate        # record the MCP golden from Rust, the HTTP golden from Node (transition only)
+npm run parity                 # replay golden CLI + MCP + HTTP against Rust
 npm run parity:live            # live dual-database differential
 npm run acceptance -- --skip-browser
 npm run acceptance              # browser included, mixed stack
@@ -472,7 +473,7 @@ database leg calls `curved migrate` (`:3212`); and the browser base URL becomes
 Caddy's port. The throwaway-database guard, digest capture, shutdown order,
 palette seed, webhook leg, and browser invocation stay as they are. The
 server-ready contract is the exact line
-`curved listening on http://127.0.0.1:<port>` (`src/composition/server.ts:39`);
+`curved listening on http://127.0.0.1:<port>` (retired TypeScript server module `:39`);
 both servers must print their own line, and a test asserts it.
 
 | Artifact | Phase | Fate | Required change / reason |
@@ -534,13 +535,13 @@ should only need verification, not edits.
 | Data loss on project delete or restore | L | H | Pre-deploy backup always runs before build; transaction-local `curved.purge_issue_history` only; a production restore stops both writers; no destructive migration in the same release | `test/projects.test.ts:326-446`, `migrations/0010_project_delete.sql:55-77` |
 | Divergent status/spec/actor validation | H | H | Port every edge case; differential corpus; DB constraints stay; one owner per route; delete Node only after parity | `test/transitions.test.ts`, `test/specs.test.ts`, `AGENTS.md:12-41` |
 | Auth/cookie regression | M | H | Cookie attribute parity; invalid bearer wins over cookie; session hash/expiry exact; both apps read `auth_sessions` | `test/http.test.ts:182-330`, `src/application/sessions.ts:4`, `auth.ts:33-56` |
-| WebAuthn parity | H | H | `webauthn-rs` behind the port (`07`); replay recorded browser bytes; single-use challenges and RP-ID binding; keep B10 last | `test/passkeys.test.ts:165+` |
-| SSE split/reconnect | M | M | One owner at a time; both processes LISTEN the same channel; `ready` after subscribe; 25 s ping; reconnect test across a Caddy reload | `test/sse.test.ts:246-348`, `event-hub.ts:129`, `web/src/adapters/realtime.ts:50-61` |
+| WebAuthn parity | H | H | Stateless `curved-webauthn::Engine` behind the port (`07`); replay recorded browser bytes; single-use challenges and RP-ID binding; keep B10 last. `webauthn-rs` 0.5 was rejected: it requires a `Uuid` user id (changing the frozen `user.id` `Y3VydmVkLWh1bWFu`), hardcodes `requireResidentKey(false)`, and its ceremony state cannot fit the frozen 1024-char challenge column; the engine reproduces the option JSON and verifies Ed25519/ES256/RS256/ML-DSA-44 | `test/passkeys.test.ts:165+` |
+| SSE split/reconnect | M | M | One owner at a time; both processes LISTEN the same channel; `ready` after subscribe; 25 s ping pinned by Rust unit tests; a fresh connection through the flipped `EVENTS_UPSTREAM` owner gets a fresh `ready` in `npm run smoke:compose` | `test/sse.test.ts:246-348`, `event-hub.ts:129`, `crates/curved-http/src/sse.rs`, `scripts/compose-smoke.sh`, `web/src/adapters/realtime.ts:50-61` |
 | Static caching/MIME drift | M | M | SHA-256 assets; exact headers; traversal and 503 cases; Caddy compression unchanged | `test/http.test.ts:1670-1716`, `src/adapters/static/spa.ts:25-100` |
 | Claim race | M | H | Same `FOR UPDATE SKIP LOCKED` shape; partial unique index; 50-run multi-agent differential; assert invariants | `migrations/0013_claim_per_project.sql`, `test/agents.test.ts:360-414` |
 | Webhook HMAC/raw body | L | H | HMAC over raw bytes before parsing; constant-time compare; 1 MiB cap; replay ignored | `src/adapters/github/signature.ts:6-18`, `test/github.test.ts:211+` |
 | Schema drift/two runners | M | H | One runner per environment; same lock/ledger/output; schema-dump conformance recorded before B0; expand/contract only | `crates/curved-postgres/src/migrate.rs`, `crates/curved-testing/tests/migrate.rs` |
-| Dual-writer window (Phase A → B6) | H | M | HTTP writes stay Node until their slice; CLI/MCP unify at B6; no schema change in the window; parity corpus and DB constraints are the guard | section 1.3, `test/issues.test.ts:205` |
+| Dual-writer window (Phase A → B6) | H | M | HTTP writes stayed Node until their slice; the CLI unified in Phase A and MCP at B6; no schema change in the window; parity corpus and DB constraints were the guard | section 1.3, `test/issues.test.ts:205` |
 | Caddy matcher mistake or unknown-path 404 | M | H | Matchers most-specific first; one snippet; unknown `/api` stays 404 from the default owner; owner-log assertion per slice | `02-http-parity.md` §12, section 2.2 |
 | `deploy/routes.caddy` rollback not covered by tag rollback | M | H | Revert `deploy/routes.caddy` explicitly and `caddy reload`; rehearse before each slice; `release.sh` reloads after `up` | `06-operations.md` §6.2 |
 | JSON/date serialization drift | M | M | Exact ISO-8601 milliseconds, date-only fields, null vs absent; canonical JSON diff; literal messages | section 3.3 |
@@ -561,10 +562,10 @@ should only need verification, not edits.
 | M5 Session | Session create/delete native; cookie parity | `npm run parity -- --slice session` |
 | M6 Writes | Project/feature and issue writes native | `npm run parity -- --slice writes`; invariants suites |
 | M7 Agent flow | Transition, comments, relations, block/release, claims native; race corpus green | `npm run parity -- --slice agent --race 50` |
-| M8 MCP | 12 tools; transcripts identical; wrapper `mcp` switched | `npm run parity -- --slice mcp`; acceptance |
-| M9 Webhook | Signed/unsigned/replay/merged parity | `npm run parity -- --slice webhook`; `npm run smoke:webhook` |
-| M10 SSE | `ready`/`issues_changed`/ping parity; reconnect across reload | `npm run parity -- --slice sse`; `npm run smoke:compose` |
-| M11 Static | Assets byte-identical; cache/503/traversal parity | `npm run parity -- --slice static`; browser gate |
+| M8 MCP | Done (B6): 12 tools native; Rust-recorded transcript frozen; wrapper `mcp` switched | `npm run parity -- --slice mcp`; acceptance |
+| M9 Webhook | Done (B7): `curved serve` owns `POST /webhooks/github`; signed/unsigned/replay/merged parity; Node fallback proves via `--webhook-node` and `WEBHOOK_UPSTREAM=app:4747` | `npm run parity -- --slice webhook`; `npm run smoke:webhook` |
+| M10 SSE | Done (B8): `curved serve` owns `GET /api/events`; the SSE differential (`test/parity/http-sse.test.ts`) compares the cookie-only 401s, the exact three stream headers, the `ready` frame, and one `issues_changed` frame with the bare project id across Node and Rust, and deliberately does not wait 25 s for a ping and has no replay; ping timing (first ping one full interval after `ready`, then every 25 s) is pinned by the `SSE_PING_INTERVAL` constant and Rust unit tests with paused time (`crates/curved-http/src/sse.rs`); reconnect across a Caddy flip gets a fresh `ready` in the compose-smoke `EVENTS_UPSTREAM` flip leg; Node fallback proves via the Node-events fallback flag and `EVENTS_UPSTREAM=app:4747` | `npm run parity` (differential); `cargo test -p curved-http` (ping timing); `npm run smoke:compose` (flip/reconnect and frames) |
+| M11 Static | Done (B9): assets byte-identical; cache, 503, HEAD, and traversal parity; release embed proven by the release-only static test and container smoke | `npm run parity` (static replay); `cargo test -p curved --release --test http_static -- --test-threads=1`; `npm run acceptance` (browser); `npm run smoke:container`; `npm run smoke:compose` |
 | M12 Passkeys | Registration/login/removal parity; RP-ID binding | `npm run acceptance` (browser) |
 | M13 Retire Node | Fallback to `app-rs`; Node removed; `src/` deleted; generated contract checked in | `npm run check && npm run acceptance`; `smoke:container`, `smoke:compose`, `smoke:release` |
 | M14 Documentation | `AGENTS.md`, `ARCH.md`, `docs/api.md`, `docs/development.md`, `docs/cli.md`, `docs/operations.md`, `deploy/provisioning.md`, `skills/curved-cli/SKILL.md`, and `README.md` updated; `skills/curved-api/SKILL.md` verified; no stale Node commands | `npm run check:docs`; repository grep for `src/composition` and `npm run migrate` |
@@ -575,9 +576,10 @@ the deployed database, so local code and the deployed commit stay identical
 
 ## 8. Open questions
 
-1. **Passkeys.** `07` selects `webauthn-rs`; confirm it reproduces
-   `@simplewebauthn` v14 option/response JSON and recorded browser bytes. Decision
-   due at B10.
+1. **Passkeys.** Decided at B10: `07`'s stateless `curved-webauthn::Engine`
+   reproduces `@simplewebauthn` v14 option/response JSON and replays the
+   recorded browser bytes; `webauthn-rs` 0.5 was rejected (see the WebAuthn
+   risk row in section 6).
 2. **Caddy in acceptance (decided before B0).** The mixed stack uses the pinned
    `caddy:2.10-alpine` Docker image over `--network host` with a plain
    `http://localhost:<port>` site (`auto_https off`, no TLS) that imports the
@@ -585,9 +587,9 @@ the deployed database, so local code and the deployed commit stay identical
    acceptance Postgres, so there is no host `CADDY_BIN` and no second edge
    version to maintain. Browser TLS stays covered by compose smoke and
    `verify-host`.
-3. **MCP timing.** This plan moves MCP after the agent flow (B6). If Phase A
-   overruns, moving it earlier is acceptable only when its transcript parity is
-   already green; it must not remain Node past B6.
+3. **MCP timing.** This plan moved MCP after the agent flow (B6). Landed there:
+   `curved mcp` is native and its frozen transcript is Rust-recorded; the Node
+   adapter remains only as the parity oracle until CRV-50.
 4. **B0/B-final rollback drill.** Confirm rebuilding the previous dual-service
    commit is acceptable operationally; otherwise schedule those two releases for
    a maintenance window.

@@ -4,8 +4,8 @@ Every operation Curved exposes, mapped across the three client surfaces: the
 local CLI, the stdio MCP server, and the HTTP API. The first column of each
 table is machine-checked against its source of truth by
 `test/capability-matrix.test.ts`: the frozen CLI catalog in
-`test/parity/golden/cli.json`, the `registerTool` calls in
-`src/adapters/mcp/server.ts`, and the route table in `docs/api.md`. Adding,
+`test/parity/golden/cli.json`, the tool registrations in
+`crates/curved-mcp/src/server.rs`, and the route table in `docs/api.md`. Adding,
 removing, or renaming an operation without updating this file fails the test.
 
 The actor marks name the lane an operation serves. CLI commands default to the
@@ -85,13 +85,13 @@ CLI and HTTP API.
 | `GET /api/me` | H+A | Returns the caller's `{ actor }`. | - | - |
 | `POST /api/session` | Session | Exchanges the UI token in the body for a session cookie and returns `{ actor }`. | - | - |
 | `DELETE /api/session` | H+A | Deletes the session row, clears the cookie, and returns 204. | - | - |
-| `GET /api/passkeys/available` | Public | Reports whether passkeys are available and whether the passkey lives on another domain. | - | - |
-| `GET /api/passkeys` | H | Lists the human's registered passkeys. | - | - |
-| `POST /api/passkeys/options` | H | Returns WebAuthn registration options. | - | - |
-| `POST /api/passkeys` | H | Completes passkey registration and returns `201 { passkey }`. | - | - |
-| `DELETE /api/passkeys/:id` | H | Deletes one passkey and returns 204. | - | - |
-| `POST /api/session/passkey/options` | Public | Returns WebAuthn login options. | - | - |
-| `POST /api/session/passkey` | Public | Completes passkey login and sets the session cookie. | - | - |
+| `GET /api/passkeys/available` | Public | Reports whether passkeys are available and whether the passkey lives on another domain. Served by `curved serve`. | - | - |
+| `GET /api/passkeys` | H | Lists the human's registered passkeys. Served by `curved serve`. | - | - |
+| `POST /api/passkeys/options` | H | Returns WebAuthn registration options. Served by `curved serve`. | - | - |
+| `POST /api/passkeys` | H | Completes passkey registration and returns `201 { passkey }`. Served by `curved serve`. | - | - |
+| `DELETE /api/passkeys/:id` | H | Deletes one passkey and returns 204. Served by `curved serve`. | - | - |
+| `POST /api/session/passkey/options` | Public | Returns WebAuthn login options. Served by `curved serve`. | - | - |
+| `POST /api/session/passkey` | Public | Completes passkey login and sets the session cookie. Served by `curved serve`. | - | - |
 | `GET /api/projects` | H+A | Lists projects with progress, excluding archived rows unless `?includeArchived=true`. | `project list` | - |
 | `POST /api/projects` | H | Creates a project and returns `201 { project }`. | `project add` | - |
 | `GET /api/projects/:key` | H+A | Returns one project with progress. | `project show` | - |
@@ -114,8 +114,8 @@ CLI and HTTP API.
 | `DELETE /api/issues/:key/relations/:blocking` | H+A | Removes a blocking relation idempotently. | `issue unrelate` | `remove_relation` |
 | `GET /api/ready` | H+A | Returns the ready queue and the caller's busy keys, optionally scoped to one project. | `ready` | `list_ready` |
 | `POST /api/claims/next` | A | Claims the next ready issue, optionally scoped to one project. | `claim` | `claim_next` |
-| `GET /api/events` | Session | Streams `ready`, `issues_changed`, and a 25 second ping as server-sent events to a human browser session. | - | - |
-| `POST /webhooks/github` | Git | Moves issues from signed GitHub pull request deliveries. | - | - |
+| `GET /api/events` | Session | Streams `ready`, `issues_changed`, and a 25 second ping as server-sent events to a human browser session; served by `curved serve`. | - | - |
+| `POST /webhooks/github` | Git | Moves issues from signed GitHub pull request deliveries; served by `curved serve`. | - | - |
 
 ## Surface-only operations
 
@@ -127,13 +127,15 @@ column.
   `DELETE /api/session`, `GET /api/passkeys/available`, `GET /api/passkeys`,
   `POST /api/passkeys/options`, `POST /api/passkeys`,
   `DELETE /api/passkeys/:id`, `POST /api/session/passkey/options`, and
-  `POST /api/session/passkey` authenticate a human cookie. `GET /api/events` is
-  the browser's server-sent event stream.
+  `POST /api/session/passkey` authenticate a human cookie. The passkey routes
+  are served by `curved serve`.
+  `GET /api/events` is
+  the browser's server-sent event stream, also served by `curved serve`.
 - Local operational CLI: `migrate` applies schema migrations, `agent add` mints
   an agent credential, and `git-branch` derives a branch name. None has an HTTP
   or MCP route; `help` is local presentation.
 - GitHub webhook: `POST /webhooks/github` sits outside `/api` and authenticates
-  only as an HMAC-signed GitHub delivery.
+  only as an HMAC-signed GitHub delivery, served by `curved serve`.
 
 ## MCP freeze
 

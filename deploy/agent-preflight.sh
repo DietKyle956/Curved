@@ -4,7 +4,9 @@
 # The deployed host records each release in a state file with tag, sha, and at
 # lines. This script reads that file over SSH, resolves the deployed sha in the
 # local checkout, and fails unless it equals local HEAD exactly, so CLI and MCP
-# runs use the code the host actually serves. With --require-tunnel it also
+# runs use the code the host actually serves. It also asks the running
+# container for `curved version` and fails unless the embedded commit is local
+# HEAD's full sha (or a 7-40 hex prefix of it). With --require-tunnel it also
 # probes the tunnel port, catching a missing forward before the first query.
 #
 # Usage:
@@ -18,6 +20,9 @@
 #                             UserKnownHostsFile.
 #   CURVED_RELEASE_STATE      Remote state file (default
 #                             /srv/curved/release-state).
+#   CURVED_DEPLOY_CHECKOUT    Remote checkout that holds deploy/docker-compose.yml
+#                             (default /srv/curved/checkout), used to read the
+#                             running container's `curved version`.
 #   CURVED_TUNNEL_LOCAL_PORT  Tunnel local port (default 55433).
 #
 # Exit codes: 0 the checkout matches the deployed commit, 1 a check failed, 2 a
@@ -31,6 +36,7 @@ SSH_USER="${CURVED_DEPLOY_USER:-deploy}"
 IDENTITY="${CURVED_SSH_IDENTITY:-}"
 KNOWN_HOSTS="${CURVED_SSH_KNOWN_HOSTS:-}"
 STATE_PATH="${CURVED_RELEASE_STATE:-/srv/curved/release-state}"
+DEPLOY_CHECKOUT="${CURVED_DEPLOY_CHECKOUT:-/srv/curved/checkout}"
 CHECKOUT="${SCRIPT_DIR}/.."
 LOCAL_PORT="${CURVED_TUNNEL_LOCAL_PORT:-55433}"
 REQUIRE_TUNNEL=0
@@ -41,8 +47,10 @@ usage() {
 Usage: deploy/agent-preflight.sh --host HOST [options]
 
 Read the deployed release state over SSH and require the local checkout HEAD
-to be that exact commit. The local checkout defaults to the repository that
-contains this script, so the script may be run from any directory.
+to be that exact commit. The running container is also asked for
+`curved version`, and its embedded commit must be HEAD's full sha (or a 7-40
+hex prefix of it). The local checkout defaults to the repository that contains
+this script, so the script may be run from any directory.
 
 Options:
   --host HOST             Host to read the state from (required; or
@@ -181,6 +189,14 @@ case "$STATE_PATH" in
     ;;
 esac
 
+[ -n "$DEPLOY_CHECKOUT" ] || argument_error "--deploy-checkout must not be empty"
+case "$DEPLOY_CHECKOUT" in
+  *[!A-Za-z0-9._/-]*)
+    argument_error \
+      "deploy checkout may contain only [A-Za-z0-9._/-], got '$DEPLOY_CHECKOUT'"
+    ;;
+esac
+
 validate_port "--local-port" "$LOCAL_PORT"
 
 if [ "$LOCAL_PORT" -eq 55432 ]; then
@@ -202,19 +218,26 @@ LOCAL_FULL=$(git rev-parse --verify HEAD) \
 LOCAL_SHORT=$(git rev-parse --short HEAD) \
   || fail "could not resolve the short HEAD in $REPO_ROOT"
 
-SSH_ARGV=(
+SSH_BASE=(
   ssh
   -o BatchMode=yes
   -o IdentitiesOnly=yes
   -o StrictHostKeyChecking=yes
 )
 if [ -n "$IDENTITY" ]; then
-  SSH_ARGV+=(-i "$IDENTITY")
+  SSH_BASE+=(-i "$IDENTITY")
 fi
 if [ -n "$KNOWN_HOSTS" ]; then
-  SSH_ARGV+=(-o "UserKnownHostsFile=$KNOWN_HOSTS")
+  SSH_BASE+=(-o "UserKnownHostsFile=$KNOWN_HOSTS")
 fi
-SSH_ARGV+=("${SSH_USER}@${HOST}" cat -- "$STATE_PATH")
+STATE_ARGV=("${SSH_BASE[@]}" "${SSH_USER}@${HOST}" cat -- "$STATE_PATH")
+VERSION_ARGV=(
+  "${SSH_BASE[@]}" "${SSH_USER}@${HOST}"
+  docker compose -p curved-prod
+  --env-file "$DEPLOY_CHECKOUT/deploy/.env"
+  -f "$DEPLOY_CHECKOUT/deploy/docker-compose.yml"
+  exec -T app /curved version
+)
 
 if [ "$DRY_RUN" -eq 1 ]; then
   printf 'agent-preflight: checkout %s\n' "$REPO_ROOT"
@@ -222,14 +245,16 @@ if [ "$DRY_RUN" -eq 1 ]; then
   if [ "$REQUIRE_TUNNEL" -eq 1 ]; then
     printf 'agent-preflight: tunnel probe 127.0.0.1:%s\n' "$LOCAL_PORT"
   fi
-  printf '%q ' "${SSH_ARGV[@]}"
+  printf '%q ' "${STATE_ARGV[@]}"
+  printf '\n'
+  printf '%q ' "${VERSION_ARGV[@]}"
   printf '\n'
   exit 0
 fi
 
 command -v ssh >/dev/null 2>&1 || fail "ssh is required"
 
-if ! STATE=$("${SSH_ARGV[@]}" 2>/dev/null); then
+if ! STATE=$("${STATE_ARGV[@]}" 2>/dev/null); then
   fail "could not read $STATE_PATH on $HOST over SSH;"\
 " check the key, known_hosts, and the state path"
 fi
@@ -269,6 +294,37 @@ if [ "$DEPLOYED_FULL" != "$LOCAL_FULL" ]; then
   printf 'agent-preflight: local revision:    %s\n' "$LOCAL_FULL" >&2
   printf 'agent-preflight: deployed revision: %s\n' "$DEPLOYED_FULL" >&2
   recovery "$DEPLOYED_FULL" >&2
+  exit 1
+fi
+
+# The release state records the commit the host was deployed from, but the
+# running image carries its own baked commit. Read `curved version` from the
+# container and require its `<semver>+<sha>` suffix to match local HEAD (full
+# sha or a 7-40 hex prefix of it).
+if ! VERSION_OUT=$("${VERSION_ARGV[@]}" 2>/dev/null); then
+  fail "could not read \`curved version\` from the app container on $HOST over"\
+" SSH; check that app is running in $DEPLOY_CHECKOUT"
+fi
+VERSION_LINE=${VERSION_OUT##*$'\n'}
+VERSION_LINE=${VERSION_LINE%$'\r'}
+EMBEDDED_SHA=${VERSION_LINE##*+}
+
+case "$EMBEDDED_SHA" in
+  *[!0-9a-f]*)
+    fail "the running image reported '$VERSION_LINE', which has no 7-40 hex"\
+" commit after '+'"
+    ;;
+esac
+if [ "${#EMBEDDED_SHA}" -lt 7 ] || [ "${#EMBEDDED_SHA}" -gt 40 ]; then
+  fail "the running image reported '$VERSION_LINE', which has no 7-40 hex"\
+" commit after '+'"
+fi
+
+if [ "${LOCAL_FULL#"$EMBEDDED_SHA"}" = "$LOCAL_FULL" ]; then
+  printf 'agent-preflight: error: the running image was built from a different commit\n' >&2
+  printf 'agent-preflight: local HEAD:     %s\n' "$LOCAL_FULL" >&2
+  printf 'agent-preflight: deployed image: %s\n' "$EMBEDDED_SHA" >&2
+  recovery "$EMBEDDED_SHA" >&2
   exit 1
 fi
 

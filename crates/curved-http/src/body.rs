@@ -7,7 +7,7 @@
 //! and the text length is counted in UTF-16 code units, because that is what
 //! `Headers.get` and `String#length` measure.
 
-use axum::body::{Bytes, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use curved_application::AppError;
 use curved_application::AppResult;
@@ -20,7 +20,8 @@ use crate::routes::RequestContext;
 /// Bodies are capped at 1 MiB, matching the TypeScript constant.
 pub const JSON_BODY_LIMIT_BYTES: usize = 1_048_576;
 
-const TOO_LARGE: &str = "request body must be at most 1 MiB";
+/// The message for a body over the cap, shared with the webhook reader.
+pub(crate) const TOO_LARGE: &str = "request body must be at most 1 MiB";
 const WRONG_MEDIA_TYPE: &str = "request body must be sent with Content-Type application/json";
 const INVALID_JSON: &str = "request body must be valid JSON";
 const NOT_AN_OBJECT: &str = "request body must be a JSON object";
@@ -38,23 +39,11 @@ pub async fn read_json_body(ctx: &RequestContext<'_>) -> AppResult<Map<String, V
         return Err(validation_error(TOO_LARGE));
     }
 
+    // The byte cap is three times the limit, and one UTF-16 code unit needs at
+    // most three UTF-8 bytes, so passing it proves the text exceeds 1 MiB in
+    // UTF-16 units as well.
     let bytes = match ctx.take_body() {
-        Some(body) => match to_bytes(body, 3 * JSON_BODY_LIMIT_BYTES + 4).await {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                // The byte cap is three times the limit, and one UTF-16 code
-                // unit needs at most three UTF-8 bytes, so passing it proves
-                // the text exceeds 1 MiB in UTF-16 units as well. `to_bytes`
-                // reports the cap as a `LengthLimitError` through the error's
-                // source, which is the check axum documents.
-                if std::error::Error::source(&error)
-                    .is_some_and(|source| source.is::<http_body_util::LengthLimitError>())
-                {
-                    return Err(validation_error(TOO_LARGE));
-                }
-                return Err(AppError::internal(error));
-            }
-        },
+        Some(body) => read_body_to_limit(body, 3 * JSON_BODY_LIMIT_BYTES + 4).await?,
         None => Bytes::new(),
     };
 
@@ -85,6 +74,24 @@ pub async fn read_json_body(ctx: &RequestContext<'_>) -> AppResult<Map<String, V
     }
 }
 
+/// Reads a body up to `byte_cap`, mapping axum's limit error to the shared
+/// `TOO_LARGE` validation failure.
+pub async fn read_body_to_limit(body: Body, byte_cap: usize) -> AppResult<Bytes> {
+    match to_bytes(body, byte_cap).await {
+        Ok(bytes) => Ok(bytes),
+        Err(error) => {
+            // `to_bytes` reports the cap as a `LengthLimitError` through the
+            // error's source, which is the check axum documents.
+            if std::error::Error::source(&error)
+                .is_some_and(|source| source.is::<http_body_util::LengthLimitError>())
+            {
+                return Err(validation_error(TOO_LARGE));
+            }
+            Err(AppError::internal(error))
+        }
+    }
+}
+
 /// `stringField`: a missing value and any non-string (including `null`) are
 /// the same validation failure, because Node tests `typeof value !== "string"`.
 pub fn string_field(map: &Map<String, Value>, name: &str) -> AppResult<String> {
@@ -103,6 +110,19 @@ pub fn optional_string_field(map: &Map<String, Value>, name: &str) -> AppResult<
     match value {
         Value::String(text) => Ok(Some(text.clone())),
         _ => Err(validation_error(format!("\"{name}\" must be a string"))),
+    }
+}
+
+/// `objectField`: absent, `null`, an array, and every other non-object are the
+/// same validation failure, because Node's check is `value === null ||
+/// typeof value !== "object" || Array.isArray(value)`.
+pub fn object_field<'a>(
+    map: &'a Map<String, Value>,
+    name: &str,
+) -> AppResult<&'a Map<String, Value>> {
+    match map.get(name) {
+        Some(Value::Object(value)) => Ok(value),
+        _ => Err(validation_error(format!("\"{name}\" must be an object"))),
     }
 }
 

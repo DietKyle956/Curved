@@ -140,9 +140,20 @@ fn rule_for(crate_name: &str) -> Option<Rule> {
             dev_external: &[],
         },
         "curved-webauthn" => Rule {
-            internal: &["curved-application"],
-            external: &["async-trait", "base64", "serde_json", "webauthn-rs"],
-            dev_external: &[],
+            internal: &["curved-application", "curved-domain"],
+            external: &[
+                "async-trait",
+                "base64",
+                "ciborium",
+                "ed25519-dalek",
+                "getrandom",
+                "ml-dsa",
+                "p256",
+                "rsa",
+                "serde_json",
+                "sha2",
+            ],
+            dev_external: &["chrono", "tokio"],
         },
         "curved-github" => Rule {
             internal: &["curved-domain", "curved-crypto"],
@@ -158,6 +169,7 @@ fn rule_for(crate_name: &str) -> Option<Rule> {
             internal: &["curved-application", "curved-domain", "curved-crypto", "curved-github"],
             external: &[
                 "axum",
+                "futures-util",
                 "http-body-util",
                 "serde",
                 "serde_json",
@@ -168,7 +180,7 @@ fn rule_for(crate_name: &str) -> Option<Rule> {
                 "tracing",
                 "percent-encoding",
             ],
-            dev_external: &[],
+            dev_external: &["async-trait", "tokio"],
         },
         "curved-mcp" => Rule {
             internal: &["curved-application", "curved-domain"],
@@ -203,7 +215,16 @@ fn rule_for(crate_name: &str) -> Option<Rule> {
         "curved" => Rule {
             internal: &["curved-composition", "curved-testing"],
             external: &["anyhow", "tokio"],
-            dev_external: &["assert_cmd", "predicates", "serde_json", "tokio"],
+            dev_external: &[
+                "assert_cmd",
+                "base64",
+                "ciborium",
+                "ed25519-dalek",
+                "predicates",
+                "serde_json",
+                "sha2",
+                "tokio",
+            ],
         },
         "xtask" => Rule {
             internal: &["curved-domain"],

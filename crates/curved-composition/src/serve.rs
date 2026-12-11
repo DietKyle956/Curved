@@ -2,16 +2,18 @@
 //!
 //! Configuration and the UI-token guard run before any Postgres connection is
 //! attempted. The pool is created lazily, the process prints the frozen
-//! listening line once the socket is bound, and SIGINT or SIGTERM drains the
-//! server, closes the pool, and exits 0.
+//! listening line once the socket is bound, and SIGINT or SIGTERM closes the
+//! event hub so open event streams end, drains the server, closes the pool,
+//! and exits 0.
 
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use curved_application::ports::Ports;
+use curved_application::ports::{Ports, WebAuthnConfig, WebAuthnEngine};
+use curved_postgres::bind::PgPorts;
 
 use crate::config::Config;
-use crate::connect_ports;
+use crate::connect_ports_with_webauthn;
 
 /// Runs the HTTP server until a shutdown signal arrives.
 pub fn run() -> ExitCode {
@@ -47,7 +49,8 @@ pub fn run() -> ExitCode {
 
 /// Builds the ports, binds the socket, and serves until shutdown.
 async fn serve(config: Config) -> Result<(), String> {
-    let ports = connect_ports(&config.database_url)
+    let webauthn = Arc::new(curved_webauthn::Engine) as Arc<dyn WebAuthnEngine>;
+    let ports = connect_ports_with_webauthn(&config.database_url, webauthn)
         .map_err(|error| format!("curved serve: could not configure the database: {error}"))?;
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", config.port))
@@ -64,14 +67,51 @@ async fn serve(config: Config) -> Result<(), String> {
     let state = curved_http::AppState {
         ports: http_ports,
         ui_token: config.ui_token.clone(),
-        rp_id: config.webauthn_rp_id.clone(),
+        webhook_secret: config.webhook_secret.clone(),
+        webauthn: WebAuthnConfig {
+            rp_id: config.webauthn_rp_id.clone(),
+            origins: config.webauthn_origins.clone(),
+        },
         cookie_secure: config.cookie_secure,
+        spa: curved_http::Spa::new(config.web_dist.clone()),
     };
     let app = curved_http::create_app(state, config.request_log);
     println!("curved listening on http://127.0.0.1:{}", config.port);
 
-    let outcome = curved_http::serve(listener, app).await;
+    let outcome = curved_http::serve(listener, app, shutdown(Arc::clone(&ports))).await;
     ports.close().await;
 
     outcome.map_err(|error| format!("curved serve: the HTTP server failed: {error}"))
+}
+
+/// Waits for SIGINT or SIGTERM, then closes the event hub.
+///
+/// Closing the hub drops every subscriber's sender, so an open event stream
+/// ends instead of holding the drain open. Only then does the future resolve
+/// and let the HTTP server drain.
+async fn shutdown(ports: Arc<PgPorts>) {
+    wait_for_signal().await;
+    if let Some(hub) = ports.hub() {
+        hub.close().await;
+    }
+}
+
+/// Completes on either SIGINT or SIGTERM; other platforms fall back to Ctrl-C.
+async fn wait_for_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let interrupt = signal(SignalKind::interrupt());
+        let terminate = signal(SignalKind::terminate());
+        if let (Ok(mut interrupt), Ok(mut terminate)) = (interrupt, terminate) {
+            tokio::select! {
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+
+    let _ = tokio::signal::ctrl_c().await;
 }

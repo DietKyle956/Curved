@@ -75,9 +75,8 @@ MCP client config, with placeholders:
 {
   "mcpServers": {
     "curved": {
-      "command": "npm",
-      "args": ["run", "mcp"],
-      "cwd": "/path/to/curved",
+      "command": "curved",
+      "args": ["mcp"],
       "env": {
         "DATABASE_URL": "postgres://<user>:<password>@<host>:<port>/<database>",
         "CURVED_AGENT_TOKEN": "crv_..."
@@ -88,8 +87,11 @@ MCP client config, with placeholders:
 ```
 
 The file holds secrets: keep it mode 600 or let the runtime inject both
-variables. `npm run mcp` and `node src/composition/mcp.ts` are the same entry
-point. stdout belongs to JSON-RPC; logs go to stderr.
+variables. The server is `curved mcp`, the Rust binary's stdio subcommand
+(`target/release/curved mcp` in a checkout, or the installed `curved` on
+`PATH`); it talks to Postgres directly. `curved mcp` is the only MCP entry
+point; there is no Node adapter. stdout belongs to JSON-RPC; logs go to
+stderr.
 
 If only HTTP is reachable, use the `curved-api` skill. If only a shell is
 reachable, use `curved-cli`; there, `curved issue add --as-agent`,

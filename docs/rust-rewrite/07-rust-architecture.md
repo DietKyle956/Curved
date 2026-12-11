@@ -17,7 +17,7 @@ HTTP body, SSE frame, CLI/help text, or MCP tool shape.
 | D5 | Ports | `#[async_trait]` object-safe traits in `curved-application`; concrete `Ports` wired by composition |
 | D6 | HTTP | `axum` server and layers; one manual `/api` dispatcher ported from `app.ts` to preserve 404/405 and path semantics |
 | D7 | SSE | Custom stream logic with the exact pinned frames, no keep-alive comments; `axum::response::sse::Sse` may wrap it only if the three exact headers (`text/event-stream; charset=utf-8`, `no-cache, no-transform`, `x-accel-buffering: no`) and frame bytes are preserved |
-| D8 | WebAuthn | `webauthn-rs` behind an application `WebAuthnEngine` port |
+| D8 | WebAuthn | stateless `curved-webauthn::Engine` behind an application `WebAuthnEngine` port |
 | D9 | SPA contract | Rust domain is the source of truth; `xtask contract` emits `web/src/domain/contract.generated.ts` |
 
 ## 1. Workspace
@@ -29,7 +29,7 @@ crates/
   curved-domain/        pure rules, records; external deps: serde only
   curved-application/   ports, use cases, read model
   curved-crypto/        TokenCodec, constant-time compare, nonces
-  curved-webauthn/      WebAuthnEngine over webauthn-rs
+  curved-webauthn/      stateless WebAuthn engine
   curved-github/        signature + payload
   curved-postgres/      Db, transactions, repositories, migrator, LISTEN hub
   curved-http/          axum app, auth, errors, webhook, SSE, static
@@ -46,7 +46,7 @@ xtask/                  arch + contract checks; publish = false
 | `curved-domain` | `status`, `transition`, `actors`, `claim`, `move-policy`, `spec`, `features`, `validation`, `keys`, `errors`, `types` | none | `serde` |
 | `curved-application` | ports, record structs, use cases, read model, `PortError` | domain | `async-trait`, `chrono`, `serde_json` |
 | `curved-crypto` | `Sha256TokenCodec`, `constant_time_eq`, nonces | application | `async-trait`, `base64`, `getrandom`, `hex`, `sha2`, `subtle` |
-| `curved-webauthn` | `WebAuthnEngine` implementation, option/state JSON | application | `async-trait`, `base64`, `serde_json`, `webauthn-rs` |
+| `curved-webauthn` | `WebAuthnEngine` implementation, option/state JSON | application | `async-trait`, `base64`, `serde_json`, `sha2`, `ed25519-dalek`, `p256`, `rsa`, `ml-dsa`, `ciborium` |
 | `curved-github` | signature verify, raw body, JSON parse | domain, crypto | `hmac`, `sha2`, `hex`, `serde_json` |
 | `curved-postgres` | `PgPool`, `Db`, transaction factory, repositories, migrator, `PgEventHub` | application, domain | `async-trait`, `chrono`, `sqlx`, `tokio`, `thiserror` |
 | `curved-http` | dispatcher, auth/cookies, errors, webhook, SSE, static | application, domain, crypto, github | `axum`, `http-body-util`, `serde`, `serde_json`, `tokio`, `tokio-util`, `tower`, `tower-http`, `tracing`, `percent-encoding` |
@@ -79,7 +79,7 @@ Major pins; exact patches resolved once and locked. MSRV floor 1.88 (edition 202
 | `anyhow` | 1 | bin only | top-level reporting | `anyhow` in core crates |
 | `tracing`, `tracing-subscriber` | 0.1 / 0.3 | http, mcp, composition | fields, spans, `RUST_LOG` | `log` + `env_logger` |
 | `rmcp` | `=3.12.1` | mcp | MCP stdio server with `default-features = false` and the `server` feature; tools registered explicitly, no router macro | hand-written JSON-RPC |
-| `webauthn-rs` | 0.5.5 (pinned candidate) | webauthn | passkey verification; 0.5.5 is the pinned candidate pending the M12 compatibility decision | no maintained Rust simplewebauthn server; manual COSE verification rejected |
+| `ed25519-dalek`, `p256`, `rsa`, `ml-dsa`, `ciborium` | 2 / 0.13 / 0.9 / 0.1 / 0.2 | webauthn | stateless `curved-webauthn::Engine`: COSE key parsing, signature verification, CBOR | `webauthn-rs` 0.5 (requires a `Uuid` user id, hardcodes `requireResidentKey(false)`, ceremony state exceeds the 1024-char challenge column) |
 | `sha2`, `hmac`, `subtle` | 0.10 / 0.12 / 2.6 | crypto, github | SHA-256, HMAC, constant-time eq | `ring` (larger API), manual compare (timing leak) |
 | `base64`, `hex`, `getrandom` | 0.22 / 0.4 / 0.3 | crypto, webauthn | token/nonce encoding, hex hashes, CSPRNG | `data-encoding`, `rand` |
 | `chrono` | 0.4 | application, postgres | sessions, expiry, timestamps | `time` 0.3 (JS ISO formatting friction) |
@@ -138,7 +138,7 @@ orchestration, one-shot challenge consumption, and session creation stay.
 | `http/{auth,errors,webhook}.ts` | `curved-http::{auth,error,webhook}` | exact cookies, error body/status table, signature-before-parse, 503 |
 | `sse/stream.ts` | `curved-http::sse` | `event: ready`, `event: issues_changed`, `event: ping` (`stream.ts:6-7`) |
 | `static/spa.ts` | `curved-http::static_files` | MIME map, immutable `assets/`, SPA fallback, missing-build message |
-| `mcp/{server,tools}.ts` | `curved-mcp::{server,tools}` | tools split `schema.rs` (raw JSON literal input schemas) + `handlers.rs`; 12 exact names/descriptions; `code: message` errors |
+| `mcp/{server,tools}.ts` | `curved-mcp::{server,specs,validate,handlers,transport}` | `server.rs` (ServerHandler + lifecycle), `specs.rs` (raw JSON literal input schemas), `validate.rs` (zod-compatible argument validation), `handlers.rs` (dispatch to the shared use cases), `transport.rs` (filtered NDJSON stdio); 12 exact names/descriptions; `code: message` errors |
 | `cli/cli.ts` | `curved-cli::cli` + `commands/` | dispatch, exit 1 vs 2, `--json`, tables |
 | `cli/help.ts` | `curved-cli::help` | single help source for `help`/`--help` |
 
@@ -151,7 +151,7 @@ than the TS peer-adapter rule.
 | TS file | Rust home |
 |---|---|
 | `composition/config.ts` | `curved-composition::config` |
-| `composition/server.ts` | `curved-composition::serve` + `curved/src/main.rs` |
+| the retired TypeScript server module | `curved-composition::serve` + `curved/src/main.rs` |
 | `composition/cli.ts` | `curved-composition::cli` + `curved-cli::run` |
 | `composition/mcp.ts` | `curved-composition::mcp` |
 | `composition/migrate.ts` | `curved-composition::migrate` |
@@ -242,7 +242,7 @@ cookies, signatures, bodies, or passkeys. `RUST_LOG` defaults to `info` for
 
 `serve` uses one `CancellationToken`: on SIGINT/SIGTERM close the hub, cancel
 the token, await `axum::serve` with graceful shutdown (10s bound), then close the
-pool, matching `src/composition/server.ts:47-75`. SSE streams select on the
+pool, matching the retired TypeScript server module `:47-75`. SSE streams select on the
 token and end. `mcp` closes on stdin EOF or signal, then the pool; `cli` closes
 its one pool per invocation. The hub owns one LISTEN task; a lagging SSE consumer
 drops frames with a warning rather than blocking publishers.
@@ -288,7 +288,8 @@ forbidden edges unverifiable.
 The `rust` job in `.github/workflows/verify.yml` runs `cargo fmt --all
 --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo xtask
 arch`, `cargo test --workspace -- --test-threads=1`, and `cargo build
---workspace --release`, with no Node setup. DB-backed tests run against a
+--workspace --release`; it builds `web/dist` first because the release build
+embeds it. DB-backed tests run against a
 `postgres:18-alpine` service on `55432` with the same `DATABASE_URL` and
 `TEST_DATABASE_URL` pair the `verify` job uses. The `rust` job also runs `cargo
 xtask contract --check`, the drift gate over the generated web contract.
@@ -378,7 +379,7 @@ scaffold compiles no unused heavy adapter.
 | Risk | Impact | Mitigation |
 |---|---|---|
 | SPA imports `src/domain/*.ts`; `src/` disappears | High: build break or contract drift | Generated checked-in contract, `--check` in CI, three import edits, updated arch check |
-| `webauthn-rs` JSON/state differs from `@simplewebauthn/browser` 14 | High: passkeys break | `WebAuthnEngine` port; recorded ceremony vector; browser acceptance; verify option shape and `deviceType`/`backedUp` mapping (`src/application/passkeys.ts:114-179`) |
+| WebAuthn option/response JSON differs from `@simplewebauthn/browser` 14 | High: passkeys break | `WebAuthnEngine` port; recorded ceremony vector; browser acceptance; verify option shape and `deviceType`/`backedUp` mapping (`src/application/passkeys.ts:114-179`) |
 | Serialized challenge state can exceed the 1024-char check (`migrations/0006_passkeys.sql:47-48`) | High: insert failure with many credentials | Measure at scaffold; store portable state only if it fits; fail closed; no schema change |
 | `rmcp` pre-1.0 schema/validation wording drift | Medium: MCP contract mismatch | Exact pin; port `test/mcp.test.ts`; `insta` pins names, descriptions, schemas, error text |
 | CLI help/usage text pinned (`test/cli.test.ts:396-470`) | Medium: tokenizer drift | Keep `help.rs`; literal tokenizer port; map errors to existing messages; snapshots |
@@ -392,8 +393,8 @@ against Rust. The generator plus byte-exact `--check` is the fence.
 ## 9. Verify at scaffold
 
 - Whether `sqlx` 0.8 gives an owned/`'static` transaction for the mutex; if not, use the explicit BEGIN/COMMIT guard with the `Drop` rollback.
-- `webauthn-rs` state-serialization feature and the exact registration-result
-  fields (transports, backup-eligible/backup-state flags).
+- The engine's registration-result fields (transports, backup-eligible/backup-state
+  flags) against recorded browser bytes.
 - `rmcp` pin (no `schemars`): the 12 tool input schemas are raw JSON literals
   compared byte-for-byte against `tools/list`; record any MCP input-validation
   wording delta from the zod SDK before declaring the port complete.

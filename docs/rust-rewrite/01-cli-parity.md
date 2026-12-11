@@ -1,6 +1,6 @@
 # 01 - CLI parity: TypeScript `curved` to Rust
 
-Status: planning. Phase 1 replaces `node src/composition/cli.ts` with one Rust
+Status: planning. Phase 1 replaces the pre-port Node CLI entrypoint with one Rust
 binary named `curved` over the **same Postgres schema and migration ledger**.
 The React SPA and HTTP contract are untouched. Backend endpoint rewrites follow.
 
@@ -13,7 +13,7 @@ observed behavior; `[INFERENCE]` marks design conclusions.
 
 | Item | Current behavior | Evidence |
 |---|---|---|
-| Entry | `node src/composition/cli.ts`; also `npm run cli -- ...` | `package.json:34`, `docs/cli.md:3` |
+| Entry | the pre-port Node CLI entrypoint; also `npm run cli -- ...` | `package.json:34`, `docs/cli.md:3` |
 | argv | `process.argv.slice(2)`, raw UTF-8 strings | `src/composition/cli.ts:11` |
 | Config | `loadConfig()` at module import, before argv handling | `src/composition/cli.ts:9` |
 | DB | One `pg.Pool` per non-migrate invocation, closed in `finally`; `migrate` uses its own `pg.Client` | `src/composition/cli.ts:12-19`, `migrate.ts:68-107` |

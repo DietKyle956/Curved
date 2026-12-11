@@ -3,18 +3,20 @@
 ## Container image
 
 The root `Dockerfile` is a multi-stage build. A web stage on `node:26-slim` runs
-`npm ci` and `npm run build:web`, and a Rust stage installs the musl target for
-Docker's `TARGETARCH` (`amd64` builds `x86_64-unknown-linux-musl`, `arm64`
-builds `aarch64-unknown-linux-musl`, with `rustls` and no OpenSSL) and builds
-`/curved`. The runtime stage stays `node:26-slim` for the transition: it copies
-`package.json`, the production `node_modules`, `src`, `migrations`, `web/dist`,
-and the Rust binary at `/curved`, and runs as the non-root `node` user. It has
-no `ENTRYPOINT` and `CMD ["/curved","serve"]`; the Node `app` service overrides
-the command with `node src/composition/server.ts`, and the Rust `app-rs` service
-uses the default. The runtime needs only `DATABASE_URL`, `PORT`, and
-`CURVED_UI_TOKEN`. The image intentionally excludes `.env`, tests, `scripts`,
-and deployment assets. The example below uses host networking so
-`127.0.0.1:55432` reaches the Postgres running on the host.
+`npm ci` and `npm run build:web`; Node exists only in that builder stage. A Rust
+stage installs the musl target for Docker's `TARGETARCH` (`amd64` builds
+`x86_64-unknown-linux-musl`, `arm64` builds `aarch64-unknown-linux-musl`; there
+is no TLS client crate because Caddy terminates TLS and the pool connects
+inside the compose network), copies `web/dist` from the web stage, and builds
+`/curved` with the SPA embedded in the release binary. Docker passes
+`CURVED_GIT_SHA` as a build argument to the Rust stage, so the binary's
+`curved version` prints `0.1.0+<sha>`. The `debian:bookworm-slim` runtime copies
+only `/curved` and CA certificates, runs as numeric non-root uid 10001, and uses
+`CMD ["/curved","serve"]` with no `ENTRYPOINT`. It contains no Node runtime, no
+`src/`, no `node_modules`, no `web/dist`, and no migrations (both are embedded
+in the binary). The runtime needs only `DATABASE_URL`, `PORT`, `CURVED_UI_TOKEN`,
+and, for the webhook, `GITHUB_WEBHOOK_SECRET`. The example below uses host
+networking so `127.0.0.1:55432` reaches the Postgres running on the host.
 
 ```sh
 docker build -t curved:latest .
@@ -30,13 +32,13 @@ contract gate. It starts the local Postgres with `scripts/db.sh`, builds
 `curved:container-smoke`, runs it with host networking on a temporary port and
 token, and asserts the SPA shell, `401` for an unauthenticated
 `GET /api/projects`, `200` for the authenticated call, the in-image
-`/curved migrate` reporting `already up to date`, a non-root user, and the
-absent `.env`, test, script, and deployment paths.
+`/curved migrate` reporting `already up to date`, a non-root user, the absence
+of Node and the source tree, and that the default `/curved serve` serves the
+embedded SPA with the immutable asset cache.
 
-The Node migration runner is gone at B0. Deployment and local gates apply
-migrations with `/curved migrate` in the image or `curved migrate` from a
-checkout; both print the comma-joined applied versions once or
-`already up to date`.
+Deployment and local gates apply migrations with `/curved migrate` in the image
+or `curved migrate` from a checkout; both print the comma-joined applied
+versions once or `already up to date`.
 
 `--platform <platform>` builds and runs the image for another architecture, for
 example `--platform linux/arm64`, when the host can execute that platform.
@@ -50,47 +52,23 @@ and on the arm64 VM.
 
 [Container image](#container-image) covers the artifact; this section covers the
 stack that runs it. `deploy/docker-compose.yml` is the production stack under the
-Compose project `curved-prod`, with four services:
+Compose project `curved-prod`, with three services:
 
 - `db` is `postgres:18-alpine`, published only on
   `127.0.0.1:${CURVED_DB_PORT:-55432}:5432`.
-- `app` runs the same `curved:<short>` image with the Node server as the
-  default upstream, and publishes no host port at all.
-- `app-rs` runs the same image with its default `CMD ["/curved","serve"]` and
-  the same environment as `app`, publishes no host port, and probes
-  `curved healthcheck` (B1: a Postgres ping plus a loopback listener check).
-- `caddy` is `caddy:2.10-alpine`, depends on both app services being healthy,
-  imports `deploy/routes.caddy`, and publishes `${CURVED_HTTP_PORT:-80}:80`,
+- `app` runs the `curved:<short>` image with `/curved serve`, publishes no host
+  port, and probes `curved healthcheck` (a Postgres ping plus a loopback
+  listener check).
+- `caddy` is `caddy:2.10-alpine`, depends on `app` being healthy, imports
+  `deploy/routes.caddy`, and publishes `${CURVED_HTTP_PORT:-80}:80`,
   `${CURVED_HTTPS_PORT:-443}:443`, and 443/udp.
 
-Startup is health-gated in order: `db` healthy, then `app` and `app-rs`
-healthy, then `caddy`. At B1 the route snippet has a `@reads` GET matcher for
-`/api/me`, `/api/ready`, `/api/passkeys/available`, `/api/projects`,
-`/api/projects/*`, `/api/issues`, and `/api/issues/*`, proxied to
-`READS_UPSTREAM` (default `app-rs:4747`); B2 adds a `@session` matcher for
-`POST` and `DELETE /api/session`, proxied to `SESSION_UPSTREAM` (default
-`app-rs:4747`); B3 adds a `@writes` matcher for `POST /api/projects` and
-`POST`, `PATCH`, and `DELETE` under `/api/projects/*`, proxied to
-`WRITES_UPSTREAM` (default `app-rs:4747`), which owns project create, patch,
-and delete plus feature create and move, while `GET` on those paths stays with
-`@reads`; B4 adds three matchers for issue writes: `@issue_create` (`POST
-/api/issues`), `@issue_patch` (`PATCH` on the single segment `/api/issues/*`),
-and `@issue_actions` (`POST /api/issues/*/labels` and `POST
-/api/issues/*/unblock`), all proxied to `ISSUES_UPSTREAM` (default
-`app-rs:4747`), which owns issue create, patch, label replacement, and unblock;
-B5 adds the agent flow: `@agent_flow` (`POST` on
-`/api/issues/*/transition`, `/api/issues/*/comments`, `/api/issues/*/relations`,
-`/api/issues/*/block`, and `/api/issues/*/release`), `@agent_flow_delete`
-(`DELETE` on `/api/issues/*/relations/*`), and `@claims` (`POST
-/api/claims/next`), all proxied to `AGENT_UPSTREAM` (default `app-rs:4747`),
-which owns transition, comments, relation add/remove, block, release, and
-claim-next; and a bare fallback is proxied to `APP_UPSTREAM` (Node), so the
-routes outside those matchers, the webhook, `/api/events`, static assets, and
-the passkey routes other than availability, including the
-`/api/session/passkey*` routes until B10, stay on `app`. Only
-Caddy faces the network, and Postgres is reachable only from
-loopback on the host. The development `docker-compose.yml` at the repository
-root is unchanged.
+Startup is health-gated in order: `db` healthy, then `app`, then `caddy`.
+`deploy/routes.caddy` sends all traffic to `app:4747` with the
+SSE route flushed (`flush_interval -1`) and every other route on the same
+upstream, so there is one owner and no per-slice switch. Only Caddy faces the
+network, and Postgres is reachable only from loopback on the host. The
+development `docker-compose.yml` at the repository root is unchanged.
 
 Setup:
 
@@ -106,7 +84,7 @@ automatically: the same file feeds variable interpolation and the containers.
 Fill `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `CURVED_UI_TOKEN`,
 `GITHUB_WEBHOOK_SECRET`, `CURVED_DOMAIN`, `ACME_EMAIL`, and
 `CURVED_HSTS_MAX_AGE`, and keep `COOKIE_SECURE=1` for the HTTPS stack. The file
-also carries optional host-port and image overrides, plus commented
+also carries optional host-port and image overrides, and commented
 `CURVED_WEBAUTHN_ORIGINS` and `CURVED_WEBAUTHN_RP_ID` overrides. Passkey origins
 default to `https://$CURVED_DOMAIN` and the RP ID to that hostname, so an
 existing `deploy/.env` needs no new key. The file is gitignored, so secrets stay
@@ -149,57 +127,21 @@ Operations:
 ```sh
 docker compose -f deploy/docker-compose.yml ps
 docker compose -f deploy/docker-compose.yml logs -f app
-docker compose -f deploy/docker-compose.yml logs -f app-rs
 docker compose -f deploy/docker-compose.yml down
 ```
 
-`ps` reports each service's health. The `app` health check authenticates with
-`CURVED_UI_TOKEN` against `/api/projects`, so `healthy` means the API answers
-real requests, not merely that the port is open. `app-rs` reports healthy when
-`curved healthcheck` completes its Postgres ping and loopback listener check; it
-serves the Caddy read, session, write, issue write, and agent-flow matchers.
-`logs -f app` follows the Node server and `logs -f app-rs` the Rust one; swap in
-`db` or `caddy` for the others. Compose sets `CURVED_REQUEST_LOG=1` on both app
-services, so each request logs one plain line, `<METHOD> <path-without-query>
-<status>`, which the gates use to prove route ownership. `READS_UPSTREAM` names
-the app that serves the read matcher (default `app-rs:4747`),
-`SESSION_UPSTREAM` the one that serves the session matcher (default
-`app-rs:4747`), `WRITES_UPSTREAM` the one that serves the project and feature
-write matcher (default `app-rs:4747`), `ISSUES_UPSTREAM` the one that serves
-the issue write matchers: `POST /api/issues`, `PATCH /api/issues/<key>`, `POST
-/api/issues/<key>/labels`, and `POST /api/issues/<key>/unblock` (default
-`app-rs:4747`), and `AGENT_UPSTREAM` the one that serves the agent-flow
-matchers: `POST` on `/api/issues/<key>/transition`, `/comments`, `/relations`,
-`/block`, and `/release`, `DELETE /api/issues/<key>/relations/<blocking>`, and
-`POST /api/claims/next` (default `app-rs:4747`). Pointing a write upstream back
-at Node reverts that slice without touching the snippet:
-
-```sh
-WRITES_UPSTREAM=app:4747 docker compose -p curved-prod \
-  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
-```
-
-Issue write ownership reverts independently the same way:
-
-```sh
-ISSUES_UPSTREAM=app:4747 docker compose -p curved-prod \
-  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
-```
-
-Agent-flow ownership reverts independently again:
-
-```sh
-AGENT_UPSTREAM=app:4747 docker compose -p curved-prod \
-  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
-```
-
-`READS_UPSTREAM=app:4747 scripts/compose-smoke.sh`
-proves the read rollback direction with the same assertions. Reverting a single
-snippet restores Node ownership with no data action. Postgres
-binds only to
+`ps` reports each service's health. The `app` health check runs
+`curved healthcheck` (a Postgres ping plus a loopback listener check), so
+`healthy` means the database and the HTTP socket are reachable. `logs -f app`
+follows the server; swap in `db` or `caddy` for the others. Compose sets
+`CURVED_REQUEST_LOG=1`, so each request logs one plain line, `<METHOD>
+<path-without-query> <status>`, which the gates use to assert traffic crossed
+the expected route. Caddy sends every request to `app`; there is no per-slice
+upstream switch to flip. Postgres binds only to
 `127.0.0.1:55432` on the host, so an agent on another machine reaches it through
 `deploy/agent-tunnel.sh`, which forwards local `127.0.0.1:55433` to that host
-loopback port; the stack publishes no database port, and
+loopback port; the database port is published only on the host loopback
+interface, never on a public interface, and
 `deploy/provisioning.md` section 19 has the full agent sequence. `down` without
 `-v` stops and removes the containers while keeping the volumes.
 
@@ -217,15 +159,13 @@ over HTTPS: the SPA shell, the `308` redirect from HTTP to HTTPS, no HSTS while
 `CURVED_HSTS_MAX_AGE` is empty and `Strict-Transport-Security: max-age=31536000`
 after enabling it, a gzip-compressed JS asset, `401` then `200` on
 `/api/projects`, the `Secure` session cookie, project and issue creation,
-`/api/ready`, issue detail, `/api/issues`, an SSE `ready` frame plus an
+`/api/ready`, issue detail, `/api/issues`, the passkey availability, listing,
+options, completion, and deletion probes, an SSE `ready` frame plus an
 `issues_changed` frame for the project within 5s, `401` for an unsigned
-`POST /webhooks/github`, the loopback-only Postgres bind, both `app` and
-`app-rs` healthy, and that neither app service publishes a host port. It also
-proves ownership from the request logs: `/api/me`, project detail, `/api/ready`,
-and issue detail appear only in the `READS_UPSTREAM` app's log (app-rs by
-default), `POST /webhooks/github 401` only in `app`'s, and the direct owner probe
-only in `app-rs`'s. The project list is not asserted because the Node healthcheck
-polls it. `npm run smoke:compose -- --keep` keeps the smoke image for inspection.
+`POST /webhooks/github`, the loopback-only Postgres bind, `app` healthy, and
+that `app` publishes no host port. It also asserts from the request log that the
+API, SSE, webhook, passkey, and static requests reached the one `app` service.
+`npm run smoke:compose -- --keep` keeps the smoke image for inspection.
 
 ## Provisioning the Oracle host
 
@@ -254,8 +194,8 @@ The network boundary is four ingress rules and nothing else:
 | 443 | UDP | HTTP/3 |
 
 There is no public 5432 and no public 4747. Postgres is published only on
-`127.0.0.1:55432` on the host, which is what an SSH tunnel targets, and neither
-app service publishes a host port. SSH is key-only with password and root login disabled
+`127.0.0.1:55432` on the host, which is what an SSH tunnel targets, and the
+`app` service publishes no host port. SSH is key-only with password and root login disabled
 through `/etc/ssh/sshd_config.d/00-curved-access.conf`. The `deploy` account is
 in the `docker` group, which is root-equivalent: Docker can mount the host
 filesystem, so treat its key as a root key.
@@ -302,7 +242,8 @@ listeners, the stack health,
 asset), `caddy-issuance` (an ACME certificate obtained for the domain in the
 Caddy log), `https-api` (200 authenticated, 401 unauthenticated), and `webhook`
 (an unsigned delivery is 401 and a correctly signed unknown-key delivery is
-200). The bootstrap ends with `bootstrap-host: ok` and the verifier with
+200, signed with `/curved hmac` inside the container). The bootstrap ends with
+`bootstrap-host: ok` and the verifier with
 `verify-host: ok`; any other ending is a failure. A reboot proof is in
 `deploy/provisioning.md` section 9.4.
 
@@ -319,7 +260,7 @@ checks are operator-executed.
 ### Agent access to the deployed database
 
 Agents reach the deployed Postgres through an SSH tunnel, never a public port.
-At B0 the image ships `/curved` at its root, so the agent identity can be minted
+The image ships `/curved` at its root, so the agent identity can be minted
 on the host from `/srv/curved/checkout` at the deployed commit:
 
 ```sh
@@ -331,7 +272,8 @@ docker compose -p curved-prod --env-file deploy/.env -f deploy/docker-compose.ym
 The workstation path still works and needs no image: the `curved` wrapper on
 `PATH` loads the deployed `DATABASE_URL` and opens the tunnel before it runs the
 checkout binary, and `agent add` needs no agent token. Without the wrapper,
-build once with `cargo build --workspace --release --locked`, export the tunneled
+build once with `npm run build:web` and then
+`cargo build --workspace --release --locked`, export the tunneled
 `DATABASE_URL` shown below, run `target/release/curved agent add <name>`, and
 set `CURVED_CLI_BIN` to that build when a harness should spawn it.
 
@@ -347,8 +289,9 @@ export CURVED_AGENT_TOKEN=crv_...
 ```
 
 `deploy/agent-preflight.sh` fails unless the checkout matches the revision
-recorded in `/srv/curved/release-state`, which is the promoted `main` commit the
-host last deployed. An agent working on `working` must run the preflight from a
+recorded in `/srv/curved/release-state` and the sha embedded in the running
+container's `curved version`, which identify the promoted `main` commit the host
+last deployed. An agent working on `working` must run the preflight from a
 clean `main` checkout or worktree, or pass `--checkout`; a feature-branch HEAD is
 expected to differ. `deploy/agent-tunnel.sh` forwards local `127.0.0.1:55433` to
 the host's loopback `55432`, leaving `55432` to local development. The `deploy`
@@ -377,11 +320,11 @@ cd /srv/curved/checkout
 ./deploy/restore.sh caddy /srv/curved/backups/nightly/latest --yes
 ```
 
-A production restore verifies `SHA256SUMS` first, stops `app` and `app-rs`,
-replays the dump with `pg_restore --clean --if-exists`, and leaves both stopped
-so the data is checked before anything serves; bring them back with
+A production restore verifies `SHA256SUMS` first, stops `app`, replays the dump
+with `pg_restore --clean --if-exists`, and leaves it stopped
+so the data is checked before anything serves; bring it back with
 `./deploy/release.sh rollback <tag>`. `--database NAME` restores into a separate
-database as a drill with both services left running, `--yes` is mandatory either
+database as a drill with the service left running, `--yes` is mandatory either
 way, and a Caddy restore needs a set whose manifest records `caddy=archived`. The
 sets live on the same data volume as the database, so they cover a bad
 migration, a dropped table, or an accidental `down -v`, but not host or volume
@@ -393,8 +336,8 @@ restore and a host rebuild, is `deploy/provisioning.md` section 17.
 ## Releasing
 
 A push to `main` is a human promotion merge of `working`, so it deploys.
-`.github/workflows/verify.yml` runs `Verify` on that push first, and a second
-job, `deploy`, declares `needs: verify` and
+`.github/workflows/verify.yml` runs the required jobs on that push, and the
+`deploy` job declares `needs: [verify, parity, rust]` and
 `if: github.ref == 'refs/heads/main'`, so it cannot start before verification
 passes or from any branch. The runner has no checkout and no write permission:
 it validates three repository secrets, writes two of them under `$RUNNER_TEMP`
@@ -404,8 +347,8 @@ The promotion pull request itself has no check runs:
 `scripts/open-promotion-pr.sh` creates it with `GITHUB_TOKEN`, and GitHub does
 not trigger workflows for a pull request created with `GITHUB_TOKEN`. The
 feature pull requests that merge into `working` are gated by the required
-`Verify` check at merge time, and the `main` push is verified again before
-`deploy` runs.
+`Verify`, `Parity`, and `Rust` checks at merge time, and the `main` push is
+verified again before `deploy` runs.
 
 - `DEPLOY_SSH_KEY` - the private key for the `deploy` account.
 - `DEPLOY_KNOWN_HOSTS` - the pinned `known_hosts` line for the server, so host
@@ -432,21 +375,22 @@ seven-character HEAD commit, and follows a fixed order:
    curved:<short>` into `/srv/curved/backups/pre-deploy/<timestamp>`. A failure
    exits 1 with `release: error: the pre-deploy backup failed; no migration,
    container, image tag, or state change happened`, before anything is built.
-3. Build the image both app services use with `CURVED_IMAGE=curved:<short>`.
+3. Build the image with `CURVED_IMAGE=curved:<short>` and
+   `CURVED_GIT_SHA=$(git rev-parse HEAD)`, so the binary embeds the deployed
+   commit.
 4. Run `/curved migrate` once in a throwaway `app` container with
    `run --rm --no-deps -T app /curved migrate`. A failing migration exits the
    script immediately and prints that the previous app is still serving; neither
-   app service nor Caddy is recreated, nothing is retagged, and no release state
+   `app` nor Caddy is recreated, nothing is retagged, and no release state
    is written.
-5. Recreate `app` and `app-rs` with the new image, `--no-deps --wait
+5. Recreate `app` with the new image, `--no-deps --wait
    --wait-timeout 600`.
 6. Recreate `caddy`, then force the mounted route config to load with
    `exec -T caddy caddy reload --config /etc/caddy/Caddyfile`; a bind-mounted
    file change is not a container-config change.
-7. Run the internal pre-flip gate `exec -T app /curved healthcheck` and
-   `exec -T app-rs /curved healthcheck`. At B1 this checks a Postgres ping plus
-   the loopback listener; a failure exits before the public probe and before
-   anything is tagged.
+7. Run the internal pre-flip gate `exec -T app /curved healthcheck`. It checks a
+   Postgres ping plus the loopback listener; a failure exits before the public
+   probe and before anything is tagged.
 8. Probe `https://$CURVED_DOMAIN/api/projects` with the UI bearer token, a
    ten-second request timeout, and 30 attempts two seconds apart. With an empty
    `ACME_EMAIL` the probe extracts Caddy's internal root CA from
@@ -492,34 +436,12 @@ To roll back, name the tag to restore:
 ```
 
 `rollback` normalizes `curved:<tag>`, requires the image to exist locally
-(`docker image inspect`), and runs no migrations. It recreates `app` and
-`app-rs`, then `caddy` with the same explicit `caddy reload`, using
+(`docker image inspect`), and runs no migrations. It recreates `app`, then
+`caddy` with the same explicit `caddy reload`, using
 `CURVED_IMAGE=curved:<tag>`, applies the same public-probe rules, and updates
-the state file on success. It does not revert `deploy/routes.caddy`, so a routing
-rollback is a commit plus a reload. For the B1 read slice the flip is env-only and
-needs no revert:
-
-```sh
-READS_UPSTREAM=app:4747 docker compose -p curved-prod \
-  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
-```
-
-Putting `READS_UPSTREAM=app:4747` in `deploy/.env` and rerunning the same `up`
-makes the rollback persist across later releases. Recreating `caddy` re-reads the
-upstream environment; `caddy reload` alone does not. The rollback takes no backup
-of its own.
-
-The B2 session slice flips the same way:
-
-```sh
-SESSION_UPSTREAM=app:4747 docker compose -p curved-prod \
-  --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-deps caddy
-```
-
-Putting `SESSION_UPSTREAM=app:4747` in `deploy/.env` and rerunning the same `up`
-persists that rollback too, with the same re-read rule for `caddy`. Only `POST`
-and `DELETE /api/session` move with this knob; the passkey session routes
-(`/api/session/passkey*`) stay on Node until B10.
+the state file on success. It does not revert configuration, so a change to
+`deploy/routes.caddy` or `deploy/Caddyfile` is a commit plus a reload. The
+rollback takes no backup of its own.
 
 A rollback also prints that a migration which is not backward compatible needs a
 database restore instead of an image rollback: the newer schema stays in place
@@ -531,8 +453,8 @@ release wrote, then roll back the image:
 ./deploy/release.sh rollback <tag>
 ```
 
-The restore stops `app` and `app-rs` and leaves both stopped, so the rollback is
-what brings them back. `deploy/provisioning.md` section 14.4 has the full order, and section 17
+The restore stops `app` and leaves it stopped, so the rollback is
+what brings it back. `deploy/provisioning.md` section 14.4 has the full order, and section 17
 documents the set layout, the manual commands, the drill restore, and the Caddy
 restore.
 
@@ -578,24 +500,29 @@ browser sessions stay valid; only new token logins use the new value.
 ## Continuous integration
 
 `.github/workflows/verify.yml` runs on every push and pull request targeting
-`working` or `main`, and on manual dispatch. The required check on `working` is
-named `Verify`; branch protection requires it there, while `main` requires no
-check because only the human promotion merge reaches it. One global concurrency
-group, `verify`, with `cancel-in-progress: false`, queues runs so two never
-execute at once: a new run waits for the running one instead of interrupting it,
-so an in-flight verification is never interrupted by a newer push.
+`working` or `main`, and on manual dispatch. The required checks on `working`
+are `Verify`, `Parity`, and `Rust`; branch protection requires them there, while
+`main` requires no checks because only the human promotion merge reaches it. One
+global concurrency group, `verify`, with `cancel-in-progress: false`, queues runs
+so two never execute at once: a new run waits for the running one instead of
+interrupting it, so an in-flight verification is never interrupted by a newer
+push.
 
 The `verify` job runs on `ubuntu-latest` with a 20 minute timeout and read-only
-contents permission. It starts a `postgres:18-alpine` service container
-published on host port 55432 with the same `curved` user, password, and database
-as `docker-compose.yml`, gated by `pg_isready`. The job pins Node 26 with the
-npm cache, runs `npm ci`, then `npm run typecheck`, `npm run check:arch`,
-`npm test`, and `npm run build:web`. `DATABASE_URL` and `TEST_DATABASE_URL` are
-set explicitly to the repository defaults,
+contents permission. It declares no services and no database environment,
+because it touches neither Postgres nor cargo. It pins Node 26 with the npm
+cache, runs `npm ci`, then the web typecheck, the web architecture check, the
+docs check, the tests, and `npm run build:web`. The `Rust` and `Parity` jobs
+each start their own `postgres:18-alpine` service container published on host
+port 55432 with the same `curved` user, password, and database as
+`docker-compose.yml`, gated by `pg_isready`, and set `DATABASE_URL` and
+`TEST_DATABASE_URL` explicitly to the repository defaults,
 `postgres://curved:curved@127.0.0.1:55432/curved` and the `curved_test` database
-on the same server.
+on the same server. The `Parity` job replays the frozen goldens against the Rust
+binary, and the `Rust` job runs the cargo gates plus `cargo xtask contract
+--check`.
 
-A second job, `deploy`, declares `needs: verify` and
+A further job, `deploy`, declares `needs: [verify, parity, rust]` and
 `if: github.ref == 'refs/heads/main'`, so it cannot run before verification
 passes or from any branch. It deploys to the host over SSH as described under
 "Releasing": the workflow gives it no checkout and no write token.
@@ -605,7 +532,8 @@ passes or from any branch. It deploys to the host over SSH as described under
 Two workflows move a feature branch to the released branch:
 
 - `.github/workflows/auto-merge.yml` runs for non-draft pull requests from this
-  repository into `working`. It waits for the required `Verify` check with
+  repository into `working`. It waits for the required `Verify`, `Parity`, and
+  `Rust` checks with
   `gh pr checks --required`, merges with `--merge --match-head-commit`, runs
   `scripts/open-promotion-pr.sh main working`, and deletes the merged branch. A
   new push supersedes the in-flight run, and repository auto-merge is disabled,
@@ -625,7 +553,7 @@ setup. It applies merge commits as the only merge method, squash and rebase
 merges off, delete-branch-on-merge on, and native auto-merge off; sets the
 Actions default token permission to read and allows Actions to create and
 approve pull requests; and applies branch protection: `working` requires the
-`Verify` status check, both branches block force pushes and deletion, and
+`Verify`, `Parity`, and `Rust` status checks, both branches block force pushes and deletion, and
 `main` requires no status check. It resolves the repository from `GH_REPO` or
 the current checkout, needs an authenticated `gh` with admin rights, never
 creates `working`, and fails when it is missing with the bootstrap command

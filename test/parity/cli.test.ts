@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { createPorts } from "../../src/adapters/postgres/ports.ts";
-import { createDatabase } from "../../src/adapters/postgres/pool.ts";
-import { createAgent } from "../../src/application/agents.ts";
-import { createFeature } from "../../src/application/features.ts";
-import { createIssue, moveIssue } from "../../src/application/issues.ts";
-import type { Ports } from "../../src/application/ports.ts";
-import { createProject } from "../../src/application/projects.ts";
-import { addRelation } from "../../src/application/relations.ts";
 import { runCli } from "./lib/command.ts";
+import {
+  seedAgent,
+  seedAgentClaim,
+  seedFeature,
+  seedIssue,
+  seedProject,
+  seedRelation,
+  withSeed,
+} from "./lib/seed.ts";
 import {
   resetParityDatabase,
   withParityDatabase,
@@ -65,18 +66,6 @@ interface GoldenCase {
   /** Only the catalog case carries the ordered command paths. */
   paths?: string[];
   steps: GoldenStep[];
-}
-
-async function withPorts<T>(
-  database: ParityDatabase,
-  fn: (ports: Ports) => Promise<T>,
-): Promise<T> {
-  const db = createDatabase(database.url);
-  try {
-    return await fn(createPorts(db));
-  } finally {
-    await db.close();
-  }
 }
 
 /**
@@ -208,7 +197,7 @@ function helpResolutionCase(): CliCase {
 function lazyConfigCase(): CliCase {
   return {
     id: "help-with-invalid-port",
-    seed: "valid database, but PORT is rejected eagerly by the Node composition root",
+    seed: "valid database; the frozen golden was recorded from the eager Node composition root",
     env: { PORT: "invalid" },
     steps: [
       { args: ["--help"], portCrash: true },
@@ -222,8 +211,8 @@ function jsonPositionCase(): CliCase {
     id: "json-position",
     seed: "project TAC seeded through createProject",
     seedDatabase: (database) =>
-      withPorts(database, async (ports) => {
-        await createProject(ports, { key: "TAC", name: "Tac" });
+      withSeed(database, async (client) => {
+        await seedProject(client, "TAC", "Tac");
         return {};
       }),
     steps: [
@@ -310,9 +299,9 @@ function issueAddCase(): CliCase {
     id: "issue-add",
     seed: "project TAC and agent alice seeded through the application layer",
     seedDatabase: (database) =>
-      withPorts(database, async (ports) => {
-        await createProject(ports, { key: "TAC", name: "Tac" });
-        const { token } = await createAgent(ports, "alice");
+      withSeed(database, async (client) => {
+        await seedProject(client, "TAC", "Tac");
+        const { token } = await seedAgent(client, "alice");
         return { CURVED_AGENT_TOKEN: token };
       }),
     steps: [
@@ -360,10 +349,10 @@ function issueLifecycleCase(): CliCase {
     id: "issue-lifecycle",
     seed: "project TAC with issues TAC-1 and TAC-2 seeded through createIssue",
     seedDatabase: (database) =>
-      withPorts(database, async (ports) => {
-        await createProject(ports, { key: "TAC", name: "Tac" });
-        await createIssue(ports, { project: "TAC", title: "First task" });
-        await createIssue(ports, { project: "TAC", title: "Second task" });
+      withSeed(database, async (client) => {
+        await seedProject(client, "TAC", "Tac");
+        await seedIssue(client, { project: "TAC", title: "First task" });
+        await seedIssue(client, { project: "TAC", title: "Second task" });
         return {};
       }),
     steps: [
@@ -422,21 +411,16 @@ function issueRelationsCase(): CliCase {
     id: "issue-block-relations",
     seed: "TAC-1 claimed by alice through moveIssue; TAC-2 idle",
     seedDatabase: (database) =>
-      withPorts(database, async (ports) => {
-        await createProject(ports, { key: "TAC", name: "Tac" });
-        await createIssue(ports, {
+      withSeed(database, async (client) => {
+        await seedProject(client, "TAC", "Tac");
+        await seedIssue(client, {
           project: "TAC",
           title: "Worker task",
           status: "todo",
         });
-        await createIssue(ports, { project: "TAC", title: "Other task" });
-        const { token } = await createAgent(ports, "alice");
-        await moveIssue(ports, {
-          key: "TAC-1",
-          to: "in_progress",
-          actor: "agent",
-          agent: "alice",
-        });
+        await seedIssue(client, { project: "TAC", title: "Other task" });
+        const { token } = await seedAgent(client, "alice");
+        await seedAgentClaim(client, "TAC-1", "alice");
         return { CURVED_AGENT_TOKEN: token };
       }),
     steps: [
@@ -458,10 +442,10 @@ function featurePlanCase(): CliCase {
     id: "feature-plan",
     seed: "project TAC with features F1 and F2 seeded through createFeature",
     seedDatabase: (database) =>
-      withPorts(database, async (ports) => {
-        await createProject(ports, { key: "TAC", name: "Tac" });
-        await createFeature(ports, { project: "TAC", title: "First feature" });
-        await createFeature(ports, {
+      withSeed(database, async (client) => {
+        await seedProject(client, "TAC", "Tac");
+        await seedFeature(client, { project: "TAC", title: "First feature" });
+        await seedFeature(client, {
           project: "TAC",
           title: "Second feature",
           description: "Details",
@@ -502,20 +486,20 @@ function readyQueueCase(): CliCase {
     id: "ready-queue",
     seed: "TAC-1 and TAC-2 todo; TAC-1 blocks TAC-2; agent alice",
     seedDatabase: (database) =>
-      withPorts(database, async (ports) => {
-        await createProject(ports, { key: "TAC", name: "Tac" });
-        await createIssue(ports, {
+      withSeed(database, async (client) => {
+        await seedProject(client, "TAC", "Tac");
+        await seedIssue(client, {
           project: "TAC",
           title: "Ready one",
           status: "todo",
         });
-        await createIssue(ports, {
+        await seedIssue(client, {
           project: "TAC",
           title: "Blocked one",
           status: "todo",
         });
-        await addRelation(ports, { blocked: "TAC-2", blocking: "TAC-1" });
-        const { token } = await createAgent(ports, "alice");
+        await seedRelation(client, { blocked: "TAC-2", blocking: "TAC-1" });
+        const { token } = await seedAgent(client, "alice");
         return { CURVED_AGENT_TOKEN: token };
       }),
     steps: [
@@ -535,25 +519,25 @@ function claimReviewReleaseCase(): CliCase {
     id: "claim-review-release",
     seed: "TAC-1/TAC-2/TWO-1 todo; agent alice across two projects",
     seedDatabase: (database) =>
-      withPorts(database, async (ports) => {
-        await createProject(ports, { key: "TAC", name: "Tac" });
-        await createProject(ports, { key: "TWO", name: "Two" });
-        await createIssue(ports, {
+      withSeed(database, async (client) => {
+        await seedProject(client, "TAC", "Tac");
+        await seedProject(client, "TWO", "Two");
+        await seedIssue(client, {
           project: "TAC",
           title: "Alpha task",
           status: "todo",
         });
-        await createIssue(ports, {
+        await seedIssue(client, {
           project: "TAC",
           title: "Beta task",
           status: "todo",
         });
-        await createIssue(ports, {
+        await seedIssue(client, {
           project: "TWO",
           title: "Other task",
           status: "todo",
         });
-        const { token } = await createAgent(ports, "alice");
+        const { token } = await seedAgent(client, "alice");
         return { CURVED_AGENT_TOKEN: token };
       }),
     steps: [
@@ -576,13 +560,13 @@ function gitBranchCase(): CliCase {
     id: "git-branch",
     seed: "TAC-1 title whose 60-character slug slice ends in a dash; TAC-2 plain",
     seedDatabase: (database) =>
-      withPorts(database, async (ports) => {
-        await createProject(ports, { key: "TAC", name: "Tac" });
-        await createIssue(ports, {
+      withSeed(database, async (client) => {
+        await seedProject(client, "TAC", "Tac");
+        await seedIssue(client, {
           project: "TAC",
           title: `${"a".repeat(59)} bbb`,
         });
-        await createIssue(ports, {
+        await seedIssue(client, {
           project: "TAC",
           title: "Fix login bug",
         });

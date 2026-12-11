@@ -15,7 +15,10 @@ metadata:
 # Curved CLI
 
 The CLI enforces the same rules as MCP and HTTP and talks to Postgres directly,
-not over HTTP. It never runs SQL itself.
+not over HTTP. It never runs SQL itself. For the agent work loop and MCP tools
+use `curved-agent`; for HTTP use `curved-api`; the capability matrix at
+https://github.com/DietKyle956/Curved/blob/main/docs/capability-matrix.md maps
+each capability to its surface.
 
 ## Curved's rules
 
@@ -64,13 +67,17 @@ not over HTTP. It never runs SQL itself.
 ## Setup
 
 - A checkout of the Curved repository and the Rust `curved` binary, built with
-  `cargo build --workspace --release --locked`. The binary is
-  `target/release/curved`; put it on `PATH` or invoke it by path.
-- Every database-backed command (everything except `help`) needs
-  `DATABASE_URL`, for example
-  `postgres://<user>:<password>@<host>:<port>/<database>`. The database must be
-  reachable from the machine running the CLI: local Compose (`npm run db`) or
-  an operator-provided route. Never assume a public Postgres port.
+  `npm run build:web` first and then
+  `cargo build --workspace --release --locked` (the release build embeds
+  `web/dist`). The binary is `target/release/curved`; put it on `PATH` or invoke
+  it by path.
+- Database-backed commands read `DATABASE_URL`, for example
+  `postgres://<user>:<password>@<host>:<port>/<database>`; when it is unset the
+  binary falls back to the local development database. `curved version` and
+  `curved hmac` never read the database and need no `DATABASE_URL`. The
+  database must be reachable from the machine running the CLI: local Compose
+  (`npm run db`) or an operator-provided route. Never assume a public Postgres
+  port.
 - `ready`, `claim`, `review`, `release`, `issue block`, `feature add
   --as-agent`, `issue add`/`issue list`/`issue show` with `--as-agent`, and
   `issue relate`/`issue unrelate` with `--as-agent` need `CURVED_AGENT_TOKEN`
@@ -81,9 +88,19 @@ not over HTTP. It never runs SQL itself.
   CLI at the binary, and `CURVED_CLI_ARGS` supplies its leading argv;
   `curved version` prints the package version plus the commit baked at build
   time.
-- Usage errors exit 2 with the usage text; service errors exit 1 with
-  `code: message` on stderr; success exits 0. `--json` may appear anywhere and
-  prints machine-readable JSON on stdout.
+- Usage errors exit 2 with the top-level usage on stderr, except `curved hmac`,
+  whose unexpected-argument error is one `curved hmac: <message>` line with no
+  usage block. Service errors exit 1 with `code: message` on stderr; success
+  exits 0. Every catalogued command, `migrate` included, accepts
+  `-h`/`--help` and exits 0, discarding unknown options beside the flag. The
+  binary-only words (`serve`, `mcp`, `healthcheck`, `version`, `hmac`) reject
+  it: `curved serve --help` and `curved help serve` exit 2 with `unknown
+  command "serve"` plus the top-level usage.
+- `--json` is position-independent: it may appear before or after the command
+  word, except after `curved hmac`, which rejects it. It prints JSON on stdout;
+  `project list` prints an array, `project show`, `feature move`, `agent add`,
+  `ready`, `claim`, `review`, and `release` print objects, and `migrate --json`
+  prints the applied-version array.
 
 ## Projects (human actor)
 
@@ -239,10 +256,25 @@ title with every run of non-alphanumeric characters replaced by `-`, leading
 hyphens removed, truncated to 60 characters, and trailing hyphens removed; an
 empty slug leaves the key alone.
 
-## Migrations
+## Binary subcommands
 
-`migrate` applies pending migrations and prints the comma-joined versions once,
-or `already up to date`.
+The binary also carries six reserved words:
+
+- `migrate` applies pending migrations, prints the comma-joined versions once or
+  `already up to date`, and reads `DATABASE_URL`; `--json` prints the version
+  array instead.
+- `serve` runs the HTTP server on `PORT` (default 4747) and requires
+  `CURVED_UI_TOKEN`; it reads `DATABASE_URL` and never migrates, so run
+  `curved migrate` first.
+- `mcp` serves the MCP tools over JSON-RPC stdio; it reads `DATABASE_URL` and
+  `CURVED_AGENT_TOKEN` and exits 0 on stdin EOF or a signal.
+- `healthcheck` pings Postgres through `DATABASE_URL` and connects to the local
+  listener on `PORT`; it needs no UI token and exits nonzero on either failure.
+- `version` prints `0.1.0+<sha>`, the package version plus the build-time
+  revision; it never reads the database.
+- `hmac` signs the bytes on stdin with `GITHUB_WEBHOOK_SECRET` and prints
+  `sha256=<hex>`; it never reads the database and rejects any argument with
+  exit 2.
 
 ## Errors and fixes
 

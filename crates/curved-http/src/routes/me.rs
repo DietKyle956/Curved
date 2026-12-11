@@ -9,18 +9,11 @@ use curved_application::AppResult;
 use serde::Serialize;
 
 use crate::error::{json_response, route_not_found};
-use crate::routes::RequestContext;
+use crate::routes::{ActorBody, RequestContext};
 
 #[derive(Serialize)]
 struct MeBody {
     actor: ActorBody,
-}
-
-#[derive(Serialize)]
-struct ActorBody {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    name: Option<String>,
 }
 
 /// Returns `None` when the request is not this route at all; a matched branch

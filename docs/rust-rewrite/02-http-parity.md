@@ -10,7 +10,7 @@ axum/hyper defaults are `[INFERENCE]` until the parity harness proves them.
 - Node bridge and response writing: `src/adapters/http/transport.ts`.
 - Identity/cookies: `src/adapters/http/auth.ts`; errors: `src/adapters/http/errors.ts`.
 - Webhook: `src/adapters/http/webhook.ts`, `src/adapters/github/{signature,payload}.ts`.
-- SSE: `src/adapters/sse/stream.ts`; static: `src/adapters/static/spa.ts`; wiring: `src/composition/server.ts`.
+- SSE: `src/adapters/sse/stream.ts`; static: `src/adapters/static/spa.ts`; wiring: the retired Node server composition module (`src/composition/`).
 - Contract tests: `test/http.test.ts`, `test/feature-http.test.ts`, `test/sse.test.ts`,
   `test/github.test.ts`, `test/server-entry.test.ts`; edge: `deploy/Caddyfile`; client:
   `web/src/adapters/api-client.ts`, `web/src/adapters/realtime.ts`.
@@ -160,14 +160,15 @@ so a non-empty body with a non-JSON type is 400 even though no field is used.
   sent with `content-length`. No timeout, compression, or access log.
 - Unexpected exceptions log once and return
   `500 {"error":{"code":"internal","message":"Internal server error"}}` (`app.ts:804-810`).
-- **Outer transport catch.** `createNodeServer` wraps the whole `app.handle(...).then(writeResponse)`
-  chain (`transport.ts:147-159`). If `app.handle` rejects, or the response write fails before headers
-  are sent, it logs the error and writes `500` with `content-type: text/plain; charset=utf-8` and body
-  `Internal Server Error\n` - outside the JSON envelope. If headers were already sent it destroys the
-  socket instead. This is a distinct observable behavior; reproduce it as an explicit outer catch, not
-  hyper's default fallback.
+- **Outer transport catch.** `createNodeServer` also guards the whole
+  `app.handle(...).then(writeResponse)` chain (`transport.ts:147-159`), but `handle` catches every
+  application error itself, so an internal failure is always the JSON
+  `500 {"error":{"code":"internal","message":"Internal server error"}}`. The `text/plain`
+  `Internal Server Error\n` branch is unreachable for handler errors and only covers a rejected
+  `handle` or a write failure before headers; if headers were already sent it destroys the socket.
+  Rust mirrors the JSON envelope; do not add a `text/plain` fallback.
 
-Startup/shutdown (`server.ts:10-78`): empty `CURVED_UI_TOKEN` writes
+Startup/shutdown (retired Node server module, lines 10-78): empty `CURVED_UI_TOKEN` writes
 `CURVED_UI_TOKEN is required to start the HTTP server\n` to stderr and exits 1 before Postgres;
 otherwise build pool/hub/app, listen on `PORT` (default 4747), print
 `curved listening on http://127.0.0.1:<port>`. SIGINT/SIGTERM: close hub (LISTEN client), close
@@ -192,10 +193,19 @@ HTTP guards add 403 `"this action is restricted to humans"` / `"restricted to ag
 
 ## 7. Static SPA (`spa.ts`)
 
+Landed natively in `crates/curved-http/src/spa.rs`: the Rust handler reproduces
+the adapter below, and `crates/curved-http/build.rs` embeds `web/dist` for
+release builds (`CURVED_WEB_DIST` or a debug-build `web/dist` otherwise). Caddy
+hands it top-level `GET`/`HEAD` outside `/api`, `/api/*`, and the exact
+`/webhooks/github` through `STATIC_UPSTREAM` (default `app-rs:4747`), and
+`STATIC_UPSTREAM=app:4747` returns the slice to Node. The behavior below is the
+reference.
+
 Only reachable from top-level GET/HEAD; `/api` and exact webhook path are excluded. Decode pathname;
 decode failure, NUL, or backslash -> 404 `text/plain; charset=utf-8` `"Not found\n"`. Split on `/`,
 drop empties, reject any `.`/`..` -> same 404. Resolve under `webDistDir` (default `<cwd>/web/dist`,
-`app.ts:305`); any read failure, directory, permission error, or root-escape check falls back to
+`app.ts:305`); unsafe decoded paths are rejected before resolution, and any read
+failure, directory, or permission error falls back to
 `index.html`; if that also fails -> 503 `text/plain; charset=utf-8`, `cache-control: no-store`, body
 `"The web UI is not built: web/dist/index.html is missing. Run `npm run build` to build the web UI into web/dist.\n"`.
 Success: 200, explicit `content-length`, MIME map (`.html`/`.js`/`.css` with `charset=utf-8`, `.svg`,
@@ -317,11 +327,11 @@ headers; `[INFERENCE]` `Sse` supplies `text/event-stream` and `no-cache` but not
 closes immediately (status is fixed before the stream start error); replicate that if strict parity
 is required, otherwise document a 500 divergence.
 
-Static: prefer a small `tokio::fs` handler with the MIME map, cache rule, explicit `content-length`,
-and HEAD suppression. `ServeDir` adds `last-modified`/conditional/Range behavior and different MIME
-guesses; if used, wrap with `append_index_html_on_directories(false)` + index fallback + header
-mapper and accept/remove those differences after parity tests. The 503 and traversal 404 bodies stay
-custom.
+Static (landed in `crates/curved-http/src/spa.rs`): a small reader serves either
+the `CURVED_WEB_DIST`/debug directory or the embedded release set with the MIME
+map, cache rule, explicit `content-length`, and HEAD suppression. `ServeDir` is
+rejected because it adds `last-modified`/conditional/Range behavior and
+different MIME guesses; the 503 and traversal 404 bodies stay custom.
 
 Lifecycle: load `.env` without overriding, validate the UI token before creating the pool, bind
 `0.0.0.0:PORT`, print the same startup line, serve with `with_graceful_shutdown`. On SIGINT/SIGTERM
@@ -338,7 +348,7 @@ the pool, exit 0; bound the wait (~1 s) because Node force-closes connections. D
 | Empty body | `{}` and content-type skipped (`app.ts:269-272`) | Apply content-type only when non-empty |
 | 1 MiB | Declared-length bytes precheck, then post-decode UTF-16 length; chunked read then cap; 400 not 413 | Disable axum limit; read with 4 MiB + 1 cap; map overflow to validation |
 | Trailing segments | Only issue sub-actions and `POST /api/session/passkey/options` tolerate extras; others 404 | Match each resource's exact shape (`app.ts`) |
-| Transport 500 | Outer catch: `text/plain` `Internal Server Error\n`, not JSON | Explicit outer catch around the handler |
+| Internal 500 | `{"error":{"code":"internal","message":"Internal server error"}}`, `application/json; charset=utf-8` (`app.ts:804-810`), not `text/plain` | `error_response` for `AppError::Internal` |
 | `3.0` as integer | `Number.isInteger(3.0)` true | f64 integral check |
 | Cookie semantics | First duplicate, trim, percent-decode fallback (`auth.ts:62-90`) | Manual parser |
 | Set-Cookie | Exact attribute order and optional trailing `Secure` | Build the string manually |
@@ -374,11 +384,11 @@ flow, and passkeys move from this table's wave 2 to B10.
 | 5 | Agent flow: transition, comments, relations, block, release, claims | highest | Actor matrix, claim ownership, `agent_busy`, `no_ready_issue` |
 | 6 | Webhook | medium | HMAC order, ignore semantics |
 | 7 | `GET /api/events` | high | LISTEN fan-out, cancellation, edge buffering |
-| 8 | Static SPA | medium | Shell, 503/traversal/cache, `web/dist` in the image |
+| 8 | Static SPA (landed in `crates/curved-http/src/spa.rs`) | medium | Shell, 503/traversal/cache, embedded `web/dist` in the release image |
 
 Wave 5 waits for the service-layer claim semantics and the partial unique index to be re-tested on
-real Postgres. Wave 7 depends on the hub and edge config. Wave 8 can move earlier if the Rust image
-ships the exact `web/dist`, but keep it separate so a static regression cannot mask an API one.
+real Postgres. Wave 7 depends on the hub and edge config. Wave 8 landed with the embedded release
+build, but stays separate so a static regression cannot mask an API one.
 
 ## 13. Open questions / risks
 

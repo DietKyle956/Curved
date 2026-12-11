@@ -216,8 +216,15 @@ impl PgPorts {
             .map_err(db::backend)
     }
 
-    /// Closes every pooled connection and refuses new ones.
+    /// Closes the event hub (when one is configured) and then every pooled
+    /// connection, refusing new ones.
+    ///
+    /// Both steps tolerate a repeated call, so a composition root that already
+    /// closed the hub during shutdown can still use this as its final teardown.
     pub async fn close(&self) {
+        if let Some(hub) = &self.hub {
+            hub.close().await;
+        }
         self.pool.close().await;
     }
 }

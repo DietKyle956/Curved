@@ -1,10 +1,10 @@
 # API and webhooks
 
-`node src/composition/server.ts` (or `npm start`) serves the JSON API under
-`/api`, the GitHub webhook at `/webhooks/github`, and the SPA for every other
-path. In the production stack Caddy splits the API between this Node process and
-the Rust `app-rs` service by slice (see `docs/operations.md`); the request and
-response contract below is the same on both sides.
+`curved serve` serves the JSON API under `/api`, the SPA for every other path,
+`GET /api/events`, the passkey routes, and `POST /webhooks/github`. Caddy
+terminates TLS and proxies all traffic to that one `app` service. The request
+and response contract below is the same whether you run the binary locally or
+inside the production image.
 
 ## Prerequisites
 
@@ -15,8 +15,8 @@ response contract below is the same on both sides.
    without it and exits 1 with
    `CURVED_UI_TOKEN is required to start the HTTP server`.
 4. Agent tokens for `crv_` bearers: `curved agent add <name>`.
-5. For the GitHub webhook: export `GITHUB_WEBHOOK_SECRET`, the same secret you
-   give the repository webhook. `POST /webhooks/github` answers
+5. For the GitHub webhook: export `GITHUB_WEBHOOK_SECRET` for `curved serve`, the
+   same secret you give the repository webhook. `POST /webhooks/github` answers
    `503 webhook_not_configured` until it is set.
 6. For passkeys, optional overrides: `CURVED_WEBAUTHN_ORIGINS` takes
    comma-separated origins and `CURVED_WEBAUTHN_RP_ID` takes the relying party
@@ -70,7 +70,8 @@ that identity, there is no users table, and passkey registration or login does
 not create timeline events or a new actor type. Credentials live in
 `passkey_credentials`, sessions in `auth_sessions`, and single-use registration
 and assertion challenges in `webauthn_challenges` (migrations `0006` and `0008`);
-`@simplewebauthn/server` and `@simplewebauthn/browser` implement both flows. Each
+`curved-webauthn` implements the server ceremonies and `@simplewebauthn/browser`
+the browser ceremonies. Each
 credential is bound to one relying party ID, recorded in
 `passkey_credentials.rp_id`, because WebAuthn cannot use a credential under a
 different hostname; rows written before migration `0008` have no RP ID and are
@@ -86,7 +87,11 @@ domain change a passkey from the old name cannot be used: sign in with the UI
 token, add a passkey in the passkeys dialog, then delete the old-domain row,
 which the dialog tags "Different domain". The remaining passkey routes are
 human-only and accept either the UI bearer or the session cookie; only the login
-options and completion pair is unauthenticated.
+options and completion pair is unauthenticated. All of them are served by
+`curved serve`; the statuses and payloads described here are unchanged,
+including `200` for availability and login options, `201` for registration,
+`204` for deletion, and `400`/`401` for a missing challenge, an unregistered
+domain, or a failed assertion.
 
 `GET /api/events` is the one exception: it authenticates by the `curved_session`
 cookie only and ignores `Authorization`, because `EventSource` cannot set request
@@ -106,8 +111,11 @@ Migration `0005` adds `notify_issue_change()`, which fires on
 owning project. `GET /api/events` is a cookie-authenticated `text/event-stream`
 that sends `ready` once the subscription exists, one `issues_changed` frame per
 notification carrying the project id as `data`, and a `ping` every 25 seconds.
-One lazily opened shared `pg.Client` per app runs a single `LISTEN
-issues_changed` and fans notifications out to that app's subscribers. Migration
+The serving process opens one lazy `LISTEN issues_changed` client and fans
+notifications out to its subscribers; in `curved serve` that is one
+`PgEventHub` per process, subscribing before the stream starts and unsubscribing
+when the client disconnects. The frames, headers, and auth rule are pinned by
+the frozen SSE golden. Migration
 `0012` adds triggers on `project_features` that publish the same
 `issues_changed` notification with the owning project id on insert and status
 update, so an open project page refreshes its feature list on the existing
@@ -244,23 +252,38 @@ Errors share one shape, `{ "error": { "code", "message" } }`. `validation` maps 
 logged to stderr. An unknown `/api` path returns a JSON 404 and never falls back to
 HTML.
 
-Everything outside `/api` other than `POST /webhooks/github` is served from
-`web/dist`: a matching file, otherwise `index.html` for client-side routes. The
-document is `cache-control: no-cache`; `/assets/*` is
-`public, max-age=31536000, immutable`. When no build exists the response is a 503
-text naming `web/dist` and the build command.
+Every top-level `GET`/`HEAD` outside `/api`, `/api/*`, and the exact
+`/webhooks/github` is served by `curved serve` from the SPA build: a matching
+file, otherwise `index.html` for client-side routes. A decode failure, NUL,
+backslash, or `.`/`..` segment is a plain-text 404; a missing file, directory, or
+permission error falls back to `index.html`; `HEAD` returns the same headers
+with no body. The document is `cache-control: no-cache`; `/assets/*` is
+`public, max-age=31536000, immutable`. The source is `CURVED_WEB_DIST` when
+set (a directory); otherwise release builds serve the `web/dist` embedded at
+compile time and debug builds read `web/dist` relative to the cwd. When no
+build exists the response is a 503 text naming `web/dist` and the build command,
+with `cache-control: no-store`.
 
 ## GitHub webhook
 
 `POST /webhooks/github` lets GitHub move issues, so a merged pull request retires
-the issue without a human touching the board. The route sits outside `/api` and
-shares no credential with it: it reads no cookie and no bearer header and
-authenticates only as a GitHub delivery, accepted only when the
-`x-hub-signature-256` header equals the HMAC-SHA256 of the raw request body keyed
-by `GITHUB_WEBHOOK_SECRET`. The raw body is read and checked before anything is
-parsed, and it is rejected above 1 MiB. A missing or mismatched signature is
-`401 not_authenticated`, and the route responds `{"ok":true}` when it moved an
-issue and `{"ok":true,"ignored":true}` otherwise, so GitHub never retries.
+the issue without a human touching the board. `curved serve` answers it, and
+Caddy proxies the whole site to it. The route sits outside `/api` and shares no
+credential with it: it reads no cookie and no bearer header and authenticates
+only as a GitHub delivery, accepted only when the `x-hub-signature-256` header
+equals the HMAC-SHA256 of the request body keyed by `GITHUB_WEBHOOK_SECRET`.
+
+The checks run in a fixed order. Only `POST` on the exact path reaches the route;
+any other method, and a trailing slash, falls through to the 404 before the
+secret or the body is touched. A blank or whitespace-only
+`GITHUB_WEBHOOK_SECRET` answers `503 webhook_not_configured` without reading the
+body. Otherwise the route reads the full body, rejects a payload above 1 MiB
+(counted in UTF-16 code units, `400`), verifies the signature over the UTF-8
+re-encoding of the lossy-decoded body with a constant-time compare
+(`401 not_authenticated` on a missing or mismatched header), and only then
+parses the JSON (`400` with `webhook body must be valid JSON`). The route
+responds `{"ok":true}` when it moved an issue and `{"ok":true,"ignored":true}`
+otherwise, so GitHub never retries.
 
 The live repository hook posts to
 `https://curv3d.duckdns.org/webhooks/github` (hook id 715784553, event
@@ -275,15 +298,14 @@ reapplied on every run (GitHub never returns a stored secret). Pass
 update path, the dry run, the missing-secret and localhost guards, and that the
 secret never reaches the output or argv.
 
-The host verifier proves the deployed boundary the same way: an unsigned
-delivery is `401`, and a correctly signed unknown-key delivery is
-`200 {"ok":true,"ignored":true}`.
+The host verifier proves the deployed boundary the same way using
+`/curved hmac` inside the container: an unsigned delivery is `401`, and a
+correctly signed unknown-key delivery is `200 {"ok":true,"ignored":true}`.
 
 The `x-github-event` header must read `pull_request`; deliveries carrying any
 other event value are ignored. `GITHUB_WEBHOOK_SECRET` must be exported for the
-server process; until it is, the route answers `503 webhook_not_configured`. A
-missing or wrong signature is `401 not_authenticated`, and a body that is not
-valid JSON is `400 validation`.
+process that serves the route (`curved serve` in production); until it is, the
+route answers `503 webhook_not_configured`.
 
 Only `pull_request` events act, and the payload's `action` with the
 `pull_request` object's `draft` and `merged` decide the move. A non-draft
@@ -308,10 +330,11 @@ same transition graph and actor matrix apply, and its timeline event body reads
 
 1. `curved claim <PROJECT>` (or a human move) puts the issue in In Progress.
 2. `curved git-branch <KEY>` prints `KEY-title-slug`; push it.
-3. `gh pr create --base main --title "<KEY> <title>"`; the `opened` delivery
+3. `gh pr create --base working --title "<KEY> <title>"`; the `opened` delivery
    moves the issue to In Review. A draft PR is ignored until `ready_for_review`.
-4. `verify` runs on the PR. Merge; the `closed` delivery moves the issue to Done
-   and the push to `main` deploys.
+4. The required checks run on the PR; auto-merge lands it on `working`, and a
+   human promotion merge to `main` deploys. The `closed` delivery moves the
+   issue to Done.
 
 A `todo` issue is ignored by design: the claim or human move comes first.
 
@@ -328,10 +351,11 @@ curl -sS -X POST http://127.0.0.1:4747/webhooks/github \
   --data-binary "$body"
 ```
 
-`node` computes the same signature when `openssl` is not at hand:
+`curved hmac` computes the same signature from stdin with the secret taken from
+the environment, so neither body nor secret appears on argv:
 
 ```sh
-sig="sha256=$(node -e 'const c=require("node:crypto");process.stdout.write(c.createHmac("sha256",process.env.GITHUB_WEBHOOK_SECRET).update(process.argv[1],"utf8").digest("hex"))' "$body")"
+sig=$(printf '%s' "$body" | curved hmac)
 ```
 
 A delivery whose key resolves to a movable issue replies `{"ok":true}` and the
@@ -339,3 +363,9 @@ issue appears in In Review on the board. Repeating the same body replies
 `{"ok":true,"ignored":true}`, because the move has already been made. For the
 merge case send `"action":"closed"` at the top level with `"merged":true` inside
 `pull_request`.
+
+## See also
+
+The [capability matrix](capability-matrix.md) maps every route here to its CLI
+and MCP counterpart and marks the human-only, agent-only, git, public, and
+session lanes.

@@ -10,6 +10,7 @@
 
 use std::env;
 use std::ffi::OsStr;
+use std::path::PathBuf;
 
 use curved_domain::js_trim;
 
@@ -31,12 +32,20 @@ pub struct Config {
     pub port: u16,
     /// `CURVED_UI_TOKEN` exactly as given; empty means unconfigured.
     pub ui_token: String,
+    /// `GITHUB_WEBHOOK_SECRET` exactly as given; empty means unconfigured.
+    pub webhook_secret: String,
     /// True when `CURVED_REQUEST_LOG` is exactly `1`.
     pub request_log: bool,
     /// Lowercase WebAuthn RP ID resolved from the origins and its override.
     pub webauthn_rp_id: String,
+    /// The resolved origins exactly as `readWebAuthnOrigins` returns them; the
+    /// ceremony validates every credential against this list.
+    pub webauthn_origins: Vec<String>,
     /// `COOKIE_SECURE`: whether session cookies carry `Secure`.
     pub cookie_secure: bool,
+    /// `CURVED_WEB_DIST`: an explicit web UI directory; empty means unset, so
+    /// the build-profile default applies (debug `web/dist`, release embedded).
+    pub web_dist: Option<PathBuf>,
 }
 
 impl Config {
@@ -52,9 +61,14 @@ impl Config {
             ui_token: env::var_os("CURVED_UI_TOKEN")
                 .map(|value| value.to_string_lossy().into_owned())
                 .unwrap_or_default(),
+            webhook_secret: env::var_os("GITHUB_WEBHOOK_SECRET")
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             request_log: env::var_os("CURVED_REQUEST_LOG").as_deref() == Some(OsStr::new("1")),
             cookie_secure: read_cookie_secure()?,
             webauthn_rp_id: read_webauthn_rp_id()?,
+            webauthn_origins: read_webauthn_origins(),
+            web_dist: read_web_dist(),
         })
     }
 }
@@ -65,6 +79,14 @@ fn read_database_url() -> String {
         .map(|value| value.to_string_lossy().into_owned())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| DEFAULT_DATABASE_URL.to_owned())
+}
+
+/// `CURVED_WEB_DIST`: an explicit web UI directory, taken verbatim; an empty
+/// value means unset so the build-profile default applies.
+fn read_web_dist() -> Option<PathBuf> {
+    env::var_os("CURVED_WEB_DIST")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
 }
 
 /// Node treats an absent or empty `PORT` as the default and rejects anything

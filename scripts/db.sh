@@ -12,7 +12,7 @@ DB_PORT="55432"
 DB_USER="curved"
 DB_NAME="curved"
 READY_TIMEOUT_SECONDS=60
-# Migrations run through the Rust CLI; the Node entry point is retired.
+# Migrations run through the Rust CLI at target/release/curved.
 CLI_BIN="${CURVED_CLI_BIN:-$ROOT_DIR/target/release/curved}"
 
 usage() {
@@ -66,7 +66,7 @@ fi
 if [ "$migrate" -eq 1 ]; then
   if [ ! -x "$CLI_BIN" ]; then
     printf 'db: migrations run through the Rust CLI, but %s is missing or not executable.\n' "$CLI_BIN" >&2
-    printf 'db: build it first with: cargo build --workspace --release --locked\n' >&2
+    printf 'db: build it first with: npm run build:web && cargo build --workspace --release --locked\n' >&2
     exit 1
   fi
   "$CLI_BIN" migrate

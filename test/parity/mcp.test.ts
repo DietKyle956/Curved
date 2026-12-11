@@ -6,19 +6,15 @@ import {
   resetParityDatabase,
   type ParityDatabase,
 } from "./lib/db.ts";
-import {
-  mcpCommand,
-  runMcp,
-  type McpRunResult,
-} from "./lib/command.ts";
+import { runMcpSerialized, type McpRunResult } from "./lib/command.ts";
 import { checkJsonGolden } from "./lib/golden.ts";
 import { normalizeRawText, normalizeValue } from "./lib/normalize.ts";
-import { createDatabase } from "../../src/adapters/postgres/pool.ts";
-import { createPorts } from "../../src/adapters/postgres/ports.ts";
-import { createAgent } from "../../src/application/agents.ts";
-import { createIssue } from "../../src/application/issues.ts";
-import type { Ports } from "../../src/application/ports.ts";
-import { createProject } from "../../src/application/projects.ts";
+import {
+  seedAgent,
+  seedIssue,
+  seedProject,
+  withSeed,
+} from "./lib/seed.ts";
 
 const TOOL_NAMES = [
   "add_relation",
@@ -210,131 +206,16 @@ interface SessionResult {
 }
 
 /**
- * `runMcp` writes every line and closes stdin in the same tick. The SDK aborts
- * requests that are still in flight when stdin ends, so a multi-request batch
- * would lose every response whose handler is not synchronous. A real client
- * keeps stdin open until it has read the responses. This client-side pump
- * forwards one request, waits for its id, then forwards the next; protocol
- * bytes are unchanged. Notifications and unparseable lines produce no response
- * and are forwarded immediately.
+ * Feeds one input batch to the Rust `curved mcp` server through one stdio
+ * session. The runner writes each id-bearing request and waits for exactly one
+ * response before sending the next, so concurrent handler completion cannot
+ * reorder stdout relative to the frozen transcript.
  */
-const SERIALIZING_WRAPPER = `
-import { spawn } from "node:child_process";
-const child = spawn(process.env.PARITY_MCP_REAL_BIN, JSON.parse(process.env.PARITY_MCP_REAL_ARGS), {
-  env: process.env,
-  stdio: ["pipe", "pipe", "pipe"],
-});
-let inputBuffer = "";
-let outputBuffer = "";
-const pending = [];
-let inFlight = false;
-let inputEnded = false;
-let closing = false;
-function expectsResponse(line) {
-  try {
-    const message = JSON.parse(line);
-    return message !== null && typeof message === "object" && typeof message.id === "number";
-  } catch {
-    return false;
-  }
-}
-function finish() {
-  if (closing) return;
-  closing = true;
-  child.stdin.end();
-}
-function pump() {
-  if (closing || inFlight) return;
-  while (pending.length > 0) {
-    const line = pending.shift();
-    if (expectsResponse(line)) {
-      inFlight = true;
-      child.stdin.write(line + "\\n");
-      return;
-    }
-    child.stdin.write(line + "\\n");
-  }
-  if (inputEnded) finish();
-}
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => {
-  inputBuffer += chunk;
-  for (;;) {
-    const index = inputBuffer.indexOf("\\n");
-    if (index === -1) break;
-    const line = inputBuffer.slice(0, index);
-    inputBuffer = inputBuffer.slice(index + 1);
-    if (line !== "") pending.push(line);
-  }
-  pump();
-});
-process.stdin.on("end", () => {
-  inputEnded = true;
-  if (inputBuffer !== "") {
-    pending.push(inputBuffer);
-    inputBuffer = "";
-  }
-  pump();
-});
-child.stdout.setEncoding("utf8");
-child.stdout.on("data", (chunk) => {
-  process.stdout.write(chunk);
-  outputBuffer += chunk;
-  for (;;) {
-    const index = outputBuffer.indexOf("\\n");
-    if (index === -1) break;
-    const line = outputBuffer.slice(0, index);
-    outputBuffer = outputBuffer.slice(index + 1);
-    if (expectsResponse(line)) {
-      inFlight = false;
-      pump();
-    }
-  }
-});
-child.stderr.pipe(process.stderr);
-child.on("close", (code) => {
-  process.exitCode = code ?? 1;
-});
-child.on("error", (error) => {
-  process.stderr.write(String(error) + "\\n");
-  process.exitCode = 1;
-});
-`;
-
-async function runSession(
+function runSession(
   input: string[],
   env: Record<string, string>,
 ): Promise<McpRunResult> {
-  const real = mcpCommand();
-  const previousBin = process.env.CURVED_MCP_BIN;
-  const previousArgs = process.env.CURVED_MCP_ARGS;
-  process.env.CURVED_MCP_BIN = process.execPath;
-  process.env.CURVED_MCP_ARGS = JSON.stringify([
-    "--input-type=module",
-    "-e",
-    SERIALIZING_WRAPPER,
-  ]);
-  try {
-    return await runMcp(input, {
-      env: {
-        ...env,
-        PARITY_MCP_REAL_BIN: real.bin,
-        PARITY_MCP_REAL_ARGS: JSON.stringify(real.args),
-      },
-      timeoutMs: 60_000,
-    });
-  } finally {
-    if (previousBin === undefined) {
-      delete process.env.CURVED_MCP_BIN;
-    } else {
-      process.env.CURVED_MCP_BIN = previousBin;
-    }
-    if (previousArgs === undefined) {
-      delete process.env.CURVED_MCP_ARGS;
-    } else {
-      process.env.CURVED_MCP_ARGS = previousArgs;
-    }
-  }
+  return runMcpSerialized(input, { env, timeoutMs: 60_000 });
 }
 
 interface TextBlock {
@@ -570,29 +451,31 @@ function mainSessionInput(): string[] {
   ];
 }
 
-async function seedMain(database: ParityDatabase, ports: Ports) {
+async function seedMain(database: ParityDatabase) {
   await resetParityDatabase(database);
-  await createProject(ports, { key: "TAC", name: "Tac" });
-  const created = await createAgent(ports, "alice");
-  await createIssue(ports, {
-    project: "TAC",
-    title: "alpha ready",
-    status: "todo",
-    priority: 1,
+  return withSeed(database, async (client) => {
+    await seedProject(client, "TAC", "Tac");
+    const created = await seedAgent(client, "alice");
+    await seedIssue(client, {
+      project: "TAC",
+      title: "alpha ready",
+      status: "todo",
+      priority: 1,
+    });
+    await seedIssue(client, {
+      project: "TAC",
+      title: "beta ready",
+      status: "todo",
+      priority: 2,
+    });
+    await seedIssue(client, {
+      project: "TAC",
+      title: "gamma ready",
+      status: "todo",
+      priority: 3,
+    });
+    return { token: created.token };
   });
-  await createIssue(ports, {
-    project: "TAC",
-    title: "beta ready",
-    status: "todo",
-    priority: 2,
-  });
-  await createIssue(ports, {
-    project: "TAC",
-    title: "gamma ready",
-    status: "todo",
-    priority: 3,
-  });
-  return { token: created.token };
 }
 
 function assertFraming(result: McpRunResult, expectedIds: number[]): void {
@@ -616,12 +499,10 @@ test(
   { timeout: 180_000 },
   async () => {
     const database = await createParityDatabase("MCP");
-    const raw = createDatabase(database.url);
-    const ports = createPorts(raw);
     const sessions: Record<string, SessionResult> = {};
 
     try {
-      const { token } = await seedMain(database, ports);
+      const { token } = await seedMain(database);
       const mainInput = mainSessionInput();
       const main = await runSession(mainInput, {
         DATABASE_URL: database.url,
@@ -1004,7 +885,6 @@ test(
         "2025-11-25",
       );
     } finally {
-      await raw.close();
       await dropParityDatabase(database);
     }
   },

@@ -21,6 +21,8 @@ export interface CapturedResponse {
   status: number;
   headers: NormalizedHeaders;
   body: string;
+  /** The un-normalized body, for a client that must echo a real nonce. */
+  rawBody: string;
 }
 
 export function assertTimestampShape(value: string): void {
@@ -187,7 +189,13 @@ export async function captureResponse(
   return {
     status: response.status,
     headers: normalizeHeaders(response.headers),
-    body: isJson ? normalizeJsonText(body) : normalizeRawText(body),
+    rawBody: body,
+    // HEAD responses keep the JSON content type but carry no body; an empty
+    // body is the recorded transcript for them, not malformed JSON.
+    body:
+      isJson && body !== ""
+        ? normalizeJsonText(body)
+        : normalizeRawText(body),
   };
 }
 

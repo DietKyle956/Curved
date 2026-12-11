@@ -10,11 +10,13 @@
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
+use axum::http::Method;
 use axum::http::request::Parts;
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use curved_application::AppResult;
-use curved_application::ports::Ports;
+use curved_application::ports::{Ports, WebAuthnConfig};
+use std::future::Future;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
@@ -23,18 +25,27 @@ use crate::routes::{self, RequestContext};
 
 const API_PREFIX: &str = "/api/";
 
+/// The exact webhook path; a trailing slash is a different, unknown route.
+const WEBHOOK_PATH: &str = "/webhooks/github";
+
 /// Process-wide HTTP state. Ports are trait objects so the adapter layer never
-/// names PostgreSQL; the UI token and the resolved WebAuthn RP ID come from
-/// composition.
+/// names PostgreSQL; the UI token and the resolved WebAuthn configuration come
+/// from composition.
 #[derive(Clone)]
 pub struct AppState {
     pub ports: Arc<dyn Ports>,
     pub ui_token: String,
-    /// Lowercase RP ID from configuration; legacy and other-domain passkeys
-    /// are counted, not treated as usable.
-    pub rp_id: String,
+    /// `GITHUB_WEBHOOK_SECRET` exactly as configured; a blank value leaves the
+    /// webhook route unavailable.
+    pub webhook_secret: String,
+    /// Lowercase RP ID and the exact origins a ceremony may come from; legacy
+    /// and other-domain passkeys are counted, not treated as usable.
+    pub webauthn: WebAuthnConfig,
     /// `COOKIE_SECURE`: whether session cookies carry the `Secure` attribute.
     pub cookie_secure: bool,
+    /// Static SPA source: the `CURVED_WEB_DIST` override, the debug `web/dist`
+    /// directory, or the release embedded assets.
+    pub spa: crate::spa::Spa,
 }
 
 /// Builds the router. `log_requests` mirrors `CURVED_REQUEST_LOG=1`.
@@ -47,26 +58,41 @@ pub fn create_app(state: AppState, log_requests: bool) -> Router {
     }
 }
 
-/// Serves `app` on `listener` until SIGINT or SIGTERM asks for shutdown.
-pub async fn serve(listener: TcpListener, app: Router) -> std::io::Result<()> {
+/// Serves `app` on `listener` until `shutdown` resolves, then drains it.
+///
+/// Signal handling belongs to the composition root: it must close the event
+/// hub first, so open streams end before the server drains.
+pub async fn serve<F>(listener: TcpListener, app: Router, shutdown: F) -> std::io::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown)
         .await
 }
 
-/// Entrypoint for every request: `/api` and `/api/...` use the API dispatcher;
-/// everything else is the constant route 404 in this slice.
+/// Entrypoint for every request: the exact `/webhooks/github` path uses the
+/// webhook handler, `/api` and `/api/...` use the API dispatcher, top-level
+/// GET/HEAD serves the built SPA, and every other method is the constant route
+/// 404.
 async fn fallback(State(state): State<AppState>, request: Request) -> Response {
     // `Request<Body>` is not `Sync`, so a shared reference cannot be held
     // across an await. `Parts` is; the body moves into the request context,
     // where only a route that parses JSON takes it.
     let (parts, body) = request.into_parts();
     let path = parts.uri.path();
-    if path == "/api" || path.starts_with(API_PREFIX) {
-        handle_api(state, &parts, body).await
-    } else {
-        route_not_found()
+    if path == WEBHOOK_PATH {
+        return finish(crate::webhook::handle(&state, &parts, body).await);
     }
+    if path == "/api" || path.starts_with(API_PREFIX) {
+        return handle_api(state, &parts, body).await;
+    }
+    // `/apiX` is not `/api`; it is a client-side route and falls through here,
+    // exactly like `app.ts`'s GET/HEAD branch.
+    if parts.method == Method::GET || parts.method == Method::HEAD {
+        return state.spa.serve(&parts.method, path);
+    }
+    route_not_found()
 }
 
 /// Reproduces `handleApi`'s path split and module order.
@@ -89,6 +115,9 @@ async fn handle_api(state: AppState, parts: &Parts, body: Body) -> Response {
     // Node checks events, session, passkeys, me, projects (features nested),
     // issues, ready, then claims. Modules not in this slice return `None`, so
     // their paths keep the constant 404 without an auth lookup.
+    if let Some(result) = crate::sse::handle(&context).await {
+        return finish(result);
+    }
     if let Some(result) = routes::session::handle(&context).await {
         return finish(result);
     }
@@ -131,24 +160,4 @@ async fn log_request(request: Request, next: Next) -> Response {
     let response = next.run(request).await;
     println!("{method} {path} {}", response.status().as_u16());
     response
-}
-
-/// Completes on either SIGINT or SIGTERM; other platforms fall back to Ctrl-C.
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-
-        let interrupt = signal(SignalKind::interrupt());
-        let terminate = signal(SignalKind::terminate());
-        if let (Ok(mut interrupt), Ok(mut terminate)) = (interrupt, terminate) {
-            tokio::select! {
-                _ = interrupt.recv() => {}
-                _ = terminate.recv() => {}
-            }
-            return;
-        }
-    }
-
-    let _ = tokio::signal::ctrl_c().await;
 }

@@ -2,8 +2,10 @@
 
 ## Web client
 
-`npm run build` produces `web/dist`, and `npm start` serves it on the same origin
-as the API. Open `http://127.0.0.1:4747` and sign in with a passkey, or use the
+`npm run build` produces `web/dist`; build the binary after it
+(`cargo build --workspace --release --locked`) and run `target/release/curved
+serve`, which serves that embedded build on the same origin as the API. Open
+`http://127.0.0.1:4747` and sign in with a passkey, or use the
 UI-token form under the "Use a UI token" divider to sign in and add the first
 passkey (Face ID, Touch ID, or a security key). The session cookie holds an
 opaque server-side session and keeps it for 30 days. The first run starts with
@@ -35,8 +37,37 @@ The palette and all screens are client-side routes under `/p/<project>`; the
 server falls back to `index.html` for reloads. The theme is the fixed warm
 near-black palette; there is no light mode by design.
 
-For development, run `npm start` on 4747 and `npm run dev` on 5173. Vite proxies
-`/api` to the API server, so the session cookie and JSON calls work unchanged.
+For development, run `target/release/curved serve` on 4747 and `npm run dev` on
+5173. Vite proxies `/api` to the server, so the session cookie and JSON calls
+work unchanged.
+
+## CLI
+
+`curved` is the Rust binary at `target/release/curved` from a checkout, or on
+`PATH` when installed, and it talks to Postgres directly. It also carries the
+reserved `serve`, `migrate`, `mcp`, `healthcheck`, `version`, and `hmac`
+subcommands. Commands run as the human actor unless noted, agent commands read
+`CURVED_AGENT_TOKEN` and never fall back to the human actor, and `--json` prints
+machine-readable output. The full flag reference is [CLI](cli.md).
+
+The CLI covers the writes and planning operations that are not MCP tools:
+
+| Area | Commands |
+|---|---|
+| Projects | `project add`, `project list`, `project show`, `project edit`, `project archive`, `project restore`, `project delete` |
+| Features | `feature add`, `feature list`, `feature move` |
+| Issue writes | `issue add` (including `--spec`), `issue edit`, `issue label`, `issue comment`, `issue move` |
+| Specs | `issue spec`, `issue unspec` |
+| Queue | `issue block`, `issue unblock`, `ready`, `claim`, `review`, `release` |
+| Relations | `issue relate`, `issue unrelate` |
+| Agent setup | `agent add`, `git-branch` |
+
+Human-only writes arrive through `project`, `issue edit`, `issue label`,
+`issue spec`, `issue unspec`, `issue unblock`, `feature move`, and arbitrary
+`issue move`; `issue add`, `issue list`, `issue show`, `issue comment`,
+`issue relate`, `issue unrelate`, and `feature add` take `--as-agent` to act as
+the agent behind `CURVED_AGENT_TOKEN`. The
+[capability matrix](capability-matrix.md) marks each command's actor lane.
 
 ## MCP server (stdio)
 
@@ -49,9 +80,12 @@ Prerequisites:
 3. An agent identity: `curved agent add <name>` prints a `crv_` token once.
    Export it as `CURVED_AGENT_TOKEN`; only its hash is stored, so save it.
 
-Start the server with `npm run mcp`, which is `node src/composition/mcp.ts`.
-stdout belongs to the JSON-RPC protocol; logs go to stderr. Writing anything else
-to stdout corrupts the stream.
+Start the server with `curved mcp` (the Rust binary at `target/release/curved`
+from a checkout, or the installed `curved` on `PATH`). It reads `DATABASE_URL`
+and `CURVED_AGENT_TOKEN` from the environment and serves the twelve tools over
+stdio; it exits 0 on stdin EOF, `SIGINT`, or `SIGTERM`. stdout belongs to the
+JSON-RPC protocol; logs go to stderr. Writing anything else to stdout corrupts
+the stream.
 
 Harness config example:
 
@@ -59,8 +93,8 @@ Harness config example:
 {
   "mcpServers": {
     "curved": {
-      "command": "node",
-      "args": ["/absolute/path/to/curved/src/composition/mcp.ts"],
+      "command": "/absolute/path/to/curved/target/release/curved",
+      "args": ["mcp"],
       "env": {
         "DATABASE_URL": "postgres://curved:curved@localhost:55432/curved",
         "CURVED_AGENT_TOKEN": "crv_..."
@@ -82,9 +116,8 @@ Start `deploy/agent-tunnel.sh` first, so `127.0.0.1:55433` answers:
 {
   "mcpServers": {
     "curved": {
-      "command": "npm",
-      "args": ["run", "mcp"],
-      "cwd": "/absolute/path/to/curved",
+      "command": "curved",
+      "args": ["mcp"],
       "env": {
         "DATABASE_URL": "postgres://curved:<password>@127.0.0.1:55433/curved",
         "CURVED_AGENT_TOKEN": "crv_..."
@@ -94,11 +127,12 @@ Start `deploy/agent-tunnel.sh` first, so `127.0.0.1:55433` answers:
 }
 ```
 
-`npm run mcp` and `node src/composition/mcp.ts` are the same entry point, so
-either command works. `deploy/agent-preflight.sh` proves a checkout at the
-deployed `main` commit matches `/srv/curved/release-state` before the tools run;
-a `working` or feature-branch checkout can be ahead of the deployed release, so
-run preflight from the promoted commit or pass `--checkout`, and
+`curved mcp` is the only MCP entry point; the binary talks to Postgres directly,
+and there is no Node adapter to configure. `deploy/agent-preflight.sh` proves a
+checkout at the deployed `main` commit matches both `/srv/curved/release-state`
+and the sha embedded in the running container's `curved version` before the
+tools run; a `working` or feature-branch checkout can be ahead of the deployed
+release, so run preflight from the promoted commit or pass `--checkout`, and
 `deploy/provisioning.md` section 19 has the full sequence.
 
 Tools:
