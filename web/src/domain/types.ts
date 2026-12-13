@@ -77,8 +77,17 @@ export interface Issue {
   claimedBy: string | null;
   labels: string[];
   relations: { blocks: string[]; blockedBy: string[] };
+  /** Absent from the payload entirely when the issue has no linked feature. */
+  feature?: IssueFeature | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** The feature an issue is related to, as carried on the issue payload. */
+export interface IssueFeature {
+  number: number;
+  title: string;
+  status: FeatureStatus;
 }
 
 export interface IssueRef {
@@ -135,6 +144,8 @@ export interface NewIssueInput {
   blocks: string[];
   blockedBy: string[];
   parent?: string;
+  /** Feature number inside the same project, when creating with one. */
+  feature?: number | null;
 }
 
 export interface ProjectFeature {

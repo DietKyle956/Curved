@@ -44,7 +44,11 @@ pull request with `200` and records nothing.
 A feature is an entry in a project's numbered plan: `F1`, `F2`, ... with numbers
 allocated per project at creation. Features sit beside the issue workflow, not
 inside it: they carry no claim, never appear in `ready` or on the board, and do
-not contribute to project progress. Their statuses are `planned`, `in_progress`,
+not contribute to project progress. An issue may be related to at most one
+feature of its own project, and a spec uses the same relation; one feature may
+have many related issues. The link is planning metadata, set on create by any
+actor that may create the issue and changed or cleared later only by a human,
+and it changes nothing else. A feature's statuses are `planned`, `in_progress`,
 and `done`, with one closed graph: `planned -> in_progress`,
 `in_progress -> planned | done`, and `done -> in_progress`.
 

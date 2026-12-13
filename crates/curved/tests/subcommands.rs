@@ -188,7 +188,7 @@ fn help_routes_to_the_cli_before_reserved_dispatch() {
 #[tokio::test]
 async fn leading_json_still_reaches_the_reserved_migrate_word() {
     // The CLI strips every exact `--json` before dispatch, so the binary must
-    // find the reserved word behind it. A fresh database applies all thirteen
+    // find the reserved word behind it. A fresh database applies all fourteen
     // versions and `--json` prints them as a JSON array.
     let db = curved_testing::TestDb::create_unmigrated("cli_migrate_json")
         .await
@@ -204,9 +204,9 @@ async fn leading_json_still_reaches_the_reserved_migrate_word() {
     let applied: serde_json::Value =
         serde_json::from_str(text(&output.stdout)).expect("JSON array");
     let applied = applied.as_array().expect("array of applied versions");
-    assert_eq!(applied.len(), 13, "all thirteen migrations applied once");
+    assert_eq!(applied.len(), 14, "all fourteen migrations applied once");
     assert_eq!(applied[0], "0001_projects");
-    assert_eq!(applied[12], "0013_claim_per_project");
+    assert_eq!(applied[13], "0014_issue_features");
 }
 
 #[tokio::test]
@@ -230,9 +230,9 @@ async fn migrate_prints_the_applied_versions_then_reports_up_to_date() {
         .expect("migrate output ends with a newline")
         .split(", ")
         .collect();
-    assert_eq!(versions.len(), 13, "all thirteen versions are printed");
+    assert_eq!(versions.len(), 14, "all fourteen versions are printed");
     assert_eq!(versions[0], "0001_projects");
-    assert_eq!(versions[12], "0013_claim_per_project");
+    assert_eq!(versions[13], "0014_issue_features");
 
     let second = curved()
         .arg("migrate")

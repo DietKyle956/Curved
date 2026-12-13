@@ -12,6 +12,7 @@ import type {
   NewIssueInput,
   Priority,
   Project,
+  ProjectFeature,
   Status,
 } from "../domain/types.ts";
 import { Dialog } from "./Dialog.tsx";
@@ -25,6 +26,7 @@ export function NewIssueDialog({
   defaultStatus,
   allLabels,
   issues,
+  features,
   onClose,
   onCreate,
 }: {
@@ -33,6 +35,7 @@ export function NewIssueDialog({
   defaultStatus: Status;
   allLabels: string[];
   issues: Issue[];
+  features: ProjectFeature[];
   onClose: () => void;
   onCreate: (input: NewIssueInput) => Promise<boolean>;
 }) {
@@ -42,6 +45,7 @@ export function NewIssueDialog({
   const [status, setStatus] = useState<Status>("backlog");
   const [spec, setSpec] = useState(false);
   const [parent, setParent] = useState("");
+  const [feature, setFeature] = useState("");
   const [labels, setLabels] = useState("");
   const [blocks, setBlocks] = useState<string[]>([]);
   const [blockedBy, setBlockedBy] = useState<string[]>([]);
@@ -60,6 +64,7 @@ export function NewIssueDialog({
     setStatus(defaultStatus === "todo" ? "todo" : "backlog");
     setSpec(false);
     setParent("");
+    setFeature("");
     setLabels("");
     setBlocks([]);
     setBlockedBy([]);
@@ -82,6 +87,7 @@ export function NewIssueDialog({
       status: spec ? "todo" : status,
       spec,
       parent: parent === "" ? undefined : parent,
+      feature: feature === "" ? undefined : Number(feature),
       labels: labels
         .split(",")
         .map((label) => label.trim())
@@ -220,6 +226,28 @@ export function NewIssueDialog({
               {parentOptions.map((candidate) => (
                 <option key={candidate.key} value={candidate.key}>
                   {candidate.key} · {candidate.title}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+
+        <Field
+          label="Feature"
+          hint="Optional. Links this issue to one feature in the project."
+        >
+          {(id) => (
+            <select
+              id={id}
+              data-testid="new-issue-feature"
+              value={feature}
+              onChange={(event) => setFeature(event.target.value)}
+              className="field-input"
+            >
+              <option value="">No feature</option>
+              {features.map((item) => (
+                <option key={item.number} value={item.number}>
+                  F{item.number} · {item.title}
                 </option>
               ))}
             </select>

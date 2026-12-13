@@ -120,6 +120,7 @@ const TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
       description: { type: "string" },
       priority: { type: "integer", minimum: 1, maximum: 4 },
       parent: { type: "string", pattern: ISSUE_KEY_PATTERN },
+      feature: { type: "integer", minimum: 1 },
     },
     required: ["project", "title"],
   },

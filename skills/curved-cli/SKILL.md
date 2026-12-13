@@ -44,8 +44,12 @@ each capability to its surface.
   `planned`, `in_progress`, and `done`. Legal edges: `planned -> in_progress`,
   `in_progress -> planned | done`, and `done -> in_progress`. Any actor may add
   one (`--as-agent` attributes it to the token's agent); only a human may move
-  one. Features are independent of issues, claims, and project progress, and
-  deleting a project removes its features.
+  one. An issue may be related to at most one feature of its own project, and a
+  spec uses the same relation; one feature may have many related issues. Any
+  actor that may create an issue may set it with `issue add --feature`, and
+  changing or clearing it later is human only (`issue edit --feature`). The
+  relation is planning metadata: it changes no claim, no ready selection, and no
+  progress, and deleting a project removes its features.
 - Claiming sets `claimed_by`; review keeps it. Leaving `in_progress` or
   `in_review` for `todo` or `backlog` clears it. Blocking is a reason on a
   `todo` issue, not a status, and blocked issues never appear in the ready
@@ -95,7 +99,9 @@ each capability to its surface.
   `-h`/`--help` and exits 0, discarding unknown options beside the flag. The
   binary-only words (`serve`, `mcp`, `healthcheck`, `version`, `hmac`) reject
   it: `curved serve --help` and `curved help serve` exit 2 with `unknown
-  command "serve"` plus the top-level usage.
+  command "serve"` plus the top-level usage. Help text is frozen to the parity
+  goldens, so the `--feature` flags on `issue add`, `issue edit`, and `issue
+  list` are documented in this skill and `docs/cli.md`, not in `--help`.
 - `--json` is position-independent: it may appear before or after the command
   word, except after `curved hmac`, which rejects it. It prints JSON on stdout;
   `project list` prints an array, `project show`, `feature move`, `agent add`,
@@ -146,28 +152,38 @@ A project's numbered plan, `F1`, `F2`, ... with numbers assigned per project.
   human-only: there is no actor flag, and an edge outside the graph fails with
   `illegal_transition`.
 
-Features are independent of issues, claims, and project progress. `--json`
-prints the created feature object, the feature array, or the moved feature,
-respectively.
+Features are planning metadata: an issue may relate to at most one feature of
+its own project, set with `issue add --feature` and changed or cleared only by a
+human with `issue edit --feature`, and the link never affects claims, ready
+selection, or progress. `--json` prints the created feature object, the feature
+array, or the moved feature, respectively.
 
 ## Issues
 
 - `issue add <PROJECT> <title...> [--description <text>] [--priority <1-4>]
-  [--status <status>] [--parent <KEY>] [--spec] [--as-agent]` creates an
-  issue. Title is trimmed to 1..500; status defaults to `backlog`; priority
-  defaults to 3; `--status todo` is what makes an issue claimable; a parent
-  must be in the same project. `--spec` is human-only, starts in `todo`, and
-  rejects any other explicit status. `--as-agent` creates it as actor `agent`
-  behind `CURVED_AGENT_TOKEN`, matching MCP's `create_issue`, so the new
-  issue's transitions are agent-relative; `--spec --as-agent` is
-  `forbidden_transition`.
+  [--status <status>] [--parent <KEY>] [--spec] [--feature <F<n>|n>]
+  [--as-agent]` creates an issue. Title is trimmed to 1..500; status defaults to
+  `backlog`; priority defaults to 3; `--status todo` is what makes an issue
+  claimable; a parent must be in the same project. `--spec` is human-only,
+  starts in `todo`, and rejects any other explicit status. `--feature` relates
+  the issue to feature `F<n>` in the same project; a bad value is the usage error
+  `--feature expects F<n>, got "<raw>"` (exit 2), and an unknown feature is
+  `not_found` with `feature F<n> not found in project "<KEY>"`. `--as-agent`
+  creates it as actor `agent` behind `CURVED_AGENT_TOKEN`, matching MCP's
+  `create_issue`, so the new issue's transitions are agent-relative; `--spec
+  --as-agent` is `forbidden_transition`.
 - `issue edit <KEY> [--title <text>] [--description <text>]
-  [--priority <1-4>] [--actor <agent|human|git|system>] [--agent <name>]`
-  edits title, description, or priority; humans only. At least one field flag
-  is required, or the command exits 1 with `validation: at least one of title,
-  description, priority, or spec is required`. The project cannot change and
-  `--project` is an unknown option (exit 2). The edit appends no timeline
-  event and prints `updated issue <KEY>`; `--json` prints the issue.
+  [--priority <1-4>] [--feature <F<n>|n|none>] [--actor <agent|human|git|system>]
+  [--agent <name>]` edits title, description, priority, or the related feature;
+  humans only. At least one field flag is required, or the command exits 1 with
+  `validation: at least one of title, description, priority, spec, or feature
+  is required` (`--feature` alone also satisfies the rule). `--feature none`
+  clears the link and a number sets it; the change appends one `feature` event
+  (`linked to F<n>` or `unlinked`), while repeating the current link writes no
+  event, and a bad value is the usage error `--feature expects F<n>, got
+  "<raw>"` (exit 2). The project cannot change and `--project` is an unknown
+  option (exit 2). The edit appends no other timeline event and prints
+  `updated issue <KEY>`; `--json` prints the issue.
 - `issue label <KEY> [label...] [--actor <agent|human|git|system>]
   [--agent <name>]` replaces the issue's whole label set; humans only. Each
   positional after the key is one label, and no labels clears the set. Labels
@@ -175,18 +191,23 @@ respectively.
   `labels` event. It prints `set labels on <KEY>: <labels joined by ", ">`, or
   `set labels on <KEY>: -` when clearing; `--json` prints the issue. An agent
   or other non-human actor is rejected with `forbidden_transition`.
-- `issue list [PROJECT] [--status <status>] [--as-agent]` prints tab-separated
-  `key status priority title blocked_reason spec`, with `-` for no reason or
-  not a spec, optionally scoped to one project and one status. An invalid
+- `issue list [PROJECT] [--status <status>] [--feature <F<n>|n>]
+  [--as-agent]` prints tab-separated `key status priority title
+  blocked_reason spec`, with `-` for no reason or not a spec, optionally scoped
+  to one project and filtered to one status or one related feature. `--feature`
+  requires the `PROJECT` positional, or the command exits 2 with
+  `--feature requires a project`; an unknown feature is `not_found`. An invalid
   status exits 1 with `validation: issue status ...`; an unknown project whose
   result is empty exits 1 with `not_found`. `--as-agent` reads as actor
   `agent`, so caller-relative data is agent-relative.
 - `issue show <KEY> [--as-agent]` prints `key`, `status`, `spec`, `priority`,
-  `title`, `description`, `parent`, `children` and one indented row per child,
-  `labels`, `blocks`, `blocked_by`, `blocked_reason`, `claimed_by`,
-  `created_at`, `updated_at`, then `timeline:` and one row per event as
-  `id kind actor_type created_at body` with `-` for a null body. `--as-agent`
-  reads as actor `agent` under the token's name, so `allowedTransitions` are
+  `title`, `description`, `parent`, `feature` (only when linked), `children`
+  and one indented row per child, `labels`, `blocks`, `blocked_by`,
+  `blocked_reason`, `claimed_by`, `created_at`, `updated_at`, then `timeline:`
+  and one row per event as `id kind actor_type created_at body` with `-` for a
+  null body. The feature line reads `feature: F<n> <title>` and is absent for
+  an unlinked issue. `--as-agent` reads as
+  actor `agent` under the token's name, so `allowedTransitions` are
   agent-relative; a missing or blank token is `not_authenticated`.
 - `issue spec <KEY>` marks a human-owned spec; a Backlog issue normalizes to
   Todo in the same transaction, and an In Review issue must move first.
@@ -294,6 +315,7 @@ The binary also carries six reserved words:
 - The correct actor is used and the token is set for agent verbs.
 - The requested status move is legal from the current status.
 - Feature moves are left to a human; an agent session stops after
-  `feature add --as-agent`.
+  `feature add --as-agent`. An issue's feature link may be set on
+  `issue add --feature` and changed or cleared only by a human.
 - `--json` is used when another program parses the output.
 - The actual command output was inspected, not assumed.

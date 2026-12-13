@@ -109,10 +109,11 @@ mirror that is allowed.
 | Feature status graph and `allowed_feature_transitions` | `crates/curved-domain/src/features.rs` | Postgres CHECK constraint `project_features_status_valid` |
 | Actor matrix `ACTOR_TRANSITIONS`, `SPEC_ACTOR_TRANSITIONS`, `actor_may_transition` | `crates/curved-domain/src/actors.rs` | None |
 | Actor-context resolution and whether an agent owns the active claim | `crates/curved-domain/src/actors.rs` | None |
-| Shared domain types (`Issue`, `Project`, `Feature`, `Agent`, `IssueEvent`, `IssueMeta`, `IssueRelations`) | `crates/curved-domain/src/types.rs` | None |
+| Shared domain types (`Issue`, `Project`, `Feature`, `IssueFeature`, `Agent`, `IssueEvent`, `IssueMeta`, `IssueRelations`) | `crates/curved-domain/src/types.rs` | None |
 | `allowed_transitions` / `TransitionContext` | `crates/curved-domain/src/actors.rs` | None; the SPA reads `allowedTransitions` from the payload and never recomputes it |
 | Move authority (`may_move`) | `crates/curved-domain/src/move_policy.rs` | None |
 | Relation authority (`may_change_relations`) | `crates/curved-domain/src/actors.rs` | None |
+| Issue-to-feature relation (at most one feature of the same project per issue), `validate_feature_number` | `crates/curved-application/src/use_cases/issues.rs` and `crates/curved-domain/src/validation.rs` | composite foreign key `issues_feature_fkey` and index `issues_feature_id_idx` in `migrations/0014_issue_features.sql` |
 | Claim-column policy (`next_claimed_by`) | `crates/curved-domain/src/claim.rs` | None |
 | One active issue per agent per project (the fence) | `crates/curved-domain/src/claim.rs` states the policy; the use case maps the conflict | partial unique index `issues_one_active_claim_per_agent_project` (`migrations/0013_claim_per_project.sql`), the translation to `ActiveClaimConflict` in `crates/curved-postgres/src/repositories/issues.rs`, and its mapping in the issue and queue use cases |
 | Validation: project key and name, issue title/priority/status, label normalization, block reason, agent name, and their max lengths | `crates/curved-domain/src/validation.rs` | Postgres CHECK constraints; adapter shape checks; the web pre-filter `isProjectKey` (`web/src/domain/project-key.ts`) |
@@ -205,6 +206,7 @@ SQL invariants preserved literally:
 | Advisory lock keyed by agent | `crates/curved-postgres/src/repositories/agents.rs` (`acquire_claim_lock`) |
 | Migration lock `pg_advisory_lock(727274)` | `crates/curved-postgres/src/migrate.rs` (`MIGRATION_LOCK_KEY`) |
 | Claim fence unique partial index | `migrations/0013_claim_per_project.sql` |
+| Issue-feature link stays inside one project | `migrations/0014_issue_features.sql` (composite foreign key `issues_feature_fkey`, index `issues_feature_id_idx`, and the `feature` event kind in `issue_events_kind_valid`) |
 | Meta batching: at most two statements | `crates/curved-postgres/src/repositories/issue_meta.rs` |
 | Append-only events trigger | `migrations/0002_issues.sql`, widened in `0010_project_delete.sql` |
 | Project delete cascade | `migrations/0010_project_delete.sql`, plus the feature foreign key in `0012_project_features.sql` |

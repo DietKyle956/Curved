@@ -6,6 +6,15 @@ use serde::{Deserialize, Serialize};
 use crate::features::FeatureStatus;
 use crate::status::{ActorType, EventKind, Priority, ProjectStatus, Status};
 
+/// The feature an issue is related to, as carried on the issue payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueFeature {
+    pub number: i32,
+    pub title: String,
+    pub status: FeatureStatus,
+}
+
 /// The realtime payload's issue shape. `allowed_transitions` is derived per
 /// reader and never stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +42,9 @@ pub struct Issue {
     pub labels: Vec<String>,
     /// Issue keys in ascending order; `blocks` points out, `blocked_by` in.
     pub relations: IssueRelations,
+    /// The feature this issue is related to; absent when no link is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature: Option<IssueFeature>,
     pub created_at: String,
     pub updated_at: String,
 }

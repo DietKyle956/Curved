@@ -25,6 +25,7 @@ struct IssueAddFlags {
     priority: Option<String>,
     status: Option<String>,
     parent: Option<String>,
+    feature: Option<String>,
     spec: bool,
     as_agent: bool,
 }
@@ -32,6 +33,7 @@ struct IssueAddFlags {
 #[derive(Debug, Default)]
 struct IssueListFlags {
     status: Option<String>,
+    feature: Option<String>,
     as_agent: bool,
 }
 
@@ -54,7 +56,7 @@ fn parse_issue_add_args(rest: &[String]) -> CliResult<(Vec<String>, IssueAddFlag
         match arg {
             "--spec" => flags.spec = true,
             "--as-agent" => flags.as_agent = true,
-            "--description" | "--priority" | "--status" | "--parent" => {
+            "--description" | "--priority" | "--status" | "--parent" | "--feature" => {
                 let Some(value) = rest.get(index + 1) else {
                     return Err(CliError::Usage(format!("{arg} requires a value")));
                 };
@@ -63,6 +65,7 @@ fn parse_issue_add_args(rest: &[String]) -> CliResult<(Vec<String>, IssueAddFlag
                     "--description" => flags.description = Some(value.clone()),
                     "--priority" => flags.priority = Some(value.clone()),
                     "--status" => flags.status = Some(value.clone()),
+                    "--feature" => flags.feature = Some(value.clone()),
                     _ => flags.parent = Some(value.clone()),
                 }
             }
@@ -87,12 +90,16 @@ fn parse_issue_list_args(rest: &[String]) -> CliResult<(Vec<String>, IssueListFl
         let arg = rest[index].as_str();
         match arg {
             "--as-agent" => flags.as_agent = true,
-            "--status" => {
+            "--status" | "--feature" => {
                 let Some(value) = rest.get(index + 1) else {
-                    return Err(CliError::Usage("--status requires a value".to_string()));
+                    return Err(CliError::Usage(format!("{arg} requires a value")));
                 };
                 index += 1;
-                flags.status = Some(value.clone());
+                if arg == "--status" {
+                    flags.status = Some(value.clone());
+                } else {
+                    flags.feature = Some(value.clone());
+                }
             }
             other if other.starts_with("--") => {
                 return Err(CliError::Usage(format!("unknown option \"{other}\"")));
@@ -147,6 +154,15 @@ fn issue_priority(raw: &str) -> CliResult<i64> {
     }
 }
 
+/// Parses a `--feature` reference: `F<n>` or a bare `<n>`. The syntax is the
+/// CLI's concern; the service validates the positive range.
+fn issue_feature(raw: &str) -> CliResult<i64> {
+    let number = raw.strip_prefix('F').unwrap_or(raw);
+    number
+        .parse::<i64>()
+        .map_err(|_| CliError::Usage(format!("--feature expects F<n>, got \"{raw}\"")))
+}
+
 fn join_or_dash(items: &[String]) -> String {
     if items.is_empty() {
         "-".to_string()
@@ -177,8 +193,11 @@ fn format_issue_show(timeline: &IssueTimeline) -> String {
         format!("title: {}", issue.title),
         format!("description: {}", issue.description),
         format!("parent: {}", issue.parent_key.as_deref().unwrap_or("-")),
-        format!("children: {}", timeline.children.len()),
     ];
+    if let Some(feature) = &issue.feature {
+        lines.push(format!("feature: F{} {}", feature.number, feature.title));
+    }
+    lines.push(format!("children: {}", timeline.children.len()));
     for child in &timeline.children {
         lines.push(format!(
             "  {}\t{}\t{}",
@@ -289,6 +308,10 @@ fn run_add(
         Some(raw) => Some(issue_priority(raw)?),
         None => None,
     };
+    let feature = match flags.feature.as_deref() {
+        Some(raw) => Some(issue_feature(raw)?),
+        None => None,
+    };
     let actor = if flags.as_agent {
         Some("agent".to_string())
     } else {
@@ -302,6 +325,7 @@ fn run_add(
         status: flags.status,
         parent: flags.parent,
         spec: flags.spec,
+        feature,
         actor,
     };
     let issue = runtime.block_on(create_issue(deps.ports, input))?;
@@ -327,6 +351,13 @@ fn run_list(
             "issue list accepts at most one PROJECT argument".to_string(),
         ));
     }
+    let feature = flags
+        .feature
+        .as_deref()
+        .map(|raw| raw.strip_prefix('F').unwrap_or(raw).to_string());
+    if feature.is_some() && project.is_none() {
+        return Err(CliError::Usage("--feature requires a project".to_string()));
+    }
     let agent_name = if flags.as_agent {
         let token = deps.require_agent_token()?;
         let store = deps.ports.reader();
@@ -345,6 +376,7 @@ fn run_list(
         Some(ListIssuesOptions {
             project,
             status: flags.status,
+            feature,
         }),
         actor,
         agent_name.as_deref(),
@@ -410,7 +442,9 @@ fn run_show(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use curved_domain::{ActorType, EventKind, IssueRelations, Priority, Status};
+    use curved_domain::{
+        ActorType, EventKind, FeatureStatus, IssueFeature, IssueRelations, Priority, Status,
+    };
 
     fn issue(status: Status, is_spec: bool, priority: u8) -> Issue {
         Issue {
@@ -434,6 +468,7 @@ mod tests {
                 blocks: vec!["TAC-2".to_string(), "TAC-3".to_string()],
                 blocked_by: vec!["TAC-4".to_string()],
             },
+            feature: None,
             created_at: "2026-01-01T00:00:00Z".to_string(),
             updated_at: "2026-01-02T00:00:00Z".to_string(),
         }
@@ -519,6 +554,36 @@ mod tests {
         .join("\n");
 
         assert_eq!(format_issue_show(&timeline), expected);
+    }
+
+    #[test]
+    fn show_renders_the_related_feature() {
+        let mut with_feature = issue(Status::Backlog, false, 3);
+        with_feature.feature = Some(IssueFeature {
+            number: 7,
+            title: "Payments".to_string(),
+            status: FeatureStatus::Planned,
+        });
+        let timeline = IssueTimeline {
+            issue: with_feature,
+            events: Vec::new(),
+            children: Vec::new(),
+        };
+        let rendered = format_issue_show(&timeline);
+        let lines: Vec<&str> = rendered.lines().collect();
+        assert_eq!(lines[7], "feature: F7 Payments");
+    }
+
+    #[test]
+    fn feature_reference_accepts_both_forms() {
+        assert_eq!(issue_feature("F3").expect("accepts F3"), 3);
+        assert_eq!(issue_feature("12").expect("accepts 12"), 12);
+        assert_eq!(
+            issue_feature("nope"),
+            Err(CliError::Usage(
+                "--feature expects F<n>, got \"nope\"".to_string()
+            ))
+        );
     }
 
     #[test]

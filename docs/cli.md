@@ -29,7 +29,9 @@ positional arguments, and flags. The deepest recognised command wins, so
 `curved issue move --help` and `curved help issue move` both describe
 `issue move`; positionals before the flag are ignored. Both forms print the same
 listing, so `curved issue comment --help` documents its `--body-file` and
-`--as-agent` flags.
+`--as-agent` flags. Help text is frozen to the parity goldens, so the newer
+`--feature` flags on `issue add`, `issue edit`, and `issue list` are documented
+here and in the skills rather than in `--help`.
 
 The binary-only `serve`, `mcp`, `healthcheck`, `version`, and `hmac` words are
 dispatched before help resolution, so `curved serve --help` and
@@ -85,20 +87,30 @@ print the top-level usage.
   issues, timeline events, labels, and blocking relations; `--yes` is required
   and there is no restore, and the freed key can be reused.
 - `curved issue add <PROJECT> <title...> [--description <text>]
-  [--priority <1-4>] [--status <status>] [--parent <KEY>] [--spec] [--as-agent]`
+  [--priority <1-4>] [--status <status>] [--parent <KEY>] [--spec]
+  [--feature <F<n>|n>] [--as-agent]`
   - create an issue; keys are assigned atomically. `--spec` creates a
-  human-owned spec in `todo`; any other explicit status is rejected. `--as-agent`
-  creates the issue as actor `agent` behind `CURVED_AGENT_TOKEN`, the same
-  attribution as MCP's `create_issue`, so the new issue's `allowedTransitions`
-  are agent-relative; `--spec` with `--as-agent` is `forbidden_transition`.
+  human-owned spec in `todo`; any other explicit status is rejected. `--feature`
+  relates the new issue to feature `F<n>` in the same project, and a bad value is
+  the usage error `--feature expects F<n>, got "<raw>"` (exit 2); an unknown
+  feature is `not_found` with `feature F<n> not found in project "<KEY>"`.
+  `--as-agent` creates the issue as actor `agent` behind `CURVED_AGENT_TOKEN`,
+  the same attribution as MCP's `create_issue`, so the new issue's
+  `allowedTransitions` are agent-relative; `--spec` with `--as-agent` is
+  `forbidden_transition`.
 - `curved issue edit <KEY> [--title <text>] [--description <text>]
-  [--priority <1-4>] [--actor <type>] [--agent <name>]` - edit an issue's title,
-  description, or priority; humans only. At least one field flag is required,
-  otherwise the command exits 1 with
-  `validation: at least one of title, description, priority, or spec is
-  required`. The project cannot change, and `--project` is an unknown option
-  (exit 2). Field edits append no timeline event. Prints `updated issue <KEY>`;
-  `--json` prints the issue.
+  [--priority <1-4>] [--feature <F<n>|n|none>] [--actor <type>]
+  [--agent <name>]` - edit an issue's title, description, priority, or related
+  feature; humans only. At least one field flag is required, otherwise the
+  command exits 1 with
+  `validation: at least one of title, description, priority, spec, or feature
+  is required`. `--feature` alone also satisfies the rule. `--feature none`
+  clears the link and a number sets it, appending one `feature` event
+  (`linked to F<n>` or `unlinked`); repeating the current link writes no event.
+  A bad value is the usage error `--feature expects F<n>, got "<raw>"` (exit
+  2). The project cannot change, and `--project` is an unknown option (exit
+  2). Title, description, and priority edits append no timeline event. Prints
+  `updated issue <KEY>`; `--json` prints the issue.
 - `curved issue label <KEY> [label...] [--actor <type>] [--agent <name>]` -
   replace the issue's label set; humans only. Each positional after the key is
   one label; with no labels the set is cleared. Labels are trimmed,
@@ -106,19 +118,24 @@ print the top-level usage.
   Prints `set labels on <KEY>: <labels joined by ", ">` (or the same line ending
   in `-` for the empty set); `--json` prints the issue. A non-human actor such
   as `--actor agent --agent <name>` is rejected with `forbidden_transition`.
-- `curved issue list [PROJECT] [--status <status>] [--as-agent]` - list issues,
-  optionally scoped to one project and filtered to one status; the fifth column
-  is the blocked reason or `-`, and the sixth is `spec` or `-`. An invalid
+- `curved issue list [PROJECT] [--status <status>] [--feature <F<n>|n>]
+  [--as-agent]` - list issues, optionally scoped to one project and filtered to
+  one status or one related feature; the fifth column is the blocked reason or
+  `-`, and the sixth is `spec` or `-`. `--feature` takes `F<n>` or `n` and
+  needs the `PROJECT` positional, otherwise it is the usage error `--feature
+  requires a project` (exit 2); an unknown feature is `not_found`. An invalid
   status exits 1 with `validation: issue status ...`, and an unknown project
   whose result is empty exits 1 with `not_found`. `--as-agent` resolves
   `CURVED_AGENT_TOKEN` and loads each row for actor `agent`, so
   caller-relative data such as transitions is agent-relative.
 - `curved issue show <KEY> [--as-agent]` - print the issue, its `spec` flag, and
   its timeline in ascending event order, plus its `labels`, `blocks`, and
-  `blocked_by`. `--as-agent` resolves `CURVED_AGENT_TOKEN` and reads the issue as
-  actor `agent` under that agent's name, so its `allowedTransitions` are
-  agent-relative. `--json` prints the issue with its events and children, as
-  before.
+  `blocked_by`. A `feature: F<n> <title>` line follows `parent` only when the
+  issue is related to a feature; an unlinked issue prints no feature line.
+  `--as-agent` resolves `CURVED_AGENT_TOKEN` and reads
+  the issue as actor `agent` under that agent's name, so its
+  `allowedTransitions` are agent-relative. `--json` prints the issue with its
+  events and children, as before.
 - `curved issue spec <KEY>` - mark a human-owned spec; a Backlog issue moves to
   Todo in the same transaction, and In Review must move first.
 - `curved issue unspec <KEY>` - clear the spec flag and leave the status

@@ -9,10 +9,10 @@ use chrono::{DateTime, Utc};
 use curved_application::ports::{
     ActiveClaim, BlockIssueInput, ClaimCandidate, CreateIssueRecordInput, IssueId, IssueRecord,
     IssueRepository, ListIssuesFilter, ListReadyFilter, LockClaimCandidateInput, LockedIssueRecord,
-    PortError, UnblockIssueInput, UpdateIssueFieldsInput, UpdateIssueSpecInput,
-    UpdateIssueStatusInput,
+    PortError, UnblockIssueInput, UpdateIssueFeatureInput, UpdateIssueFieldsInput,
+    UpdateIssueSpecInput, UpdateIssueStatusInput,
 };
-use curved_domain::{IssueRef, Priority, Status};
+use curved_domain::{FeatureStatus, IssueRef, Priority, Status};
 use sqlx::FromRow;
 
 use crate::db::{PgStore, active_claim_conflict, backend, invariant};
@@ -20,38 +20,38 @@ use crate::db::{PgStore, active_claim_conflict, backend, invariant};
 /// The projection every issue read selects, byte-identical to `ISSUE_COLUMNS`.
 macro_rules! issue_columns {
     () => {
-        "i.id, i.project_id, p.key as project_key, i.number, i.key, i.title, i.description,\n       i.status, i.is_spec, i.priority, i.parent_id, pi.key as parent_key, i.blocked_reason, i.claimed_by,\n       i.created_at, i.updated_at"
+        "i.id, i.project_id, p.key as project_key, i.number, i.key, i.title, i.description,\n       i.status, i.is_spec, i.priority, i.parent_id, pi.key as parent_key, i.blocked_reason, i.claimed_by,\n       f.number as feature_number, f.title as feature_title, f.status as feature_status,\n       i.created_at, i.updated_at"
     };
 }
 
 const READBACK_SQL: &str = concat!(
     "select ",
     issue_columns!(),
-    "\n       from issues i\n       join projects p on p.id = i.project_id\n       left join issues pi on pi.id = i.parent_id\n       where i.id = $1"
+    "\n       from issues i\n       join projects p on p.id = i.project_id\n       left join issues pi on pi.id = i.parent_id\n       left join project_features f on f.id = i.feature_id\n       where i.id = $1"
 );
 
 const FIND_BY_ID_SQL: &str = concat!(
     "select ",
     issue_columns!(),
-    "\n     from issues i\n     join projects p on p.id = i.project_id\n     left join issues pi on pi.id = i.parent_id\n     where i.id = $1"
+    "\n     from issues i\n     join projects p on p.id = i.project_id\n     left join issues pi on pi.id = i.parent_id\n     left join project_features f on f.id = i.feature_id\n     where i.id = $1"
 );
 
 const FIND_BY_KEY_SQL: &str = concat!(
     "select ",
     issue_columns!(),
-    "\n     from issues i\n     join projects p on p.id = i.project_id\n     left join issues pi on pi.id = i.parent_id\n     where i.key = $1"
+    "\n     from issues i\n     join projects p on p.id = i.project_id\n     left join issues pi on pi.id = i.parent_id\n     left join project_features f on f.id = i.feature_id\n     where i.key = $1"
 );
 
 const LIST_SQL: &str = concat!(
     "select ",
     issue_columns!(),
-    "\n     from issues i\n     join projects p on p.id = i.project_id\n     left join issues pi on pi.id = i.parent_id\n     where ($1::text is null or p.key = $1)\n       and ($2::text is null or i.status = $2)\n     order by p.key asc, i.number asc"
+    "\n     from issues i\n     join projects p on p.id = i.project_id\n     left join issues pi on pi.id = i.parent_id\n     left join project_features f on f.id = i.feature_id\n     where ($1::text is null or p.key = $1)\n       and ($2::text is null or i.status = $2)\n       and ($3::int is null or f.number = $3)\n     order by p.key asc, i.number asc"
 );
 
 const LIST_READY_SQL: &str = concat!(
     "select ",
     issue_columns!(),
-    "\n     from issues i\n     join projects p on p.id = i.project_id\n     left join issues pi on pi.id = i.parent_id\n     where i.status = 'todo'\n       and not i.is_spec\n       and p.archived_at is null\n       and i.blocked_reason is null\n       and not exists (\n         select 1\n         from issue_relations r\n         join issues blocker on blocker.id = r.blocking_issue_id\n         where r.blocked_issue_id = i.id and blocker.status <> 'done'\n       )\n       and ($1::text is null or p.key = $1)\n     order by i.priority asc, i.number asc, i.key asc"
+    "\n     from issues i\n     join projects p on p.id = i.project_id\n     left join issues pi on pi.id = i.parent_id\n     left join project_features f on f.id = i.feature_id\n     where i.status = 'todo'\n       and not i.is_spec\n       and p.archived_at is null\n       and i.blocked_reason is null\n       and not exists (\n         select 1\n         from issue_relations r\n         join issues blocker on blocker.id = r.blocking_issue_id\n         where r.blocked_issue_id = i.id and blocker.status <> 'done'\n       )\n       and ($1::text is null or p.key = $1)\n     order by i.priority asc, i.number asc, i.key asc"
 );
 
 const CREATE_SQL: &str = "with allocated as (
@@ -60,11 +60,11 @@ const CREATE_SQL: &str = "with allocated as (
          where key = $1
          returning id, key, next_number - 1 as number
        )
-       insert into issues (project_id, number, key, title, description, status, priority, parent_id, is_spec)
+       insert into issues (project_id, number, key, title, description, status, priority, parent_id, is_spec, feature_id)
        select allocated.id,
               allocated.number,
               allocated.key || '-' || allocated.number,
-              $2, $3, $4, $5, $6, $7
+              $2, $3, $4, $5, $6, $7, $8
        from allocated
        returning id";
 
@@ -74,7 +74,7 @@ const LIST_CHILDREN_SQL: &str = "select i.key, i.title, i.status
      order by i.number asc";
 
 const LOCK_BY_KEY_SQL: &str =
-    "select i.id, i.key, p.key as project_key, i.status, i.is_spec, i.claimed_by, i.blocked_reason
+    "select i.id, i.key, p.key as project_key, i.status, i.is_spec, i.claimed_by, i.blocked_reason, i.feature_id
      from issues i
      join projects p on p.id = i.project_id
      where i.key = $1
@@ -89,6 +89,9 @@ const UPDATE_FIELDS_SQL: &str = "update issues i
        returning i.id";
 
 const UPDATE_SPEC_SQL: &str = "update issues set is_spec = $2, updated_at = now() where id = $1";
+
+const UPDATE_FEATURE_SQL: &str =
+    "update issues set feature_id = $2, updated_at = now() where id = $1";
 
 const UPDATE_STATUS_SQL: &str =
     "update issues set status = $2, claimed_by = $3, updated_at = now() where id = $1";
@@ -145,6 +148,9 @@ struct IssueRow {
     parent_key: Option<String>,
     blocked_reason: Option<String>,
     claimed_by: Option<String>,
+    feature_number: Option<i32>,
+    feature_title: Option<String>,
+    feature_status: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -166,6 +172,12 @@ impl IssueRow {
             parent_key: self.parent_key,
             blocked_reason: self.blocked_reason,
             claimed_by: self.claimed_by,
+            feature_number: self.feature_number,
+            feature_title: self.feature_title,
+            feature_status: match self.feature_status {
+                Some(status) => Some(feature_status(&status)?),
+                None => None,
+            },
             created_at: self.created_at,
             updated_at: self.updated_at,
         })
@@ -188,6 +200,7 @@ struct LockedIssueRow {
     is_spec: bool,
     claimed_by: Option<String>,
     blocked_reason: Option<String>,
+    feature_id: Option<i32>,
 }
 
 impl LockedIssueRow {
@@ -200,6 +213,7 @@ impl LockedIssueRow {
             is_spec: self.is_spec,
             claimed_by: self.claimed_by,
             blocked_reason: self.blocked_reason,
+            feature_id: self.feature_id,
         })
     }
 }
@@ -232,6 +246,10 @@ fn priority(raw: i32) -> Result<Priority, PortError> {
         .ok_or_else(|| invariant(format!("unknown issue priority \"{raw}\"")))
 }
 
+fn feature_status(raw: &str) -> Result<FeatureStatus, PortError> {
+    FeatureStatus::parse(raw).ok_or_else(|| invariant(format!("unknown feature status \"{raw}\"")))
+}
+
 #[async_trait]
 impl IssueRepository for PgStore {
     async fn create(
@@ -247,7 +265,8 @@ impl IssueRepository for PgStore {
                     .bind(input.status.as_str())
                     .bind(i32::from(input.priority.get()))
                     .bind(input.parent_id)
-                    .bind(input.is_spec),
+                    .bind(input.is_spec)
+                    .bind(input.feature_id),
             )
             .await
             .map_err(backend)?;
@@ -310,7 +329,8 @@ impl IssueRepository for PgStore {
             .fetch_all(
                 sqlx::query_as::<_, IssueRow>(LIST_SQL)
                     .bind(filter.project.as_deref())
-                    .bind(filter.status.map(|status| status.as_str())),
+                    .bind(filter.status.map(|status| status.as_str()))
+                    .bind(filter.feature),
             )
             .await
             .map_err(backend)?;
@@ -339,6 +359,17 @@ impl IssueRepository for PgStore {
             sqlx::query(UPDATE_SPEC_SQL)
                 .bind(input.id)
                 .bind(input.is_spec),
+        )
+        .await
+        .map_err(backend)?;
+        Ok(())
+    }
+
+    async fn update_feature(&self, input: UpdateIssueFeatureInput) -> Result<(), PortError> {
+        self.execute(
+            sqlx::query(UPDATE_FEATURE_SQL)
+                .bind(input.id)
+                .bind(input.feature_id),
         )
         .await
         .map_err(backend)?;

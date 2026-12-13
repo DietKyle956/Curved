@@ -170,6 +170,7 @@ export const EVENT_LABEL: Record<EventKind, string> = {
   labels: "changed labels",
   relation: "changed a relation",
   spec: "changed the spec flag",
+  feature: "changed the feature link",
 };
 
 export const EVENT_TONE: Record<EventKind, string> = {
@@ -184,6 +185,7 @@ export const EVENT_TONE: Record<EventKind, string> = {
   labels: "text-fg-muted",
   relation: "text-fg-muted",
   spec: "text-fg-muted",
+  feature: "text-fg-muted",
 };
 
 /** Badge text for a spec card and detail header. */
@@ -210,6 +212,9 @@ export function matchesQuery(issue: Issue, query: string): boolean {
     issue.description,
     issue.claimedBy ?? "",
     ...issue.labels,
+    issue.feature == null
+      ? ""
+      : `F${issue.feature.number} ${issue.feature.title}`,
   ]
     .join(" ")
     .toLowerCase()
@@ -318,6 +323,9 @@ export function eventDetail(event: {
     return event.body;
   }
   if (event.kind === "spec") {
+    return event.body;
+  }
+  if (event.kind === "feature") {
     return event.body;
   }
   if (event.kind === "status" && event.fromStatus !== null && event.toStatus !== null) {

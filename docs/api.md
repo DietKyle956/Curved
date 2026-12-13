@@ -148,13 +148,17 @@ request and records no event.
 ## Features
 
 A project carries a numbered feature plan: `F1`, `F2`, ... assigned per project
-at creation. A feature is independent of issues, claims, project progress, and
-the board; it exists to plan work. Its statuses are `planned`, `in_progress`, and
-`done`, with one closed graph: `planned -> in_progress`,
-`in_progress -> planned | done`, and `done -> in_progress`. A feature payload
-carries `id`, `projectId`, `projectKey`, `number`, `title`, `description`,
-`status`, `allowedTransitions`, `createdAt`, and `updatedAt`;
-`allowedTransitions` lists the successors the current status allows.
+at creation. A feature is planning metadata: it exists to plan work, and one
+feature may have many related issues and specs. The link is per issue: an issue
+may be related to at most one feature, and that feature must belong to the same
+project. A spec is an issue, so it uses the same link. Claims, ready selection,
+project progress, and the board ignore the relation. A feature's statuses are
+`planned`, `in_progress`, and `done`, with one closed graph:
+`planned -> in_progress`, `in_progress -> planned | done`, and `done ->
+in_progress`. A feature payload carries `id`, `projectId`, `projectKey`,
+`number`, `title`, `description`, `status`, `allowedTransitions`,
+`createdAt`, and `updatedAt`; `allowedTransitions` lists the successors the
+current status allows.
 
 Any authenticated actor, human or agent, may create and list features. `title`
 is trimmed to 1 to 200 characters and `description` is markdown text, empty
@@ -171,6 +175,35 @@ malformed segment is a route 404.
 `201 { feature }`. `PATCH /api/projects/:key/features/:number` takes
 `{ status }` and returns `{ feature }`; it is human only. Deleting a project
 cascades to its features.
+
+### Relating issues to features
+
+An issue payload carries `feature` only when the issue is related to a feature:
+the key is absent otherwise, and when present it is
+`{ number, title, status }` of the related feature. An issue relates to at most
+one feature of its own project, a spec included, and one feature may have many
+related issues.
+
+- `POST /api/issues` accepts `feature: <number>`, set by any actor that may
+  create the issue.
+- `PATCH /api/issues/:key` accepts `feature: <number>` or `feature: null`;
+  `null` clears the link and the returned issue then omits the `feature` key,
+  an absent field leaves it alone, and the route is human only. Setting or
+  clearing writes exactly one `feature` event with actor `human` and body
+  `linked to F<n>` or `unlinked`. Repeating the same value is a no-op and
+  writes no event. The empty-patch message is
+  `at least one of title, description, priority, spec, or feature is required`;
+  `feature` alone counts as supplied.
+- `GET /api/issues?project=KEY&feature=<number>` filters by the related feature
+  and requires `project`; with no `project` it is
+  `400 validation feature filter requires project`.
+
+A feature number outside the project is
+`404 not_found feature F<n> not found in project "KEY"`. A malformed number is
+`400 validation feature number must be a positive integer, got "<raw>"`. The
+link is planning metadata: it changes no claim, ready selection, progress, or
+board count, and the issue update refreshes open boards on the existing realtime
+tick.
 
 Project, feature, and issue `description` fields, and comment bodies, are
 markdown text stored verbatim; the web client renders them as markdown and
@@ -222,10 +255,10 @@ Issues in archived projects are never ready.
 | `GET` | `/api/projects/:key/features` | human or agent | `{ features }` in number order; optional `status=planned\|in_progress\|done` |
 | `POST` | `/api/projects/:key/features` | human or agent | `201 { feature }`; `{ title, description? }` |
 | `PATCH` | `/api/projects/:key/features/:number` | human only | `{ feature }`; `{ status }`, only along the closed graph |
-| `GET` | `/api/issues` | human or agent | `{ issues }`; optional `project` and `status` filters |
-| `POST` | `/api/issues` | human or agent | `201 { issue }`; `{ project, title, description?, priority?, status?, parent?, spec? }`; `spec: true` is human-only and forces `todo` |
+| `GET` | `/api/issues` | human or agent | `{ issues }`; optional `project` and `status` filters, plus `feature` which requires `project` |
+| `POST` | `/api/issues` | human or agent | `201 { issue }`; `{ project, title, description?, priority?, status?, parent?, spec?, feature? }`; `spec: true` is human-only and forces `todo` |
 | `GET` | `/api/issues/:key` | human or agent | `{ issue, events, children }` |
-| `PATCH` | `/api/issues/:key` | human only | `{ issue }`; `title`, `description`, `priority`, `spec`; `spec` appends a `spec` event and `project` is rejected |
+| `PATCH` | `/api/issues/:key` | human only | `{ issue }`; `title`, `description`, `priority`, `spec`, `feature`; `spec` appends a `spec` event, `feature` appends a `feature` event, and `project` is rejected |
 | `POST` | `/api/issues/:key/transition` | human or agent | `{ issue }` |
 | `POST` | `/api/issues/:key/comments` | human or agent | `{ event }` |
 | `POST` | `/api/issues/:key/block` | agent only | `{ issue }` |

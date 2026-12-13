@@ -14,14 +14,21 @@ project setup.
 The client covers the core human loop:
 
 - Board and mobile status list, with drag-to-move on desktop. Drop targets come
-  from each issue's `allowedTransitions`, so the UI cannot invent an edge.
+  from each issue's `allowedTransitions`, so the UI cannot invent an edge. A
+  card whose issue has a related feature shows a small `F<n>` badge next to the
+  spec badge.
 - Ready queue with claim order, in-flight agents, and human unblock.
 - Issue detail with the append-only timeline, comment composer, status moves,
-  field edits, label replacement, and blocking relations.
+  field edits, label replacement, blocking relations, and the related feature: a
+  `Feature` row with an `F<n>` chip and title, or `No feature`, and a select that
+  sets or clears the link through `PATCH /api/issues/:key`.
 - Project overview with the numbered feature plan: a `${done}/${total} done`
   count, an add dialog, a status chip, and only the legal move buttons
   (`planned` -> in progress, in progress -> planned or done, done -> in
-  progress), refreshed by the same realtime tick as the board.
+  progress), refreshed by the same realtime tick as the board. The feature list
+  loads on every project route, not only the overview, so the board badge, the
+  issue detail, and the new-issue dialog's `Feature` select have it too; that
+  select offers `No feature` plus `F<n> · <title>`.
 - Command palette (`Ctrl+K` or `Cmd+K`) for issue search and actions.
 - Passkey management from the topbar, the sidebar footer, or the palette action
   "Manage passkeys": add a nicknamed passkey or remove one.
@@ -56,7 +63,7 @@ The CLI covers the writes and planning operations that are not MCP tools:
 |---|---|
 | Projects | `project add`, `project list`, `project show`, `project edit`, `project archive`, `project restore`, `project delete` |
 | Features | `feature add`, `feature list`, `feature move` |
-| Issue writes | `issue add` (including `--spec`), `issue edit`, `issue label`, `issue comment`, `issue move` |
+| Issue writes | `issue add` (including `--spec` and `--feature`), `issue edit` (including `--feature`), `issue label`, `issue comment`, `issue move` |
 | Specs | `issue spec`, `issue unspec` |
 | Queue | `issue block`, `issue unblock`, `ready`, `claim`, `review`, `release` |
 | Relations | `issue relate`, `issue unrelate` |
@@ -143,7 +150,7 @@ Tools:
 | `claim_next` | `{ project? }` | Claims the next ready issue, skipping projects where the agent already holds an active issue, then returns `{ issue, events, children }`. |
 | `comment` | `{ key, body }` | Appends a comment event and returns it. |
 | `create_feature` | `{ project, title, description? }` | Returns the created feature, numbered next in the project. |
-| `create_issue` | `{ project, title, description?, priority?, parent? }` | Returns the created issue. |
+| `create_issue` | `{ project, title, description?, priority?, parent?, feature? }` | Returns the created issue; `feature` is the number of a feature in the same project. |
 | `get_issue` | `{ key }` | Returns `{ issue, events, children }`. |
 | `list_features` | `{ project, status? }` | Returns `{ features }` in number order, optionally filtered to one status. |
 | `list_ready` | `{ project? }` | Returns `{ ready, busy }`; `busy` is an array of the agent's held keys, one per occupied project, and `project` scopes it to that project. |
@@ -155,12 +162,18 @@ Tools:
 There are twelve tools. Agents may plan a project's numbered features with
 `create_feature` and `list_features`, but there is no feature move tool:
 moves are human-only, through the UI, `curved feature move`, or
-`PATCH /api/projects/:key/features/:number`. Humans and agents may also plan
-dependency edges: agents use `add_relation` and `remove_relation`, and humans
-use the UI, CLI, or HTTP API. Either key may be any existing issue in any
-project, no claim is required, and a spec may sit on either side. The `relation`
-event records actor `agent` and the agent's name in its body when an agent makes
-the change.
+`PATCH /api/projects/:key/features/:number`. `create_issue` accepts an optional
+`feature` number from the same project, so an agent can relate the issue it
+creates; an issue payload carries `feature` as `{ number, title, status }` only
+when the issue is linked, and omits the key otherwise, and only a human may
+change or clear the link afterwards, through the UI,
+`curved issue edit --feature`, or `PATCH /api/issues/:key`. The relation is
+planning metadata: it never affects claims, ready selection, or progress.
+Humans and agents may also plan dependency edges: agents use `add_relation` and
+`remove_relation`, and humans use the UI, CLI, or HTTP API. Either key may be any
+existing issue in any project, no claim is required, and a spec may sit on
+either side. The `relation` event records actor `agent` and the agent's name in
+its body when an agent makes the change.
 
 The [capability matrix](capability-matrix.md) records every CLI, MCP, and HTTP
 operation and marks the human-only and agent-only rows. MCP stays at exactly

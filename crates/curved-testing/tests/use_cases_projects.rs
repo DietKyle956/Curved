@@ -97,6 +97,7 @@ fn issue_input(project: &str, title: &str) -> issues::CreateIssueInput {
         status: None,
         parent: None,
         spec: false,
+        feature: None,
         actor: None,
     }
 }

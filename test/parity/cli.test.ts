@@ -584,7 +584,7 @@ function gitBranchCase(): CliCase {
 function migrateCase(): CliCase {
   return {
     id: "migrate",
-    seed: "empty database; first run applies all 13 versions",
+    seed: "empty database; first run applies all 14 versions",
     steps: [
       ["migrate"],
       ["migrate"],

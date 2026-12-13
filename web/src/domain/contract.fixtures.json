@@ -13,7 +13,8 @@
     "unblocked",
     "labels",
     "relation",
-    "spec"
+    "spec",
+    "feature"
   ],
   "actorTypes": ["agent", "human", "git", "system"],
   "projectKeyPattern": "^[A-Z][A-Z0-9]{1,9}$",

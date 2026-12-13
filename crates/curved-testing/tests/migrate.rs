@@ -87,12 +87,12 @@ async fn fresh_database_applies_every_migration_in_order() {
 
     let applied = run_embedded(db.url()).await.expect("run migrations");
     let expected = expected_versions();
-    assert_eq!(expected.len(), 13, "there are 13 migrations on disk");
+    assert_eq!(expected.len(), 14, "there are 14 migrations on disk");
     assert_eq!(applied, expected, "applied in lexicographic order");
 
     let ledger = ledger_versions(&db).await;
     assert_eq!(ledger, expected, "ledger holds text versions verbatim");
-    assert_eq!(applied_count(&db).await, 13);
+    assert_eq!(applied_count(&db).await, 14);
 
     db.drop().await.expect("drop database");
 }
@@ -130,7 +130,7 @@ async fn concurrent_runners_apply_each_migration_once() {
     union.sort();
 
     assert_eq!(union, expected_versions(), "each file applied exactly once");
-    assert_eq!(applied_count(&db).await, 13);
+    assert_eq!(applied_count(&db).await, 14);
 
     db.drop().await.expect("drop database");
 }

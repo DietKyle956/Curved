@@ -419,4 +419,65 @@ async fn issue_read_contract() {
     let after = ok(&db, &["issue", "list", "--json"]);
     assert_eq!(before, between, "--json before vs between");
     assert_eq!(before, after, "--json before vs after");
+
+    // 13. Feature relations: `--feature` on add and list, the show line, and
+    //     the usage/validation/not_found errors.
+    assert_eq!(
+        ok(&db, &["feature", "add", "TAC", "Billing"]),
+        "created feature F1 (Billing)\n"
+    );
+    assert_eq!(
+        ok(
+            &db,
+            &["issue", "add", "TAC", "Billed", "task", "--feature", "F1"],
+        ),
+        "created issue TAC-5 (Billed task)\n"
+    );
+    let linked = parse_json(&ok(&db, &["--json", "issue", "show", "TAC-5"]));
+    assert_eq!(
+        linked["feature"],
+        serde_json::json!({"number": 1, "title": "Billing", "status": "planned"})
+    );
+    assert_eq!(
+        ok(
+            &db,
+            &["issue", "add", "TAC", "Also", "billed", "--feature", "1"]
+        ),
+        "created issue TAC-6 (Also billed)\n"
+    );
+    for flag in ["F1", "1"] {
+        assert_eq!(
+            ok(&db, &["issue", "list", "TAC", "--feature", flag]),
+            "TAC-5\tbacklog\t3\tBilled task\t-\t-\n\
+             TAC-6\tbacklog\t3\tAlso billed\t-\t-\n",
+            "issue list --feature {flag}"
+        );
+    }
+    let human = ok(&db, &["issue", "show", "TAC-5"]);
+    assert!(
+        human.contains("feature: F1 Billing\n"),
+        "show feature line: {human:?}"
+    );
+    assert_usage(
+        &db,
+        &["issue", "list", "--feature", "1"],
+        "--feature requires a project",
+    );
+    assert_usage(
+        &db,
+        &["issue", "add", "TAC", "x", "--feature", "nope"],
+        "--feature expects F<n>, got \"nope\"",
+    );
+    assert_eq!(
+        fail(&db, &["issue", "add", "TAC", "x", "--feature", "9"], 1),
+        "not_found: feature F9 not found in project \"TAC\"\n"
+    );
+    assert_eq!(
+        fail(&db, &["issue", "list", "TAC", "--feature", "9"], 1),
+        "not_found: feature F9 not found in project \"TAC\"\n"
+    );
+    assert_eq!(
+        fail(&db, &["issue", "list", "TAC", "--feature", "nope"], 1),
+        "validation: feature number must be a positive integer, got \"nope\"\n"
+    );
 }

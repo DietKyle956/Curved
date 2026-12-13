@@ -91,6 +91,7 @@ pub enum EventKind {
     Labels,
     Relation,
     Spec,
+    Feature,
 }
 
 impl EventKind {
@@ -107,6 +108,7 @@ impl EventKind {
             EventKind::Labels => "labels",
             EventKind::Relation => "relation",
             EventKind::Spec => "spec",
+            EventKind::Feature => "feature",
         }
     }
 
@@ -221,7 +223,7 @@ pub const PROJECT_STATUSES: [ProjectStatus; 6] = [
 
 pub const PRIORITIES: [u8; 4] = [1, 2, 3, 4];
 
-pub const EVENT_KINDS: [EventKind; 11] = [
+pub const EVENT_KINDS: [EventKind; 12] = [
     EventKind::Created,
     EventKind::Status,
     EventKind::Comment,
@@ -233,6 +235,7 @@ pub const EVENT_KINDS: [EventKind; 11] = [
     EventKind::Labels,
     EventKind::Relation,
     EventKind::Spec,
+    EventKind::Feature,
 ];
 
 pub const ACTOR_TYPES: [ActorType; 4] = [

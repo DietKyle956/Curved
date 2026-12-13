@@ -209,6 +209,7 @@ pub async fn dispatch(
                     status: None,
                     parent: input.parent,
                     spec: false,
+                    feature: input.feature,
                     actor: Some("agent".to_owned()),
                 },
             )

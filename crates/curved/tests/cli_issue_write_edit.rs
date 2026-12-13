@@ -121,6 +121,14 @@ async fn issue_edit_contract() {
         ok(&db, &["issue", "add", "TAC", "Second", "issue"]),
         "created issue TAC-2 (Second issue)\n"
     );
+    assert_eq!(
+        ok(&db, &["feature", "add", "TAC", "Billing"]),
+        "created feature F1 (Billing)\n"
+    );
+    assert_eq!(
+        ok(&db, &["feature", "add", "TAC", "Search"]),
+        "created feature F2 (Search)\n"
+    );
 
     // 1. Usage failures: the parser rejects unknowns and arity mistakes before
     //    the service runs.
@@ -144,7 +152,7 @@ async fn issue_edit_contract() {
     // 2. No field flag reaches the service, which rejects an empty edit.
     assert_eq!(
         fail(&db, &["issue", "edit", "TAC-1"], 1),
-        "validation: at least one of title, description, priority, or spec is required\n"
+        "validation: at least one of title, description, priority, spec, or feature is required\n"
     );
 
     // 3. Priority is converted like `Number()` and then range checked, so the
@@ -268,5 +276,79 @@ async fn issue_edit_contract() {
     assert_eq!(
         fail(&db, &["issue", "edit", "TAC-009", "--title", "X"], 1),
         "not_found: issue \"TAC-9\" not found\n"
+    );
+
+    // 12. Feature edits: set, repeat as a no-op, change, clear, and errors.
+    assert_eq!(
+        ok(&db, &["issue", "edit", "TAC-1", "--feature", "F1"]),
+        "updated issue TAC-1\n"
+    );
+    let linked = parse_json(&ok(&db, &["--json", "issue", "show", "TAC-1"]));
+    assert_eq!(
+        linked["feature"],
+        serde_json::json!({"number": 1, "title": "Billing", "status": "planned"})
+    );
+    let events = linked["events"].as_array().expect("events is an array");
+    assert_eq!(events.len(), 2, "a feature edit appends one event");
+    assert_eq!(events[1]["kind"], "feature");
+    assert_eq!(events[1]["body"], "linked to F1");
+    let human = ok(&db, &["issue", "show", "TAC-1"]);
+    assert!(
+        human.contains("feature: F1 Billing\n"),
+        "show feature line: {human:?}"
+    );
+
+    // The same relation is a no-op: no event and no change.
+    assert_eq!(
+        ok(&db, &["issue", "edit", "TAC-1", "--feature", "1"]),
+        "updated issue TAC-1\n"
+    );
+    let unchanged = parse_json(&ok(&db, &["--json", "issue", "show", "TAC-1"]));
+    assert_eq!(
+        unchanged["events"]
+            .as_array()
+            .expect("events is an array")
+            .len(),
+        2,
+        "the same feature appends no event"
+    );
+
+    // Setting another feature records the new link.
+    assert_eq!(
+        ok(&db, &["issue", "edit", "TAC-1", "--feature", "F2"]),
+        "updated issue TAC-1\n"
+    );
+    let changed = parse_json(&ok(&db, &["--json", "issue", "show", "TAC-1"]));
+    assert_eq!(changed["feature"]["number"], 2);
+    assert_eq!(changed["feature"]["title"], "Search");
+    let events = changed["events"].as_array().expect("events is an array");
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[2]["body"], "linked to F2");
+
+    // `none` clears the link and records `unlinked`.
+    assert_eq!(
+        ok(&db, &["issue", "edit", "TAC-1", "--feature", "none"]),
+        "updated issue TAC-1\n"
+    );
+    let cleared = parse_json(&ok(&db, &["--json", "issue", "show", "TAC-1"]));
+    assert!(cleared.get("feature").is_none(), "the link is cleared");
+    let events = cleared["events"].as_array().expect("events is an array");
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[3]["body"], "unlinked");
+
+    // Malformed references are usage errors; out-of-range and unknown
+    // features are service failures.
+    assert_usage(
+        &db,
+        &["issue", "edit", "TAC-1", "--feature", "nope"],
+        "--feature expects F<n>, got \"nope\"",
+    );
+    assert_eq!(
+        fail(&db, &["issue", "edit", "TAC-1", "--feature", "0"], 1),
+        "validation: feature number must be a positive integer, got \"0\"\n"
+    );
+    assert_eq!(
+        fail(&db, &["issue", "edit", "TAC-1", "--feature", "9"], 1),
+        "not_found: feature F9 not found in project \"TAC\"\n"
     );
 }
