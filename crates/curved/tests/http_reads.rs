@@ -822,6 +822,76 @@ async fn read_routes_return_the_node_payload_contract() {
     db.drop().await.expect("drop test database");
 }
 
+/// The `feature` list filter resolves the number inside the requested project;
+/// a filter without a project is the use case's validation.
+#[tokio::test]
+async fn issue_list_filters_by_feature_and_requires_a_project() {
+    let (db, _agent_token) = seeded_db("http_reads_issue_feature").await;
+    // Relate the fixture's TAC-2 to feature F1 through the same seed lane the
+    // rest of the file uses.
+    db.execute("update issues set feature_id = 1 where id = 2;")
+        .await
+        .expect("relate TAC-2 to feature F1");
+    let server = Server::start(&db);
+    let human = bearer(UI_TOKEN);
+
+    let tac_2 = with_feature(
+        with_meta(
+            issue_json(
+                2,
+                "TAC-2",
+                2,
+                "First issue",
+                "A first issue",
+                "backlog",
+                false,
+                &["todo"],
+                2,
+                None,
+                None,
+                None,
+            ),
+            &[],
+            &["TAC-5"],
+            &[],
+        ),
+        1,
+        "Ship it",
+        "planned",
+    );
+    assert_json(
+        &server.call(
+            "GET",
+            "/api/issues?project=TAC&feature=1",
+            Some(&human),
+            None,
+        ),
+        200,
+        &json!({"issues": [tac_2]}),
+    );
+
+    // A feature filter cannot resolve the relation without a project.
+    assert_json(
+        &server.call("GET", "/api/issues?feature=1", Some(&human), None),
+        400,
+        &validation("feature filter requires project"),
+    );
+    // Unknown numbers fail after the project resolves.
+    assert_json(
+        &server.call(
+            "GET",
+            "/api/issues?project=TAC&feature=9",
+            Some(&human),
+            None,
+        ),
+        404,
+        &not_found("feature F9 not found in project \"TAC\""),
+    );
+
+    drop(server);
+    db.drop().await.expect("drop test database");
+}
+
 /// Replaces the empty metadata arrays of an expected issue while keeping the
 /// wire key order established by [`issue_json`].
 fn with_meta(mut issue: Value, labels: &[&str], blocks: &[&str], blocked_by: &[&str]) -> Value {
@@ -866,6 +936,26 @@ fn issue_json(
         "createdAt": "<timestamp>",
         "updatedAt": "<timestamp>"
     })
+}
+
+/// Sets the `feature` link on an expected issue, mirroring the payload's
+/// `IssueFeature` shape (`{number, title, status}`) and its position after
+/// `relations`.
+fn with_feature(issue: Value, number: i32, title: &str, status: &str) -> Value {
+    let Value::Object(issue) = issue else {
+        panic!("expected an issue object");
+    };
+    let mut linked = serde_json::Map::new();
+    for (key, value) in issue {
+        if key == "createdAt" {
+            linked.insert(
+                "feature".to_owned(),
+                json!({"number": number, "title": title, "status": status}),
+            );
+        }
+        linked.insert(key, value);
+    }
+    Value::Object(linked)
 }
 
 #[allow(clippy::too_many_arguments)]

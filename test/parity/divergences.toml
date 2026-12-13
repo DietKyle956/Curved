@@ -43,3 +43,26 @@ field = "stdout"
 expected = "<applied-lines>"
 actual = "<version-list>"
 authority = "SPEC decision 7"
+
+# CRV-53: migration 0014_issue_features adds the issue-to-feature link, so a
+# fresh database now applies fourteen versions. The frozen transcript recorded
+# the thirteen versions that existed at the Node cutover; the version-list
+# shape is unchanged. The later `--json migrate` step recorded an empty array
+# on the second run and still matches.
+[[divergence]]
+surface = "cli"
+case = "migrate"
+field = "stdout"
+expected = "0001_projects, 0002_issues, 0003_agents, 0004_labels_relations, 0005_issue_notifications, 0006_passkeys, 0007_project_details, 0008_passkey_rp_id, 0009_issues_parent_index, 0010_project_delete, 0011_spec_issues, 0012_project_features, 0013_claim_per_project\n"
+actual = "<version-list>"
+authority = "CRV-53"
+
+# CRV-53: the feature field joins the empty-patch rule, so the message names it.
+# The frozen transcript kept the pre-feature wording; the shape and exit code are unchanged.
+[[divergence]]
+surface = "cli"
+case = "issue-lifecycle"
+field = "stderr"
+expected = "validation: at least one of title, description, priority, or spec is required\n"
+actual = "validation: at least one of title, description, priority, spec, or feature is required\n"
+authority = "CRV-53"

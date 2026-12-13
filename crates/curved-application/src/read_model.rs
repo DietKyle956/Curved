@@ -5,7 +5,8 @@
 
 use chrono::SecondsFormat;
 use curved_domain::{
-    Issue, IssueMeta, ResolvedContext, TransitionContext, allowed_transitions, empty_meta,
+    Issue, IssueFeature, IssueMeta, ResolvedContext, TransitionContext, allowed_transitions,
+    empty_meta,
 };
 
 use crate::error::{AppError, AppResult};
@@ -39,6 +40,18 @@ pub fn to_issue(record: &IssueRecord, context: &ResolvedContext, meta: &IssueMet
         claimed_by: record.claimed_by.clone(),
         labels: meta.labels.clone(),
         relations: meta.relations.clone(),
+        feature: match (
+            record.feature_number,
+            record.feature_title.clone(),
+            record.feature_status,
+        ) {
+            (Some(number), Some(title), Some(status)) => Some(IssueFeature {
+                number,
+                title,
+                status,
+            }),
+            _ => None,
+        },
         created_at: record
             .created_at
             .to_rfc3339_opts(SecondsFormat::Millis, true),

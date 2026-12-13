@@ -4,13 +4,15 @@ use curved_domain::{
     ActorType, DEFAULT_PRIORITY, DEFAULT_STATUS, ErrorCode, EventKind, Issue, IssueEvent, IssueRef,
     ResolvedContext, ServiceError, Status, empty_meta, is_legal_transition, is_sealed_spec,
     js_trim, may_move, next_claimed_by, parse_issue_key, resolve_context, unfinished_children,
-    validate_actor, validate_priority, validate_project_key, validate_status, validate_title,
+    validate_actor, validate_feature_number, validate_priority, validate_project_key,
+    validate_status, validate_title,
 };
 
 use crate::error::{AppError, AppResult, PortError};
 use crate::ports::{
     AppendIssueEventInput, CreateIssueRecordInput, ListIssuesFilter, LockedIssueRecord, Ports,
-    Store, UpdateIssueFieldsInput, UpdateIssueSpecInput, UpdateIssueStatusInput,
+    Store, UpdateIssueFeatureInput, UpdateIssueFieldsInput, UpdateIssueSpecInput,
+    UpdateIssueStatusInput,
 };
 use crate::read_model::{hydrate_issue, to_issue};
 use crate::use_cases::map_port;
@@ -26,6 +28,8 @@ pub struct CreateIssueInput {
     pub parent: Option<String>,
     /// Creates a planning spec, which is human-only and always starts in todo.
     pub spec: bool,
+    /// Feature number inside the same project, when the caller relates one.
+    pub feature: Option<i64>,
     pub actor: Option<String>,
 }
 
@@ -40,6 +44,10 @@ pub async fn create_issue(ports: &dyn Ports, input: CreateIssueInput) -> AppResu
     )?;
     let actor = validate_actor(input.actor.as_deref().unwrap_or("human"))?;
     let spec = input.spec;
+    let feature_number = match input.feature {
+        None => None,
+        Some(raw) => Some(feature_reference(raw)?),
+    };
 
     let status: Status = if spec {
         if actor != ActorType::Human {
@@ -123,6 +131,19 @@ pub async fn create_issue(ports: &dyn Ports, input: CreateIssueInput) -> AppResu
             parent_id = Some(parent.id);
         }
 
+        let mut feature_id: Option<i32> = None;
+        if let Some(number) = feature_number {
+            let found = tx
+                .features()
+                .find_by_number(&project, number)
+                .await
+                .map_err(map_port)?;
+            let Some(found) = found else {
+                return Err(feature_not_found(number, &project));
+            };
+            feature_id = Some(found.id);
+        }
+
         let created = tx
             .issues()
             .create(CreateIssueRecordInput {
@@ -133,6 +154,7 @@ pub async fn create_issue(ports: &dyn Ports, input: CreateIssueInput) -> AppResu
                 priority,
                 parent_id,
                 is_spec: spec,
+                feature_id,
             })
             .await
             .map_err(map_port)?;
@@ -178,6 +200,7 @@ pub async fn create_issue(ports: &dyn Ports, input: CreateIssueInput) -> AppResu
 pub struct ListIssuesOptions {
     pub project: Option<String>,
     pub status: Option<String>,
+    pub feature: Option<String>,
 }
 
 pub async fn list_issues(
@@ -195,12 +218,34 @@ pub async fn list_issues(
         Some(raw) => Some(validate_status(raw)?),
         None => None,
     };
+    let feature = match filter.as_ref().and_then(|filter| filter.feature.as_deref()) {
+        Some(raw) => {
+            let Some(project_key) = project.as_deref() else {
+                return Err(AppError::Service(ServiceError::new(
+                    ErrorCode::Validation,
+                    "feature filter requires project",
+                )));
+            };
+            let number = feature_filter(raw)?;
+            let found = store
+                .features()
+                .find_by_number(project_key, number)
+                .await
+                .map_err(map_port)?;
+            if found.is_none() {
+                return Err(feature_not_found(number, project_key));
+            }
+            Some(number)
+        }
+        None => None,
+    };
 
     let rows = store
         .issues()
         .list(ListIssuesFilter {
             project: project.clone(),
             status,
+            feature,
         })
         .await
         .map_err(map_port)?;
@@ -230,6 +275,38 @@ pub async fn list_issues(
         }
     }
     Ok(Vec::new())
+}
+
+/// Validates an issue's feature reference: positive and small enough for the
+/// `integer` column. The message always echoes the caller's value.
+fn feature_reference(raw: i64) -> AppResult<i32> {
+    let validated = validate_feature_number(raw)?;
+    i32::try_from(validated).map_err(|_| {
+        AppError::Service(ServiceError::new(
+            ErrorCode::Validation,
+            format!("feature number must be a positive integer, got \"{raw}\""),
+        ))
+    })
+}
+
+/// Parses the raw `feature` list filter. Any failure reports the raw text.
+fn feature_filter(raw: &str) -> AppResult<i32> {
+    let invalid = || {
+        AppError::Service(ServiceError::new(
+            ErrorCode::Validation,
+            format!("feature number must be a positive integer, got \"{raw}\""),
+        ))
+    };
+    let parsed: i64 = raw.parse().map_err(|_| invalid())?;
+    let validated = validate_feature_number(parsed).map_err(|_| invalid())?;
+    i32::try_from(validated).map_err(|_| invalid())
+}
+
+fn feature_not_found(number: i32, project: &str) -> AppError {
+    AppError::Service(ServiceError::new(
+        ErrorCode::NotFound,
+        format!("feature F{number} not found in project \"{project}\""),
+    ))
 }
 
 struct StatusTransitionInput {
@@ -352,6 +429,9 @@ pub struct UpdateIssueInput {
     pub priority: Option<i64>,
     /// Marks (true) or unmarks (false) the issue as a spec; humans only.
     pub spec: Option<bool>,
+    /// `None` leaves the link alone, `Some(None)` clears it,
+    /// `Some(Some(n))` sets feature F<n>.
+    pub feature: Option<Option<i64>>,
     pub actor: Option<String>,
     pub agent: Option<String>,
 }
@@ -375,10 +455,11 @@ pub async fn update_issue(ports: &dyn Ports, input: UpdateIssueInput) -> AppResu
         && input.description.is_none()
         && input.priority.is_none()
         && input.spec.is_none()
+        && input.feature.is_none()
     {
         return Err(AppError::Service(ServiceError::new(
             ErrorCode::Validation,
-            "at least one of title, description, priority, or spec is required",
+            "at least one of title, description, priority, spec, or feature is required",
         )));
     }
 
@@ -390,6 +471,11 @@ pub async fn update_issue(ports: &dyn Ports, input: UpdateIssueInput) -> AppResu
     let priority = match input.priority {
         None => None,
         Some(raw) => Some(validate_priority(raw)?),
+    };
+    let feature = match input.feature {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(raw)) => Some(Some(feature_reference(raw)?)),
     };
     let key = parse_issue_key(&input.key)?.key;
 
@@ -467,6 +553,43 @@ pub async fn update_issue(ports: &dyn Ports, input: UpdateIssueInput) -> AppResu
                 })
                 .await
                 .map_err(map_port)?;
+        }
+
+        if let Some(request) = feature {
+            let (target_feature_id, body) = match request {
+                None => (None, "unlinked".to_owned()),
+                Some(number) => {
+                    let found = tx
+                        .features()
+                        .find_by_number(&locked.project_key, number)
+                        .await
+                        .map_err(map_port)?;
+                    let Some(found) = found else {
+                        return Err(feature_not_found(number, &locked.project_key));
+                    };
+                    (Some(found.id), format!("linked to F{number}"))
+                }
+            };
+            if target_feature_id != locked.feature_id {
+                tx.issues()
+                    .update_feature(UpdateIssueFeatureInput {
+                        id: locked.id,
+                        feature_id: target_feature_id,
+                    })
+                    .await
+                    .map_err(map_port)?;
+                tx.events()
+                    .append(AppendIssueEventInput {
+                        issue_id: locked.id,
+                        kind: EventKind::Feature,
+                        actor_type: ActorType::Human,
+                        from_status: None,
+                        to_status: None,
+                        body: Some(body),
+                    })
+                    .await
+                    .map_err(map_port)?;
+            }
         }
 
         let updated = tx

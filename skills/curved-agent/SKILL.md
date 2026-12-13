@@ -8,7 +8,8 @@ description: >-
   get_issue, create_issue, create_feature, list_features, add_relation,
   remove_relation, comment, submit_for_review, mark_blocked, release_claim).
   Covers the one active issue per agent per project rule, the status graph and
-  actor permissions, MCP setup, and the claim -> work -> review loop. Use
+  actor permissions, MCP setup, the optional issue-to-feature relation on
+  create_issue, and the claim -> work -> review loop. Use
   curved-cli for shell commands and curved-api for HTTP integration.
 metadata:
   source: https://github.com/DietKyle956/Curved
@@ -60,7 +61,12 @@ rows.
 - Features are a project's numbered plan list (`F1`, `F2`, ...) with statuses
   `planned`, `in_progress`, and `done`. Agents add and list features, but
   never move them: every feature move is human-only and there is no
-  `move_feature` tool. A new feature starts `planned`.
+  `move_feature` tool. A new feature starts `planned`. An issue may be related
+  to at most one feature of its own project, and a spec uses the same relation;
+  one feature may have many related issues. You may set the relation when you
+  create an issue (`create_issue`'s optional `feature`), but changing or
+  clearing it afterwards is human only. The relation is planning metadata: it
+  changes no claim, no ready selection, and no progress.
 
 ## Connect
 
@@ -124,9 +130,9 @@ Health check: call `list_ready`. A `not_authenticated` text result means
      and the query found rows).
    - `no_ready_issue` means nothing is claimable; stop rather than invent work.
 3. Call `get_issue` with `{ "key": "KEY" }` to read the full timeline, labels,
-   relations, parent, children, `isSpec`, and `allowedTransitions`. Use
-   `allowedTransitions` instead of guessing whether a move is legal. A spec has
-   none for an agent and is never claimable.
+   relations, parent, children, `isSpec`, `feature`, and `allowedTransitions`.
+   Use `allowedTransitions` instead of guessing whether a move is legal. A spec
+   has none for an agent and is never claimable.
 4. Do the work. Call `comment` with
    `{ "key": "KEY", "body": "..." }` for material progress, decisions, and
    verification evidence; the body is trimmed and must not be empty. Comments
@@ -145,14 +151,21 @@ Health check: call `list_ready`. A `not_authenticated` text result means
    the claim. It fails from `in_review`.
 8. Create follow-up issues with `create_issue`
    `{ "project": "KEY", "title": "...", "description": "...", "priority":
-   1-4, "parent": "KEY" }`. Title is trimmed to 1..500, priority defaults to
-   3, and a parent must be in the same project. MCP cannot set status or the
-   spec flag, so a new issue starts in `backlog`; a human moves it to `todo`
-   before it becomes claimable, and only a human creates a spec.
+   1-4, "parent": "KEY", "feature": <n> }`. Title is trimmed to 1..500, priority
+   defaults to 3, and a parent must be in the same project. `feature` is
+   optional and is the feature number in that project (an integer, minimum 1);
+   an unknown feature is `not_found` with `feature F<n> not found in project
+   "KEY"`. MCP cannot set status or the spec flag, so a new issue starts in
+   `backlog`; a human moves it to `todo` before it becomes claimable, and only
+   a human creates a spec.
 9. Read or extend a project's plan with `list_features` `{ "project": "KEY",
    "status"? }` and `create_feature` `{ "project": "KEY", "title": "...",
    "description"? }`. A new feature takes the next number (`F1`, `F2`, ...)
-   and starts `planned`. Agents never move a feature; ask a human for that.
+   and starts `planned`. An issue payload reports `feature` as
+   `{ number, title, status }` only when the issue is linked and omits the key
+   otherwise; relate an issue at create time with
+   `create_issue`'s `feature`, but leave later link changes to a human. Agents
+   never move a feature; ask a human for that.
 10. Record dependency edges with `add_relation` `{ "blocked": "KEY",
     "blocking": "KEY" }` and `remove_relation` with the same shape. Either key
     may be in any project, neither issue needs a claim, and a spec may sit on
@@ -166,7 +179,7 @@ Health check: call `list_ready`. A `not_authenticated` text result means
 |`list_ready`|`{ project?: string }`|`{ ready, busy }`. `busy` is a string array of held keys, one per occupied project; `[]` means idle.|
 |`claim_next`|`{ project?: string }`|`{ issue, events, children }`. Errors: `agent_busy`, `no_ready_issue`.|
 |`get_issue`|`{ key: string }`|`{ issue, events, children }`.|
-|`create_issue`|`{ project, title, description?, priority?, parent? }`|Issue. Defaults: status `backlog`, priority 3; no spec field, so agents cannot create a spec.|
+|`create_issue`|`{ project, title, description?, priority?, parent?, feature? }`|Issue. Defaults: status `backlog`, priority 3; `feature` is a feature number in the same project; no spec field, so agents cannot create a spec.|
 |`create_feature`|`{ project, title, description? }`|Feature with the next number and status `planned`; title 1..200.|
 |`add_relation`|`{ blocked, blocking }`|Adds the edge `blocking` blocks `blocked`; idempotent; returns the blocked issue.|
 |`remove_relation`|`{ blocked, blocking }`|Removes the edge `blocking` blocks `blocked`; idempotent; returns the blocked issue.|
@@ -216,6 +229,7 @@ Surface the issue key, the action, and the reason. Ask a human to:
 
 - unblock a blocked issue;
 - move a feature between `planned`, `in_progress`, and `done`;
+- change or clear an issue's feature link after it exists;
 - move `in_review -> done` without a merge;
 - reopen `in_review -> in_progress`;
 - edit an issue's title, description, or priority;

@@ -34,9 +34,9 @@ human actor unless they accept `--as-agent` or read `CURVED_AGENT_TOKEN`, as the
 | `project archive` | H | Archives a project; it stays readable and its issues stay writable. | `PATCH /api/projects/:key` | - |
 | `project restore` | H | Restores an archived project. | `PATCH /api/projects/:key` | - |
 | `project delete` | H | Permanently deletes a project and its issues, events, labels, relations, and features; requires `--yes`. | `DELETE /api/projects/:key` | - |
-| `issue add` | H+A | Creates an issue; `--spec` creates a human-owned spec in Todo, and `--as-agent` creates as the token's agent. | `POST /api/issues` | `create_issue` |
-| `issue edit` | H | Edits title, description, or priority; a field edit appends no event. | `PATCH /api/issues/:key` | - |
-| `issue list` | H+A | Lists issues with the blocked reason and spec flag; `--as-agent` makes transitions agent-relative. | `GET /api/issues` | - |
+| `issue add` | H+A | Creates an issue; `--spec` creates a human-owned spec in Todo, `--feature` relates it to a feature in the same project, and `--as-agent` creates as the token's agent. | `POST /api/issues` | `create_issue` |
+| `issue edit` | H | Edits title, description, priority, or the related feature; a title, description, or priority edit appends no event, while a changed feature link appends one `feature` event. | `PATCH /api/issues/:key` | - |
+| `issue list` | H+A | Lists issues with the blocked reason and spec flag; `--status` and `--feature` filter, the latter requiring a project; `--as-agent` makes transitions agent-relative. | `GET /api/issues` | - |
 | `issue label` | H | Replaces the label set; labels are trimmed, deduped, and sorted, and one `labels` event is appended. | `POST /api/issues/:key/labels` | - |
 | `issue comment` | H+A | Appends a comment event; `--body-file` reads the body from a file and `--as-agent` attributes it to the token's agent. | `POST /api/issues/:key/comments` | `comment` |
 | `issue block` | A | Blocks a claimed issue with a reason, returns it to Todo, clears the claim, and appends a `blocked` event. | `POST /api/issues/:key/block` | `mark_blocked` |
@@ -45,7 +45,7 @@ human actor unless they accept `--as-agent` or read `CURVED_AGENT_TOKEN`, as the
 | `issue unrelate` | H+A | Removes a blocking relation idempotently and prints the edge. | `DELETE /api/issues/:key/relations/:blocking` | `remove_relation` |
 | `issue spec` | H | Marks a human-owned spec; a Backlog issue moves to Todo in the same transaction. | `PATCH /api/issues/:key` | - |
 | `issue unspec` | H | Clears the spec flag and leaves the status unchanged. | `PATCH /api/issues/:key` | - |
-| `issue show` | H+A | Prints the issue, its spec flag, labels, relations, and timeline; `--as-agent` makes transitions agent-relative. | `GET /api/issues/:key` | `get_issue` |
+| `issue show` | H+A | Prints the issue, its spec flag, related feature, labels, relations, and timeline; `--as-agent` makes transitions agent-relative. | `GET /api/issues/:key` | `get_issue` |
 | `issue move` | H+A | Moves an issue along a legal edge for the given actor. | `POST /api/issues/:key/transition` | - |
 | `feature add` | H+A | Adds the next numbered feature in Planned; `--as-agent` records the token's agent as creator. | `POST /api/projects/:key/features` | `create_feature` |
 | `feature list` | H+A | Lists a project's features in number order, optionally filtered by status. | `GET /api/projects/:key/features` | `list_features` |
@@ -69,7 +69,7 @@ CLI and HTTP API.
 | `claim_next` | A | Claims the next ready issue, skipping projects where the agent already holds an active issue, and returns the issue with events and children. | `POST /api/claims/next` | `claim` |
 | `comment` | A | Appends a comment event and returns it. | `POST /api/issues/:key/comments` | `issue comment` |
 | `create_feature` | A | Creates the next numbered feature in the project and returns it. | `POST /api/projects/:key/features` | `feature add` |
-| `create_issue` | A | Creates an issue in the project and returns it. | `POST /api/issues` | `issue add` |
+| `create_issue` | A | Creates an issue in the project, optionally related to one of its features, and returns it. | `POST /api/issues` | `issue add` |
 | `get_issue` | A | Returns the issue with its events and children. | `GET /api/issues/:key` | `issue show` |
 | `list_features` | A | Returns the project's features in number order, optionally filtered by status. | `GET /api/projects/:key/features` | `feature list` |
 | `list_ready` | A | Returns the ready queue and the agent's busy keys, optionally scoped to one project. | `GET /api/ready` | `ready` |
@@ -100,10 +100,10 @@ CLI and HTTP API.
 | `GET /api/projects/:key/features` | H+A | Lists the project's features in number order, optionally filtered by status. | `feature list` | `list_features` |
 | `POST /api/projects/:key/features` | H+A | Creates the next numbered feature and returns `201 { feature }`. | `feature add` | `create_feature` |
 | `PATCH /api/projects/:key/features/:number` | H | Moves a feature along the closed status graph. | `feature move` | - |
-| `GET /api/issues` | H+A | Lists issues with optional project and status filters. | `issue list` | - |
-| `POST /api/issues` | H+A | Creates an issue; `spec: true` is human-only and forces Todo. | `issue add` | `create_issue` |
+| `GET /api/issues` | H+A | Lists issues with optional project, status, and feature filters; `feature` requires `project`. | `issue list` | - |
+| `POST /api/issues` | H+A | Creates an issue; `spec: true` is human-only and forces Todo, and `feature` relates it to a feature in the same project. | `issue add` | `create_issue` |
 | `GET /api/issues/:key` | H+A | Returns the issue with its events and children. | `issue show` | `get_issue` |
-| `PATCH /api/issues/:key` | H | Edits title, description, priority, or spec; `spec` appends a `spec` event and `project` is rejected. | `issue edit`, `issue spec`, `issue unspec` | - |
+| `PATCH /api/issues/:key` | H | Edits title, description, priority, spec, or the related feature; `spec` and `feature` each append an event and `project` is rejected. | `issue edit`, `issue spec`, `issue unspec` | - |
 | `POST /api/issues/:key/transition` | H+A | Moves the issue along a legal edge for the actor. | `issue move`, `review` | `submit_for_review` |
 | `POST /api/issues/:key/comments` | H+A | Appends a comment event and returns it. | `issue comment` | `comment` |
 | `POST /api/issues/:key/block` | A | Blocks the claimed issue with a reason and returns it. | `issue block` | `mark_blocked` |
@@ -145,9 +145,9 @@ row or a matrix row loses its tool. CRV-28 records the following classification.
 
 Agent-legal MCP gaps, the only true capability gaps: `GET /api/me`;
 `GET /api/projects`; `GET /api/projects/:key`; and `GET /api/issues` (issue
-list with project and status filters). All other agent-legal writes and reads
-are covered by the twelve tools: `create_issue`, `get_issue`, `comment`,
-`list_ready`, `claim_next`, `submit_for_review`, `mark_blocked`,
+list with project, status, and feature filters). All other agent-legal writes
+and reads are covered by the twelve tools: `create_issue`, `get_issue`,
+`comment`, `list_ready`, `claim_next`, `submit_for_review`, `mark_blocked`,
 `release_claim`, `add_relation`, `remove_relation`, `create_feature`, and
 `list_features`. The agent's legal status edges are covered by `claim_next`,
 `submit_for_review`, `release_claim`, and `mark_blocked`.

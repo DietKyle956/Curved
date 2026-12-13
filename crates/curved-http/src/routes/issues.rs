@@ -50,8 +50,8 @@ use serde::Serialize;
 
 use crate::auth::AuthContext;
 use crate::body::{
-    optional_boolean_field, optional_integer_field, optional_string_field, read_json_body,
-    string_array_field, string_field, validation_error,
+    nullable_integer_field, optional_boolean_field, optional_integer_field, optional_string_field,
+    read_json_body, string_array_field, string_field, validation_error,
 };
 use crate::error::{json_response, route_not_found};
 use crate::routes::{RequestContext, decode_uri_component};
@@ -136,7 +136,9 @@ async fn collection(ctx: &RequestContext<'_>) -> AppResult<Response> {
     }
 }
 
-/// `GET /api/issues?project=&status=` (`app.ts:597-609`).
+/// `GET /api/issues?project=&status=&feature=` (`app.ts:597-609`). The
+/// feature filter is the raw query string; the use case requires a project
+/// alongside it and resolves the number inside that project.
 async fn list(ctx: &RequestContext<'_>) -> AppResult<Response> {
     let auth = ctx.auth().await?;
     let store = ctx.store();
@@ -147,6 +149,7 @@ async fn list(ctx: &RequestContext<'_>) -> AppResult<Response> {
         Some(ListIssuesOptions {
             project: ctx.query_param("project"),
             status: ctx.query_param("status"),
+            feature: ctx.query_param("feature"),
         }),
         Some(auth.service_actor.as_str()),
         auth.agent_name.as_deref(),
@@ -174,6 +177,7 @@ async fn create(ctx: &RequestContext<'_>) -> AppResult<Response> {
             parent: optional_string_field(&body, "parent")?,
             // `optionalBooleanField(...)` is absent-or-false on the use case.
             spec: optional_boolean_field(&body, "spec")?.unwrap_or(false),
+            feature: optional_integer_field(&body, "feature")?,
             actor: Some(auth.service_actor.as_str().to_owned()),
         },
     )
@@ -238,6 +242,7 @@ async fn patch(ctx: &RequestContext<'_>, auth: &AuthContext, key: &str) -> AppRe
             description: optional_string_field(&body, "description")?,
             priority: optional_integer_field(&body, "priority")?,
             spec: optional_boolean_field(&body, "spec")?,
+            feature: nullable_integer_field(&body, "feature")?,
             actor: Some(auth.service_actor.as_str().to_owned()),
             agent: auth.agent_name.clone(),
         },

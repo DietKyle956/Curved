@@ -79,6 +79,14 @@ export function IssueCard({
               {SPEC_BADGE}
             </span>
           ) : null}
+          {issue.feature != null ? (
+            <span
+              data-testid={`issue-feature-badge-${issue.key}`}
+              className="rounded-ui border border-line bg-elevated px-1 py-px font-mono text-[9px] leading-none text-fg-secondary"
+            >
+              F{issue.feature.number}
+            </span>
+          ) : null}
           <PriorityMark priority={issue.priority} />
           {issue.blockedReason !== null ? (
             <span

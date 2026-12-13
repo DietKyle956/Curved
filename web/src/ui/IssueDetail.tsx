@@ -1,8 +1,8 @@
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols | L<start>-<end>
-// timeline + skeleton | EventIcon, TimelineEvent, DetailSkeleton | L57-163
-// detail panel | IssueDetailProps, IssueDetail | L165-801
-// relation rows | RelationRow, IssueChildrenRow | L803-888
+// timeline + skeleton | EventIcon, TimelineEvent, DetailSkeleton | L58-166
+// detail panel | IssueDetailProps, IssueDetail | L168-857
+// relation rows | RelationRow, IssueChildrenRow | L859-944
 
 import {
   ArrowUUpLeft,
@@ -38,6 +38,7 @@ import type {
   IssueRef,
   IssueTimeline,
   Priority,
+  ProjectFeature,
   Status,
 } from "../domain/types.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -78,6 +79,8 @@ function EventIcon({ kind }: { kind: EventKind }) {
     case "relation":
       return <LinkSimple className={className} aria-hidden="true" />;
     case "spec":
+      return <Sparkle className={className} aria-hidden="true" />;
+    case "feature":
       return <Sparkle className={className} aria-hidden="true" />;
   }
 }
@@ -169,6 +172,7 @@ interface IssueDetailProps {
   error: string | null;
   allLabels: string[];
   issues: Issue[];
+  features: ProjectFeature[];
   onClose: () => void;
   onOpenIssueKey: (key: string) => void;
   onOpenProject?: (key: string) => void;
@@ -186,6 +190,7 @@ interface IssueDetailProps {
   ) => Promise<boolean>;
   onUnblock: (key: string) => Promise<boolean>;
   onSetSpec: (key: string, spec: boolean) => Promise<boolean>;
+  onSetFeature: (key: string, number: number | null) => Promise<boolean>;
 }
 
 export function IssueDetail({
@@ -195,6 +200,7 @@ export function IssueDetail({
   error,
   allLabels,
   issues,
+  features,
   onClose,
   onOpenIssueKey,
   onOpenProject,
@@ -206,6 +212,7 @@ export function IssueDetail({
   onSaveRelations,
   onUnblock,
   onSetSpec,
+  onSetFeature,
 }: IssueDetailProps) {
   const reduce = useReducedMotion();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -224,6 +231,7 @@ export function IssueDetail({
   const [editingRelations, setEditingRelations] = useState(false);
   const [unblocking, setUnblocking] = useState(false);
   const [savingSpec, setSavingSpec] = useState(false);
+  const [savingFeature, setSavingFeature] = useState(false);
 
   const issue = timeline?.issue ?? null;
   const children = timeline?.children ?? [];
@@ -328,6 +336,15 @@ export function IssueDetail({
     setSavingSpec(true);
     await onSetSpec(issue.key, !issue.isSpec);
     setSavingSpec(false);
+  }
+
+  async function changeFeature(value: string): Promise<void> {
+    if (issue === null) {
+      return;
+    }
+    setSavingFeature(true);
+    await onSetFeature(issue.key, value === "" ? null : Number(value));
+    setSavingFeature(false);
   }
 
   return (
@@ -477,6 +494,45 @@ export function IssueDetail({
                       unclaimed
                     </span>
                   )}
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                  <span className="font-mono text-[9.5px] tracking-[0.08em] text-fg-muted uppercase">
+                    Feature
+                  </span>
+                  {issue.feature == null ? (
+                    <span className="text-[10.5px] text-fg-muted">
+                      No feature
+                    </span>
+                  ) : (
+                    <span
+                      data-testid="issue-feature-chip"
+                      className="inline-flex min-w-0 items-center gap-1 rounded-ui border border-line bg-elevated px-1.5 py-0.5 font-mono text-[9.5px] text-fg-secondary"
+                    >
+                      <span className="shrink-0 text-spice">
+                        F{issue.feature.number}
+                      </span>
+                      <span className="min-w-0 truncate">{issue.feature.title}</span>
+                    </span>
+                  )}
+                  <select
+                    data-testid="issue-feature-select"
+                    aria-label="Related feature"
+                    aria-busy={savingFeature}
+                    value={issue.feature == null ? "" : issue.feature.number}
+                    disabled={savingFeature}
+                    onChange={(event) => {
+                      void changeFeature(event.target.value);
+                    }}
+                    className="field-input ml-auto w-auto max-w-40 py-0.5 text-[10.5px] disabled:opacity-60"
+                  >
+                    <option value="">No feature</option>
+                    {features.map((item) => (
+                      <option key={item.number} value={item.number}>
+                        F{item.number} · {item.title}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <h1 className="mt-2 text-[17px] leading-snug font-semibold tracking-[-0.015em] text-fg text-pretty">

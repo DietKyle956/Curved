@@ -907,6 +907,115 @@ async function cliLeg(databaseUrl) {
     "feature number must be a positive integer",
   );
 
+  // CRV-53: an issue relates to at most one feature of its own project. The
+  // CLI sets it on create, filters by it, and clears or changes it on edit.
+  expectStdout(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "add",
+      featureProject,
+      "Feature-linked",
+      "task",
+      "--status",
+      "backlog",
+      "--feature",
+      "F2",
+    ]),
+    "issue add --feature",
+    `created issue ${featureProject}-1 (Feature-linked task)\n`,
+  );
+  const linkedIssue = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "show",
+      `${featureProject}-1`,
+      "--json",
+    ]),
+    "issue show with a feature",
+  );
+  assert(
+    leg,
+    linkedIssue.feature?.number === 2 &&
+      linkedIssue.feature?.title === "Second feature" &&
+      linkedIssue.feature?.status === "planned",
+    `issue show feature returned ${JSON.stringify(truncate(JSON.stringify(linkedIssue.feature ?? null)))}`,
+  );
+  const featureFiltered = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "list",
+      featureProject,
+      "--feature",
+      "F2",
+      "--json",
+    ]),
+    "issue list --feature",
+  );
+  assert(
+    leg,
+    Array.isArray(featureFiltered) &&
+      featureFiltered.length === 1 &&
+      featureFiltered[0]?.key === `${featureProject}-1`,
+    `issue list --feature returned ${JSON.stringify(truncate(JSON.stringify(featureFiltered)))}`,
+  );
+  const clearedIssue = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "edit",
+      `${featureProject}-1`,
+      "--feature",
+      "none",
+      "--json",
+    ]),
+    "issue edit --feature none",
+  );
+  assert(
+    leg,
+    clearedIssue.feature === undefined,
+    `issue edit --feature none returned ${JSON.stringify(truncate(JSON.stringify(clearedIssue.feature ?? null)))}`,
+  );
+  const relinkedIssue = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "edit",
+      `${featureProject}-1`,
+      "--feature",
+      "F1",
+      "--json",
+    ]),
+    "issue edit --feature F1",
+  );
+  assert(
+    leg,
+    relinkedIssue.feature?.number === 1 &&
+      relinkedIssue.feature?.status === "done",
+    `issue edit --feature F1 returned ${JSON.stringify(truncate(JSON.stringify(relinkedIssue.feature ?? null)))}`,
+  );
+  const featureTimeline = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "show",
+      `${featureProject}-1`,
+      "--json",
+    ]),
+    "issue show feature events",
+  );
+  const featureBodies = (featureTimeline.events ?? [])
+    .filter((event) => event.kind === "feature")
+    .map((event) => event.body);
+  assert(
+    leg,
+    JSON.stringify(featureBodies) ===
+      JSON.stringify(["unlinked", "linked to F1"]),
+    `feature events returned ${JSON.stringify(truncate(JSON.stringify(featureBodies)))}`,
+  );
+
   expectStdout(
     leg,
     await runCli(databaseUrl, [

@@ -64,6 +64,26 @@ fn issue_json(
     })
 }
 
+/// Sets the `feature` link on an expected issue, mirroring the payload's
+/// `IssueFeature` shape (`{number, title, status}`) and its position after
+/// `relations`.
+fn with_feature(issue: Value, number: i32, title: &str, status: &str) -> Value {
+    let Value::Object(issue) = issue else {
+        panic!("expected an issue object");
+    };
+    let mut linked = serde_json::Map::new();
+    for (key, value) in issue {
+        if key == "createdAt" {
+            linked.insert(
+                "feature".to_owned(),
+                json!({"number": number, "title": title, "status": status}),
+            );
+        }
+        linked.insert(key, value);
+    }
+    Value::Object(linked)
+}
+
 /// One timeline event; `body` is the raw JSON string stored on the row.
 fn event_json(
     id: i64,
@@ -445,7 +465,7 @@ async fn patch_edits_fields_without_timeline_noise() {
     assert_json(
         &human_call(&server, "PATCH", "/api/issues/TAC-1", "{}"),
         400,
-        &validation("at least one of title, description, priority, or spec is required"),
+        &validation("at least one of title, description, priority, spec, or feature is required"),
     );
 
     // Present non-strings, including null for a non-nullable field, are the
@@ -1007,6 +1027,192 @@ async fn deeper_action_segments_still_run_the_node_write() {
         &human_call(&server, "POST", "/api/issues/TAC-1/commentary", "{}"),
         404,
         &route_not_found(),
+    );
+
+    drop(server);
+    db.drop().await.expect("drop test database");
+}
+
+#[tokio::test]
+async fn create_links_a_feature_and_rejects_bad_references() {
+    let db = fresh_db("http_issue_writes_create_feature").await;
+    db.execute(
+        "insert into projects (key, name) values ('TAC', 'Tactics');\n\
+         insert into project_features (project_id, number, title, status)\n\
+         values (1, 1, 'Ship it', 'planned');",
+    )
+    .await
+    .expect("seed the project and feature");
+    let server = Server::start(&db);
+    let human = bearer(UI_TOKEN);
+
+    // The body helper rejects any present non-integer (`body.rs`,
+    // `optionalNumberField`).
+    assert_json(
+        &human_call(
+            &server,
+            "POST",
+            "/api/issues",
+            r#"{"project":"TAC","title":"First issue","feature":"one"}"#,
+        ),
+        400,
+        &validation("\"feature\" must be an integer"),
+    );
+
+    // The use case resolves the number inside the project before the insert.
+    assert_json(
+        &human_call(
+            &server,
+            "POST",
+            "/api/issues",
+            r#"{"project":"TAC","title":"First issue","feature":9}"#,
+        ),
+        404,
+        &not_found("feature F9 not found in project \"TAC\""),
+    );
+
+    // A valid number attaches the `{number, title, status}` link to the
+    // created issue.
+    let created = with_feature(
+        issue_json(
+            1,
+            "TAC-1",
+            1,
+            "First issue",
+            "",
+            "backlog",
+            false,
+            &["todo"],
+            3,
+            None,
+            None,
+            &[],
+        ),
+        1,
+        "Ship it",
+        "planned",
+    );
+    assert_json(
+        &human_call(
+            &server,
+            "POST",
+            "/api/issues",
+            r#"{"project":"TAC","title":"First issue","feature":1}"#,
+        ),
+        201,
+        &json!({"issue": created}),
+    );
+
+    // Creation records only the `created` event; the relation rides on the
+    // issue payload.
+    assert_json(
+        &server.call("GET", "/api/issues/TAC-1", Some(&human), None),
+        200,
+        &json!({
+            "issue": created,
+            "events": [event_json(1, 1, "created", "human", None, Some("backlog"), None)],
+            "children": []
+        }),
+    );
+
+    drop(server);
+    db.drop().await.expect("drop test database");
+}
+
+#[tokio::test]
+async fn patch_sets_switches_and_clears_the_feature_link() {
+    let db = fresh_db("http_issue_writes_patch_feature").await;
+    db.execute(
+        "insert into projects (key, name, next_number) values ('TAC', 'Tactics', 2);\n\
+         insert into issues (project_id, number, key, title, status, priority)\n\
+         values (1, 1, 'TAC-1', 'Seed work', 'todo', 3);\n\
+         insert into issue_events (issue_id, kind, actor_type, from_status, to_status)\n\
+         values (1, 'created', 'human', null, 'todo');\n\
+         insert into project_features (project_id, number, title, status)\n\
+         values (1, 1, 'Ship it', 'planned'), (1, 2, 'Polish', 'in_progress');",
+    )
+    .await
+    .expect("seed the project, issue, created event, and features");
+    let server = Server::start(&db);
+    let human = bearer(UI_TOKEN);
+
+    // The nullable body helper rejects a present non-integer but accepts
+    // null, which the use case reads as a clear.
+    assert_json(
+        &human_call(
+            &server,
+            "PATCH",
+            "/api/issues/TAC-1",
+            r#"{"feature":"one"}"#,
+        ),
+        400,
+        &validation("\"feature\" must be an integer"),
+    );
+    assert_json(
+        &human_call(&server, "PATCH", "/api/issues/TAC-1", r#"{"feature":9}"#),
+        404,
+        &not_found("feature F9 not found in project \"TAC\""),
+    );
+
+    let base = |feature: Option<(i32, &str, &str)>| {
+        let issue = issue_json(
+            1,
+            "TAC-1",
+            1,
+            "Seed work",
+            "",
+            "todo",
+            false,
+            &["backlog", "in_progress"],
+            3,
+            None,
+            None,
+            &[],
+        );
+        match feature {
+            Some((number, title, status)) => with_feature(issue, number, title, status),
+            None => issue,
+        }
+    };
+
+    // Setting records one `feature` event whose body names the feature.
+    assert_json(
+        &human_call(&server, "PATCH", "/api/issues/TAC-1", r#"{"feature":1}"#),
+        200,
+        &json!({"issue": base(Some((1, "Ship it", "planned")))}),
+    );
+    // Repeating the same number is a no-op: no second event is appended.
+    assert_json(
+        &human_call(&server, "PATCH", "/api/issues/TAC-1", r#"{"feature":1}"#),
+        200,
+        &json!({"issue": base(Some((1, "Ship it", "planned")))}),
+    );
+    // Switching to another feature records a new link event.
+    assert_json(
+        &human_call(&server, "PATCH", "/api/issues/TAC-1", r#"{"feature":2}"#),
+        200,
+        &json!({"issue": base(Some((2, "Polish", "in_progress")))}),
+    );
+    // `null` clears the link and records `unlinked`.
+    assert_json(
+        &human_call(&server, "PATCH", "/api/issues/TAC-1", r#"{"feature":null}"#),
+        200,
+        &json!({"issue": base(None)}),
+    );
+
+    assert_json(
+        &server.call("GET", "/api/issues/TAC-1", Some(&human), None),
+        200,
+        &json!({
+            "issue": base(None),
+            "events": [
+                event_json(1, 1, "created", "human", None, Some("todo"), None),
+                event_json(2, 1, "feature", "human", None, None, Some("linked to F1")),
+                event_json(3, 1, "feature", "human", None, None, Some("linked to F2")),
+                event_json(4, 1, "feature", "human", None, None, Some("unlinked"))
+            ],
+            "children": []
+        }),
     );
 
     drop(server);

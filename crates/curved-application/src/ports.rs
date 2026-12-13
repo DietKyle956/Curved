@@ -101,6 +101,9 @@ pub struct IssueRecord {
     pub parent_key: Option<String>,
     pub blocked_reason: Option<String>,
     pub claimed_by: Option<String>,
+    pub feature_number: Option<i32>,
+    pub feature_title: Option<String>,
+    pub feature_status: Option<FeatureStatus>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -115,6 +118,7 @@ pub struct LockedIssueRecord {
     pub is_spec: bool,
     pub claimed_by: Option<String>,
     pub blocked_reason: Option<String>,
+    pub feature_id: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,12 +130,14 @@ pub struct CreateIssueRecordInput {
     pub priority: Priority,
     pub parent_id: Option<i32>,
     pub is_spec: bool,
+    pub feature_id: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListIssuesFilter {
     pub project: Option<String>,
     pub status: Option<Status>,
+    pub feature: Option<i32>,
 }
 
 /// Patch fields: null leaves the column unchanged here; the use case has
@@ -154,6 +160,12 @@ pub struct IssueId {
 pub struct UpdateIssueSpecInput {
     pub id: i32,
     pub is_spec: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdateIssueFeatureInput {
+    pub id: i32,
+    pub feature_id: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,6 +227,8 @@ pub trait IssueRepository: Send + Sync {
     ) -> Result<Option<IssueId>, PortError>;
     /// Sets the spec flag without touching status or history.
     async fn update_spec(&self, input: UpdateIssueSpecInput) -> Result<(), PortError>;
+    /// Sets or clears the related feature; the use case has already checked it.
+    async fn update_feature(&self, input: UpdateIssueFeatureInput) -> Result<(), PortError>;
     /// Sets status and claim column; a one-active-claim-per-project fence
     /// violation becomes `PortError::ActiveClaimConflict`.
     async fn update_status(&self, input: UpdateIssueStatusInput) -> Result<(), PortError>;
@@ -299,6 +313,11 @@ pub trait FeatureRepository: Send + Sync {
         input: CreateFeatureRecordInput,
     ) -> Result<Option<FeatureRecord>, PortError>;
     async fn list(&self, input: ListFeaturesFilter) -> Result<Vec<FeatureRecord>, PortError>;
+    async fn find_by_number(
+        &self,
+        project_key: &str,
+        number: i32,
+    ) -> Result<Option<FeatureRecord>, PortError>;
     async fn lock_by_number(
         &self,
         input: LockFeatureByNumberInput,

@@ -92,6 +92,7 @@ fn issue_input(project: &str, title: &str, status: &str, spec: bool) -> CreateIs
         status: Some(status.to_owned()),
         parent: None,
         spec,
+        feature: None,
         actor: None,
     }
 }
