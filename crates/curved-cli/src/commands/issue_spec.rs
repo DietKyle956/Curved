@@ -69,6 +69,7 @@ fn run(
             description: None,
             priority: None,
             spec: Some(is_spec),
+            feature: None,
             actor: None,
             agent: None,
         },

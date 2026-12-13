@@ -42,9 +42,9 @@ pub use transition::{
     StatusEdge, TRANSITIONS, is_legal_transition, legal_edges, spec_legal_edges, transitions_for,
 };
 pub use types::{
-    Agent, ByStatus, CreatedAgent, Feature, Issue, IssueEvent, IssueMeta, IssueRef, IssueRelations,
-    PasskeyDeviceType, PasskeySummary, Project, ProjectProgress, ProjectWithProgress, empty_meta,
-    empty_progress,
+    Agent, ByStatus, CreatedAgent, Feature, Issue, IssueEvent, IssueFeature, IssueMeta, IssueRef,
+    IssueRelations, PasskeyDeviceType, PasskeySummary, Project, ProjectProgress,
+    ProjectWithProgress, empty_meta, empty_progress,
 };
 pub use validation::{
     AGENT_NAME_MAX_LENGTH, BLOCKED_REASON_MAX_LENGTH, FEATURE_DESCRIPTION_MAX_LENGTH,

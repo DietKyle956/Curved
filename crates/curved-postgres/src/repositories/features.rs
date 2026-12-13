@@ -141,6 +141,28 @@ impl FeatureRepository for PgStore {
         rows.into_iter().map(FeatureRow::into_record).collect()
     }
 
+    async fn find_by_number(
+        &self,
+        project_key: &str,
+        number: i32,
+    ) -> Result<Option<FeatureRecord>, PortError> {
+        let sql = format!(
+            "select {FEATURE_COLUMNS}
+         from project_features f
+         join projects p on p.id = f.project_id
+         where p.key = $1 and f.number = $2"
+        );
+        let row = self
+            .fetch_optional(
+                sqlx::query_as::<_, FeatureRow>(&sql)
+                    .bind(project_key)
+                    .bind(number),
+            )
+            .await
+            .map_err(db::backend)?;
+        row.map(FeatureRow::into_record).transpose()
+    }
+
     async fn lock_by_number(
         &self,
         input: LockFeatureByNumberInput,

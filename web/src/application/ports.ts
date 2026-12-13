@@ -59,6 +59,7 @@ export interface ApiPort {
     status?: Status;
     parent?: string;
     spec?: boolean;
+    feature?: number;
   }): Promise<{ issue: Issue }>;
   updateIssue(
     key: string,
@@ -67,6 +68,7 @@ export interface ApiPort {
       description?: string;
       priority?: number;
       spec?: boolean;
+      feature?: number | null;
     },
   ): Promise<{ issue: Issue }>;
   transition(key: string, to: Status, body?: string): Promise<{ issue: Issue }>;

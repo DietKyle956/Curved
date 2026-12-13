@@ -36,6 +36,7 @@ column issues.blocked_reason type=text udt=text nullable=YES default=-
 column issues.claimed_by type=text udt=text nullable=YES default=-
 column issues.created_at type=timestamp with time zone udt=timestamptz nullable=NO default=now()
 column issues.description type=text udt=text nullable=NO default=''::text
+column issues.feature_id type=integer udt=int4 nullable=YES default=-
 column issues.id type=integer udt=int4 nullable=NO default=-
 column issues.is_spec type=boolean udt=bool nullable=NO default=false
 column issues.key type=text udt=text nullable=NO default=-
@@ -115,7 +116,7 @@ constraint issue_events issue_events_id_not_null type=n NOT NULL id
 constraint issue_events issue_events_issue_id_fkey type=f FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE
 constraint issue_events issue_events_issue_id_not_null type=n NOT NULL issue_id
 constraint issue_events issue_events_kind_not_null type=n NOT NULL kind
-constraint issue_events issue_events_kind_valid type=c CHECK ((kind = ANY (ARRAY['created'::text, 'status'::text, 'comment'::text, 'claim'::text, 'release'::text, 'review_submitted'::text, 'blocked'::text, 'unblocked'::text, 'labels'::text, 'relation'::text, 'spec'::text])))
+constraint issue_events issue_events_kind_valid type=c CHECK ((kind = ANY (ARRAY['created'::text, 'status'::text, 'comment'::text, 'claim'::text, 'release'::text, 'review_submitted'::text, 'blocked'::text, 'unblocked'::text, 'labels'::text, 'relation'::text, 'spec'::text, 'feature'::text])))
 constraint issue_events issue_events_pkey type=p PRIMARY KEY (id)
 constraint issue_events issue_events_to_status_valid type=c CHECK (((to_status IS NULL) OR (to_status = ANY (ARRAY['backlog'::text, 'todo'::text, 'in_progress'::text, 'in_review'::text, 'done'::text]))))
 constraint issue_labels issue_labels_issue_id_fkey type=f FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE
@@ -134,6 +135,7 @@ constraint issues issues_blocked_reason_length type=c CHECK (((blocked_reason IS
 constraint issues issues_claimed_by_fkey type=f FOREIGN KEY (claimed_by) REFERENCES agents(name)
 constraint issues issues_created_at_not_null type=n NOT NULL created_at
 constraint issues issues_description_not_null type=n NOT NULL description
+constraint issues issues_feature_fkey type=f FOREIGN KEY (project_id, feature_id) REFERENCES project_features(project_id, id) ON DELETE SET NULL (feature_id)
 constraint issues issues_id_not_null type=n NOT NULL id
 constraint issues issues_is_spec_not_null type=n NOT NULL is_spec
 constraint issues issues_key_format type=c CHECK ((key ~ '^[A-Z][A-Z0-9]{1,9}-[0-9]{1,6}$'::text))
@@ -186,6 +188,7 @@ constraint project_features project_features_number_not_null type=n NOT NULL num
 constraint project_features project_features_number_positive type=c CHECK ((number > 0))
 constraint project_features project_features_pkey type=p PRIMARY KEY (id)
 constraint project_features project_features_project_id_fkey type=f FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+constraint project_features project_features_project_id_id_unique type=u UNIQUE (project_id, id)
 constraint project_features project_features_project_id_not_null type=n NOT NULL project_id
 constraint project_features project_features_project_number_unique type=u UNIQUE (project_id, number)
 constraint project_features project_features_status_not_null type=n NOT NULL status
@@ -224,6 +227,7 @@ constraint webauthn_challenges webauthn_challenges_kind_valid type=c CHECK ((kin
 constraint webauthn_challenges webauthn_challenges_pkey type=p PRIMARY KEY (id)
 index CREATE INDEX auth_sessions_expires_at_idx ON public.auth_sessions USING btree (expires_at)
 index CREATE INDEX issue_relations_blocked_idx ON public.issue_relations USING btree (blocked_issue_id)
+index CREATE INDEX issues_feature_id_idx ON public.issues USING btree (feature_id)
 index CREATE INDEX issues_parent_idx ON public.issues USING btree (parent_id) WHERE (parent_id IS NOT NULL)
 index CREATE INDEX project_features_project_id_idx ON public.project_features USING btree (project_id)
 index CREATE INDEX webauthn_challenges_expires_at_idx ON public.webauthn_challenges USING btree (expires_at)
@@ -242,6 +246,7 @@ index CREATE UNIQUE INDEX labels_pkey ON public.labels USING btree (id)
 index CREATE UNIQUE INDEX labels_project_name_unique ON public.labels USING btree (project_id, name)
 index CREATE UNIQUE INDEX passkey_credentials_pkey ON public.passkey_credentials USING btree (id)
 index CREATE UNIQUE INDEX project_features_pkey ON public.project_features USING btree (id)
+index CREATE UNIQUE INDEX project_features_project_id_id_unique ON public.project_features USING btree (project_id, id)
 index CREATE UNIQUE INDEX project_features_project_number_unique ON public.project_features USING btree (project_id, number)
 index CREATE UNIQUE INDEX projects_key_key ON public.projects USING btree (key)
 index CREATE UNIQUE INDEX projects_pkey ON public.projects USING btree (id)

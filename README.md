@@ -39,9 +39,12 @@ nobody can say who did what when. Curved moves those rules out of the prompt.
   blocking relations, and a numbered feature plan (`F1`, `F2`, ...) round out
   the model.
 - **A numbered feature plan per project.** Features carry `planned`,
-  `in_progress`, and `done` with only legal edges, sit independently of issues
-  and claims, and are refreshed over the same realtime tick. Humans and agents
-  may add one; only a human may move it.
+  `in_progress`, and `done` with only legal edges, and an issue or spec may be
+  related to at most one feature of its own project: any actor that may create
+  an issue may set the link, and only a human may change it later. The link is
+  planning metadata, so claims, ready selection, and project progress ignore
+  it, and features refresh over the same realtime tick. Humans and agents may
+  add one; only a human may move it.
 - **GitHub automation.** A pull request that opens, reopens, or becomes ready
   moves its issue to In Review; a merge moves it to Done. Feature PRs target
   the `working` integration branch and auto-merge once `Verify` passes; a human

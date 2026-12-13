@@ -19,6 +19,7 @@ struct IssueEditFlags {
     title: Option<String>,
     description: Option<String>,
     priority: Option<String>,
+    feature: Option<String>,
     actor: Option<String>,
     agent: Option<String>,
 }
@@ -35,7 +36,7 @@ fn parse_issue_edit_args(rest: &[String]) -> CliResult<(Vec<String>, IssueEditFl
     while index < rest.len() {
         let arg = rest[index].as_str();
         match arg {
-            "--title" | "--description" | "--priority" | "--actor" | "--agent" => {
+            "--title" | "--description" | "--priority" | "--feature" | "--actor" | "--agent" => {
                 let Some(value) = rest.get(index + 1) else {
                     return Err(CliError::Usage(format!("{arg} requires a value")));
                 };
@@ -44,6 +45,7 @@ fn parse_issue_edit_args(rest: &[String]) -> CliResult<(Vec<String>, IssueEditFl
                     "--title" => flags.title = Some(value.clone()),
                     "--description" => flags.description = Some(value.clone()),
                     "--priority" => flags.priority = Some(value.clone()),
+                    "--feature" => flags.feature = Some(value.clone()),
                     "--actor" => flags.actor = Some(value.clone()),
                     _ => flags.agent = Some(value.clone()),
                 }
@@ -88,6 +90,19 @@ fn issue_priority(raw: &str) -> CliResult<i64> {
     }
 }
 
+/// Parses a `--feature` reference: `F<n>`, a bare `<n>`, or `none`. The syntax
+/// is the CLI's concern; the service validates the positive range.
+fn issue_feature(raw: &str) -> CliResult<Option<i64>> {
+    if raw == "none" {
+        return Ok(None);
+    }
+    let number = raw.strip_prefix('F').unwrap_or(raw);
+    number
+        .parse::<i64>()
+        .map(Some)
+        .map_err(|_| CliError::Usage(format!("--feature expects F<n>, got \"{raw}\"")))
+}
+
 /// Edits one issue's mutable fields. The service enforces that edits are human
 /// only and that at least one field is supplied.
 pub fn run(
@@ -109,12 +124,17 @@ pub fn run(
         Some(raw) => Some(issue_priority(raw)?),
         None => None,
     };
+    let feature = match flags.feature.as_deref() {
+        Some(raw) => Some(issue_feature(raw)?),
+        None => None,
+    };
     let input = UpdateIssueInput {
         key: key.clone(),
         title: flags.title,
         description: flags.description,
         priority,
         spec: None,
+        feature,
         actor: flags.actor,
         agent: flags.agent,
     };

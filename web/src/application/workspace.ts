@@ -4,20 +4,20 @@
 //
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols | L<start>-<end>
-// contract | AuthState, WorkspaceDeps, Workspace | L59-169
-// hook + state | useWorkspace, navigate, auth, projects, timeline, featuresLoadedKey | L171-230
-// toasts + session | notify, onUnauthorized, checkSession | L231-317
-// boot + projects | project, projectKeyFromRoute | L318-388
-// board + ready | refresh, load, onFocus | L390-451
-// detail + realtime | issueKey, onEventsChange | L453-513
-// navigation + create | run, openIssue, openNewIssue, createIssue | L515-648
-// project dialogs + delete | upsertProject, saveProject, archiveProject, restoreProject, deleteProject | L650-795
-// search + keyboard | selectProject, setQuery, setLabelFilter | L797-839
-// auth + passkeys | signIn, signInWithPasskey, loadPasskeys, addPasskey, removePasskey | L842-951
-// retries + palette | retrySession, retryProjects, retryDetail, togglePalette | L953-983
-// features | retryFeatures, createFeature, moveFeature | L985-1090
-// issue mutations | move, unblock, comment, updateIssue, setRelations | L1092-1185
-// exports | dismissToast, allLabels | L1187-1291
+// contract | AuthState, WorkspaceDeps, Workspace | L59-175
+// hook + state | useWorkspace, navigate, auth, projects, timeline, featuresLoadedKey | L177-236
+// toasts + session | notify, onUnauthorized, checkSession | L238-324
+// boot + projects | project, projectKeyFromRoute | L325-395
+// board + ready | refresh, load, onFocus | L396-458
+// detail + realtime | issueKey, onEventsChange | L459-520
+// navigation + create | run, openIssue, openNewIssue, createIssue | L521-656
+// project dialogs + delete | upsertProject, saveProject, archiveProject, restoreProject, deleteProject | L657-803
+// search + keyboard | selectProject, setQuery, setLabelFilter | L804-848
+// auth + passkeys | signIn, signInWithPasskey, loadPasskeys, addPasskey, removePasskey | L849-959
+// retries + palette | retrySession, retryProjects, retryDetail, togglePalette | L960-991
+// features | retryFeatures, createFeature, moveFeature | L992-1098
+// issue mutations | move, unblock, comment, updateIssue, setRelations | L1099-1207
+// exports | dismissToast, allLabels | L1208-1313
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -156,10 +156,16 @@ export interface Workspace {
   comment(key: string, body: string): Promise<boolean>;
   updateIssue(
     key: string,
-    fields: { title?: string; description?: string; priority?: Priority },
+    fields: {
+      title?: string;
+      description?: string;
+      priority?: Priority;
+      feature?: number | null;
+    },
   ): Promise<boolean>;
   setLabels(key: string, labels: string[]): Promise<boolean>;
   setSpec(key: string, spec: boolean): Promise<boolean>;
+  setFeature(key: string, number: number | null): Promise<boolean>;
   setRelations(
     key: string,
     relations: { blocks: string[]; blockedBy: string[] },
@@ -599,6 +605,7 @@ export function useWorkspace({
           status: input.status,
           parent: input.parent,
           spec: input.spec,
+          feature: input.feature ?? undefined,
         });
         if (input.labels.length > 0) {
           try {
@@ -989,7 +996,7 @@ export function useWorkspace({
   useEffect(() => {
     if (
       auth !== "human" ||
-      route.kind !== "overview" ||
+      route.kind === "projects" ||
       projectKeyFromRoute === null
     ) {
       return;
@@ -1113,7 +1120,12 @@ export function useWorkspace({
   const updateIssue = useCallback(
     (
       key: string,
-      fields: { title?: string; description?: string; priority?: Priority },
+      fields: {
+        title?: string;
+        description?: string;
+        priority?: Priority;
+        feature?: number | null;
+      },
     ): Promise<boolean> =>
       run(() => api.updateIssue(key, fields), "Issue updated"),
     [api, run],
@@ -1130,6 +1142,15 @@ export function useWorkspace({
       run(
         () => api.updateIssue(key, { spec }),
         spec ? `Marked ${key} as a spec` : `Unmarked ${key} as a spec`,
+      ),
+    [api, run],
+  );
+
+  const setFeature = useCallback(
+    (key: string, number: number | null): Promise<boolean> =>
+      run(
+        () => api.updateIssue(key, { feature: number }),
+        "Feature link updated",
       ),
     [api, run],
   );
@@ -1284,6 +1305,7 @@ export function useWorkspace({
     updateIssue,
     setLabels,
     setSpec,
+    setFeature,
     setRelations,
 
     dismissToast,

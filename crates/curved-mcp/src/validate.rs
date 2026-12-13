@@ -39,6 +39,7 @@ pub struct CreateIssueArgs {
     pub description: Option<String>,
     pub priority: Option<i64>,
     pub parent: Option<String>,
+    pub feature: Option<i64>,
 }
 
 pub struct GetIssueArgs {
@@ -245,6 +246,26 @@ fn priority(args: &Args, field: &str) -> Result<Option<i64>, String> {
     Ok(Some(number as i64))
 }
 
+/// `z.number().int().min(1)`: type, then integrality, then the lower bound.
+fn feature_number(args: &Args, field: &str) -> Result<Option<i64>, String> {
+    let Some(value) = args.get(field) else {
+        return Ok(None);
+    };
+    let Value::Number(number) = value else {
+        return Err(expected_number(value));
+    };
+    let number = number
+        .as_f64()
+        .ok_or_else(|| "Invalid input: expected int, received number".to_owned())?;
+    if number.fract() != 0.0 {
+        return Err("Invalid input: expected int, received number".to_owned());
+    }
+    if number < 1.0 {
+        return Err("Too small: expected number to be >=1".to_owned());
+    }
+    Ok(Some(number as i64))
+}
+
 fn feature_status(args: &Args, field: &str) -> Result<Option<String>, String> {
     match args.get(field) {
         None => Ok(None),
@@ -342,16 +363,23 @@ pub fn create_issue(args: &Args) -> Result<CreateIssueArgs, Vec<String>> {
     );
     let priority = push(&mut issues, "priority", priority(args, "priority"));
     let parent = push(&mut issues, "parent", optional_issue_key(args, "parent"));
-    match (project, title, description, priority, parent) {
-        (Some(project), Some(title), Some(description), Some(priority), Some(parent)) => {
-            Ok(CreateIssueArgs {
-                project,
-                title,
-                description,
-                priority,
-                parent,
-            })
-        }
+    let feature = push(&mut issues, "feature", feature_number(args, "feature"));
+    match (project, title, description, priority, parent, feature) {
+        (
+            Some(project),
+            Some(title),
+            Some(description),
+            Some(priority),
+            Some(parent),
+            Some(feature),
+        ) => Ok(CreateIssueArgs {
+            project,
+            title,
+            description,
+            priority,
+            parent,
+            feature,
+        }),
         _ => Err(issues),
     }
 }

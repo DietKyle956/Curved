@@ -14,13 +14,15 @@ use curved_application::use_cases::blocking::{
     BlockIssueInput, UnblockIssueInput, block_issue, unblock_issue,
 };
 use curved_application::use_cases::comments::{CommentInput, comment_on_issue};
+use curved_application::use_cases::features::{CreateFeatureInput, create_feature};
 use curved_application::use_cases::issues::{
     CreateIssueInput, ListIssuesOptions, MoveIssueInput, UpdateIssueInput, create_issue, get_issue,
     get_issue_timeline, list_issues, move_issue, update_issue,
 };
 use curved_application::use_cases::labels::{SetIssueLabelsInput, set_issue_labels};
 use curved_application::use_cases::projects::{
-    CreateProjectInput, UpdateProjectInput, create_project, update_project,
+    CreateProjectInput, DeleteProjectInput, UpdateProjectInput, create_project, delete_project,
+    update_project,
 };
 use curved_application::use_cases::queue::{
     ClaimNextOptions, ReleaseClaimInput, SubmitForReviewInput, claim_next, release_claim,
@@ -30,7 +32,9 @@ use curved_application::use_cases::relations::{
     AddRelationInput, RemoveRelationInput, add_relation, remove_relation,
 };
 use curved_crypto::Sha256TokenCodec;
-use curved_domain::{ActorType, ErrorCode, EventKind, Issue, IssueRef, Status};
+use curved_domain::{
+    ActorType, ErrorCode, EventKind, FeatureStatus, Issue, IssueFeature, IssueRef, Status,
+};
 use curved_postgres::bind::PgPorts;
 use curved_testing::TestDb;
 use curved_testing::support::{FakeWebAuthn, service_error};
@@ -71,6 +75,7 @@ fn issue_input(project: &str, title: &str) -> CreateIssueInput {
         status: None,
         parent: None,
         spec: false,
+        feature: None,
         actor: None,
     }
 }
@@ -130,6 +135,7 @@ async fn list_keys(
         Some(ListIssuesOptions {
             project: project_key.map(str::to_owned),
             status: status.map(str::to_owned),
+            feature: None,
         }),
         None,
         None,
@@ -146,6 +152,62 @@ async fn list_all(ports: &Arc<PgPorts>) -> Vec<Issue> {
     list_issues(store.as_ref(), None, None, None)
         .await
         .expect("list issues")
+}
+
+async fn list_by_feature(
+    ports: &Arc<PgPorts>,
+    project_key: Option<&str>,
+    feature: Option<&str>,
+) -> AppResult<Vec<String>> {
+    list_issues(
+        ports.reader().as_ref(),
+        Some(ListIssuesOptions {
+            project: project_key.map(str::to_owned),
+            status: None,
+            feature: feature.map(str::to_owned),
+        }),
+        None,
+        None,
+    )
+    .await
+    .map(|issues| issues.into_iter().map(|issue| issue.key).collect())
+}
+
+async fn feature(ports: &Arc<PgPorts>, project_key: &str, title: &str) -> i32 {
+    create_feature(
+        ports.as_ref(),
+        CreateFeatureInput {
+            project: project_key.to_owned(),
+            title: title.to_owned(),
+            ..CreateFeatureInput::default()
+        },
+    )
+    .await
+    .expect("create feature")
+    .number
+}
+
+fn update_input(key: &str) -> UpdateIssueInput {
+    UpdateIssueInput {
+        key: key.to_owned(),
+        title: None,
+        description: None,
+        priority: None,
+        spec: None,
+        feature: None,
+        actor: None,
+        agent: None,
+    }
+}
+
+async fn count_rows(db: &TestDb, sql: &str) -> i64 {
+    let mut connection = db.connect().await.expect("connect");
+    let count = sqlx::query_scalar::<_, i64>(sql)
+        .fetch_one(&mut connection)
+        .await
+        .expect("count rows");
+    connection.close().await.expect("close");
+    count
 }
 
 async fn events(ports: &Arc<PgPorts>, issue_id: i32) -> Vec<curved_domain::IssueEvent> {
@@ -675,6 +737,7 @@ async fn list_issues_orders_by_project_then_number_and_filters() {
             Some(ListIssuesOptions {
                 project: Some("ZZZ".to_owned()),
                 status: None,
+                feature: None,
             }),
             None,
             None,
@@ -688,6 +751,7 @@ async fn list_issues_orders_by_project_then_number_and_filters() {
             Some(ListIssuesOptions {
                 project: Some("tac".to_owned()),
                 status: None,
+                feature: None,
             }),
             None,
             None,
@@ -701,6 +765,7 @@ async fn list_issues_orders_by_project_then_number_and_filters() {
             Some(ListIssuesOptions {
                 project: None,
                 status: Some("nope".to_owned()),
+                feature: None,
             }),
             None,
             None,
@@ -708,6 +773,442 @@ async fn list_issues_orders_by_project_then_number_and_filters() {
         .await,
         ErrorCode::Validation,
     );
+
+    fixture.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// Issue features
+// ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn create_issue_relates_a_feature_and_spec_payloads_carry_it() {
+    let fixture = Fixture::new("uc_issues_feature_create").await;
+    let ports = &fixture.ports;
+    project(ports, "TAC").await;
+    project(ports, "OPS").await;
+    assert_eq!(feature(ports, "TAC", "  Auth  ").await, 1);
+    assert_eq!(feature(ports, "TAC", "Billing").await, 2);
+
+    let issue = create(
+        ports,
+        CreateIssueInput {
+            feature: Some(1),
+            ..issue_input("TAC", "Password reset")
+        },
+    )
+    .await;
+    assert_eq!(
+        issue.feature,
+        Some(IssueFeature {
+            number: 1,
+            title: "Auth".to_owned(),
+            status: FeatureStatus::Planned,
+        })
+    );
+    let payload = serde_json::to_value(&issue).expect("serialize issue");
+    assert_eq!(
+        payload["feature"],
+        json!({"number": 1, "title": "Auth", "status": "planned"})
+    );
+    let keys: Vec<&str> = payload
+        .as_object()
+        .expect("object payload")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let position = |name: &str| {
+        keys.iter()
+            .position(|key| *key == name)
+            .unwrap_or_else(|| panic!("{name} missing from payload"))
+    };
+    assert_eq!(position("feature"), position("relations") + 1);
+    assert_eq!(
+        kinds(&events(ports, issue.id).await),
+        vec![EventKind::Created]
+    );
+
+    let spec = create(
+        ports,
+        CreateIssueInput {
+            spec: true,
+            feature: Some(2),
+            ..issue_input("TAC", "Billing spec")
+        },
+    )
+    .await;
+    assert!(spec.is_spec);
+    assert_eq!(
+        spec.feature,
+        Some(IssueFeature {
+            number: 2,
+            title: "Billing".to_owned(),
+            status: FeatureStatus::Planned,
+        })
+    );
+    assert_eq!(get(ports, &spec.key).await.feature, spec.feature);
+
+    let unlinked = create(ports, issue_input("TAC", "No feature")).await;
+    assert!(unlinked.feature.is_none());
+    assert_eq!(
+        serde_json::to_value(&unlinked).expect("serialize")["feature"],
+        Value::Null
+    );
+
+    let message = assert_code(
+        create_issue(
+            ports.as_ref(),
+            CreateIssueInput {
+                feature: Some(1),
+                ..issue_input("OPS", "Cross project")
+            },
+        )
+        .await,
+        ErrorCode::NotFound,
+    );
+    assert_eq!(message, "feature F1 not found in project \"OPS\"");
+
+    let message = assert_code(
+        create_issue(
+            ports.as_ref(),
+            CreateIssueInput {
+                feature: Some(9),
+                ..issue_input("TAC", "Unknown feature")
+            },
+        )
+        .await,
+        ErrorCode::NotFound,
+    );
+    assert_eq!(message, "feature F9 not found in project \"TAC\"");
+
+    for (raw, echoed) in [
+        (0_i64, "0"),
+        (-3, "-3"),
+        (i64::from(i32::MAX) + 1, "2147483648"),
+    ] {
+        let message = assert_code(
+            create_issue(
+                ports.as_ref(),
+                CreateIssueInput {
+                    feature: Some(raw),
+                    ..issue_input("TAC", "Invalid feature")
+                },
+            )
+            .await,
+            ErrorCode::Validation,
+        );
+        assert_eq!(
+            message,
+            format!("feature number must be a positive integer, got \"{echoed}\"")
+        );
+    }
+
+    assert_eq!(
+        list_keys(ports, Some("TAC"), None).await,
+        vec!["TAC-1", "TAC-2", "TAC-3"]
+    );
+
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn list_issues_filters_by_feature_and_reports_filter_errors() {
+    let fixture = Fixture::new("uc_issues_feature_list").await;
+    let ports = &fixture.ports;
+    project(ports, "TAC").await;
+    project(ports, "OPS").await;
+    feature(ports, "TAC", "Auth").await;
+    feature(ports, "TAC", "Billing").await;
+    feature(ports, "OPS", "Ops auth").await;
+
+    let auth = create(
+        ports,
+        CreateIssueInput {
+            feature: Some(1),
+            ..issue_input("TAC", "Auth task")
+        },
+    )
+    .await;
+    let auth_todo = create(
+        ports,
+        CreateIssueInput {
+            status: Some("todo".to_owned()),
+            feature: Some(1),
+            ..issue_input("TAC", "Auth todo")
+        },
+    )
+    .await;
+    let billing = create(
+        ports,
+        CreateIssueInput {
+            feature: Some(2),
+            ..issue_input("TAC", "Billing task")
+        },
+    )
+    .await;
+    create(ports, issue_input("TAC", "Loose task")).await;
+    let ops = create(
+        ports,
+        CreateIssueInput {
+            feature: Some(1),
+            ..issue_input("OPS", "Ops task")
+        },
+    )
+    .await;
+
+    assert_eq!(
+        list_by_feature(ports, Some("TAC"), Some("1"))
+            .await
+            .expect("filter TAC F1"),
+        vec![auth.key.clone(), auth_todo.key.clone()]
+    );
+    assert_eq!(
+        list_by_feature(ports, Some("TAC"), Some("2"))
+            .await
+            .expect("filter TAC F2"),
+        vec![billing.key.clone()]
+    );
+    assert_eq!(
+        list_by_feature(ports, Some("OPS"), Some("1"))
+            .await
+            .expect("filter OPS F1"),
+        vec![ops.key.clone()]
+    );
+
+    let message = assert_code(
+        list_by_feature(ports, None, Some("1")).await,
+        ErrorCode::Validation,
+    );
+    assert_eq!(message, "feature filter requires project");
+
+    for raw in ["nope", "0", "-2", "2147483648", "1.5"] {
+        let message = assert_code(
+            list_by_feature(ports, Some("TAC"), Some(raw)).await,
+            ErrorCode::Validation,
+        );
+        assert_eq!(
+            message,
+            format!("feature number must be a positive integer, got \"{raw}\"")
+        );
+    }
+
+    let message = assert_code(
+        list_by_feature(ports, Some("TAC"), Some("9")).await,
+        ErrorCode::NotFound,
+    );
+    assert_eq!(message, "feature F9 not found in project \"TAC\"");
+    let message = assert_code(
+        list_by_feature(ports, Some("ZZZ"), Some("1")).await,
+        ErrorCode::NotFound,
+    );
+    assert_eq!(message, "feature F1 not found in project \"ZZZ\"");
+
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn update_issue_sets_and_clears_the_feature_link_with_one_event() {
+    let fixture = Fixture::new("uc_issues_feature_update").await;
+    let ports = &fixture.ports;
+    project(ports, "TAC").await;
+    feature(ports, "TAC", "Auth").await;
+    feature(ports, "TAC", "Billing").await;
+
+    let issue = create(ports, issue_input("TAC", "Relate me")).await;
+    assert!(issue.feature.is_none());
+
+    let linked = update_issue(
+        ports.as_ref(),
+        UpdateIssueInput {
+            feature: Some(Some(1)),
+            ..update_input(&issue.key)
+        },
+    )
+    .await
+    .expect("link feature");
+    assert_eq!(
+        linked.feature,
+        Some(IssueFeature {
+            number: 1,
+            title: "Auth".to_owned(),
+            status: FeatureStatus::Planned,
+        })
+    );
+    let after = events(ports, issue.id).await;
+    assert_eq!(kinds(&after), vec![EventKind::Created, EventKind::Feature]);
+    assert_eq!(after[1].actor_type, ActorType::Human);
+    assert_eq!(after[1].from_status, None);
+    assert_eq!(after[1].to_status, None);
+    assert_eq!(after[1].body.as_deref(), Some("linked to F1"));
+
+    let same = update_issue(
+        ports.as_ref(),
+        UpdateIssueInput {
+            feature: Some(Some(1)),
+            ..update_input(&issue.key)
+        },
+    )
+    .await
+    .expect("relink same feature");
+    assert_eq!(same.feature, linked.feature);
+    assert_eq!(events(ports, issue.id).await.len(), 2);
+
+    let edited = update_issue(
+        ports.as_ref(),
+        UpdateIssueInput {
+            title: Some("Renamed".to_owned()),
+            ..update_input(&issue.key)
+        },
+    )
+    .await
+    .expect("edit title");
+    assert_eq!(edited.title, "Renamed");
+    assert_eq!(edited.feature, linked.feature);
+    assert_eq!(events(ports, issue.id).await.len(), 2);
+
+    let switched = update_issue(
+        ports.as_ref(),
+        UpdateIssueInput {
+            feature: Some(Some(2)),
+            ..update_input(&issue.key)
+        },
+    )
+    .await
+    .expect("switch feature");
+    assert_eq!(switched.feature.as_ref().map(|found| found.number), Some(2));
+    let after = events(ports, issue.id).await;
+    assert_eq!(
+        kinds(&after),
+        vec![EventKind::Created, EventKind::Feature, EventKind::Feature]
+    );
+    assert_eq!(after[2].body.as_deref(), Some("linked to F2"));
+
+    let cleared = update_issue(
+        ports.as_ref(),
+        UpdateIssueInput {
+            feature: Some(None),
+            ..update_input(&issue.key)
+        },
+    )
+    .await
+    .expect("clear feature");
+    assert!(cleared.feature.is_none());
+    let after = events(ports, issue.id).await;
+    assert_eq!(
+        kinds(&after),
+        vec![
+            EventKind::Created,
+            EventKind::Feature,
+            EventKind::Feature,
+            EventKind::Feature
+        ]
+    );
+    assert_eq!(after[3].body.as_deref(), Some("unlinked"));
+    assert!(get(ports, &issue.key).await.feature.is_none());
+
+    let message = assert_code(
+        update_issue(
+            ports.as_ref(),
+            UpdateIssueInput {
+                feature: Some(Some(9)),
+                ..update_input(&issue.key)
+            },
+        )
+        .await,
+        ErrorCode::NotFound,
+    );
+    assert_eq!(message, "feature F9 not found in project \"TAC\"");
+    assert_eq!(events(ports, issue.id).await.len(), 4);
+    assert!(get(ports, &issue.key).await.feature.is_none());
+
+    for (raw, echoed) in [(0_i64, "0"), (i64::from(i32::MAX) + 1, "2147483648")] {
+        let message = assert_code(
+            update_issue(
+                ports.as_ref(),
+                UpdateIssueInput {
+                    feature: Some(Some(raw)),
+                    ..update_input(&issue.key)
+                },
+            )
+            .await,
+            ErrorCode::Validation,
+        );
+        assert_eq!(
+            message,
+            format!("feature number must be a positive integer, got \"{echoed}\"")
+        );
+    }
+    assert_eq!(events(ports, issue.id).await.len(), 4);
+
+    let message = assert_code(
+        update_issue(ports.as_ref(), update_input(&issue.key)).await,
+        ErrorCode::Validation,
+    );
+    assert_eq!(
+        message,
+        "at least one of title, description, priority, spec, or feature is required"
+    );
+
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_a_project_removes_linked_issues_and_features() {
+    let fixture = Fixture::new("uc_issues_feature_delete").await;
+    let ports = &fixture.ports;
+    project(ports, "TAC").await;
+    project(ports, "OPS").await;
+    feature(ports, "TAC", "Auth").await;
+    let issue = create(
+        ports,
+        CreateIssueInput {
+            feature: Some(1),
+            ..issue_input("TAC", "Linked")
+        },
+    )
+    .await;
+    let spec = create(
+        ports,
+        CreateIssueInput {
+            spec: true,
+            feature: Some(1),
+            ..issue_input("TAC", "Linked spec")
+        },
+    )
+    .await;
+    let kept = create(ports, issue_input("OPS", "Kept")).await;
+
+    delete_project(
+        ports.as_ref(),
+        DeleteProjectInput {
+            key: "TAC".to_owned(),
+            confirm_key: "TAC".to_owned(),
+            ..DeleteProjectInput::default()
+        },
+    )
+    .await
+    .expect("delete project");
+
+    assert_eq!(
+        count_rows(&fixture.db, "select count(*) from project_features").await,
+        0
+    );
+    assert_eq!(
+        count_rows(&fixture.db, "select count(*) from issues").await,
+        1
+    );
+    assert_eq!(count_events(&fixture.db, issue.id, "created").await, 0);
+    assert_eq!(count_events(&fixture.db, spec.id, "created").await, 0);
+    assert_eq!(count_events(&fixture.db, kept.id, "created").await, 1);
+    assert_code(
+        get_issue(ports.reader().as_ref(), &issue.key, None, None).await,
+        ErrorCode::NotFound,
+    );
+    assert_code(
+        get_issue(ports.reader().as_ref(), &spec.key, None, None).await,
+        ErrorCode::NotFound,
+    );
+    assert_eq!(get(ports, &kept.key).await.key, kept.key);
 
     fixture.finish().await;
 }
@@ -897,6 +1398,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
             description: None,
             priority: None,
             spec: None,
+            feature: None,
             actor: None,
             agent: None,
         },
@@ -917,6 +1419,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
             description: Some(String::new()),
             priority: Some(1),
             spec: None,
+            feature: None,
             actor: None,
             agent: None,
         },
@@ -936,6 +1439,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
                 description: None,
                 priority: None,
                 spec: None,
+                feature: None,
                 actor: Some("agent".to_owned()),
                 agent: Some("bot".to_owned()),
             },
@@ -952,6 +1456,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
                 description: None,
                 priority: None,
                 spec: None,
+                feature: None,
                 actor: Some("system".to_owned()),
                 agent: None,
             },
@@ -968,6 +1473,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
                 description: None,
                 priority: None,
                 spec: None,
+                feature: None,
                 actor: None,
                 agent: None,
             },
@@ -984,6 +1490,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
                 description: None,
                 priority: None,
                 spec: None,
+                feature: None,
                 actor: None,
                 agent: None,
             },
@@ -1009,6 +1516,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
             description: None,
             priority: None,
             spec: Some(true),
+            feature: None,
             actor: None,
             agent: None,
         },
@@ -1037,6 +1545,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
             description: None,
             priority: None,
             spec: Some(false),
+            feature: None,
             actor: None,
             agent: None,
         },
@@ -1071,6 +1580,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
                 description: None,
                 priority: None,
                 spec: Some(true),
+                feature: None,
                 actor: None,
                 agent: None,
             },
@@ -1100,6 +1610,7 @@ async fn marking_a_backlog_issue_normalizes_to_todo_with_the_pre_mark_graph() {
             description: None,
             priority: None,
             spec: Some(true),
+            feature: None,
             actor: None,
             agent: None,
         },
@@ -1136,6 +1647,7 @@ async fn marking_a_backlog_issue_normalizes_to_todo_with_the_pre_mark_graph() {
             description: None,
             priority: None,
             spec: Some(true),
+            feature: None,
             actor: None,
             agent: None,
         },
@@ -1162,6 +1674,7 @@ async fn marking_a_backlog_issue_normalizes_to_todo_with_the_pre_mark_graph() {
                 description: None,
                 priority: None,
                 spec: Some(true),
+                feature: None,
                 actor: None,
                 agent: None,
             },

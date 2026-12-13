@@ -36,6 +36,7 @@ export const EVENT_KINDS = [
   "labels",
   "relation",
   "spec",
+  "feature",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 export const ACTOR_TYPES = [

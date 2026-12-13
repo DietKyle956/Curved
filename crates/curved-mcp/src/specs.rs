@@ -48,7 +48,7 @@ pub const TOOLS: [ToolSpec; 12] = [
         name: "create_issue",
         title: "Create Issue",
         description: "Create an issue in a project and return the new issue.",
-        schema: r#"{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"project":{"type":"string","pattern":"^[A-Z][A-Z0-9]{1,9}$"},"title":{"type":"string","minLength":1,"maxLength":500},"description":{"type":"string"},"priority":{"type":"integer","minimum":1,"maximum":4},"parent":{"type":"string","pattern":"^([A-Z][A-Z0-9]{1,9})-([0-9]{1,6})$"}},"required":["project","title"]}"#,
+        schema: r#"{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"project":{"type":"string","pattern":"^[A-Z][A-Z0-9]{1,9}$"},"title":{"type":"string","minLength":1,"maxLength":500},"description":{"type":"string"},"priority":{"type":"integer","minimum":1,"maximum":4},"parent":{"type":"string","pattern":"^([A-Z][A-Z0-9]{1,9})-([0-9]{1,6})$"},"feature":{"type":"integer","minimum":1}},"required":["project","title"]}"#,
     },
     ToolSpec {
         name: "get_issue",

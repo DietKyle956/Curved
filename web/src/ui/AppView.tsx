@@ -240,6 +240,7 @@ export function AppView({ workspace }: { workspace: Workspace }) {
                 error={workspace.detailError}
                 allLabels={workspace.allLabels}
                 issues={workspace.issues}
+                features={workspace.features}
                 onClose={() => {
                   workspace.navigate(boardPath(project.key));
                 }}
@@ -255,6 +256,7 @@ export function AppView({ workspace }: { workspace: Workspace }) {
                 onSaveRelations={workspace.setRelations}
                 onUnblock={workspace.unblock}
                 onSetSpec={workspace.setSpec}
+                onSetFeature={workspace.setFeature}
               />
             ) : null}
           </div>
@@ -295,6 +297,7 @@ export function AppView({ workspace }: { workspace: Workspace }) {
         defaultStatus={workspace.newIssueStatus}
         allLabels={workspace.allLabels}
         issues={workspace.issues}
+        features={workspace.features}
         onClose={workspace.closeNewIssue}
         onCreate={workspace.createIssue}
       />

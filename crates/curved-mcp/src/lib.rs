@@ -138,6 +138,49 @@ mod tests {
     }
 
     #[test]
+    fn feature_matches_zod_positive_integer() {
+        assert!(
+            validate::create_issue(&args(json!({
+                "project": "TAC",
+                "title": "t",
+                "feature": 1,
+            })))
+            .is_ok(),
+            "a positive integer passes"
+        );
+
+        let Err(errors) = validate::create_issue(&args(
+            json!({"project": "TAC", "title": "t", "feature": 1.5}),
+        )) else {
+            panic!("1.5 is not an integer");
+        };
+        assert_eq!(
+            errors.join(", "),
+            "feature: Invalid input: expected int, received number"
+        );
+
+        let Err(errors) =
+            validate::create_issue(&args(json!({"project": "TAC", "title": "t", "feature": 0})))
+        else {
+            panic!("0 is below the minimum");
+        };
+        assert_eq!(
+            errors.join(", "),
+            "feature: Too small: expected number to be >=1"
+        );
+
+        let Err(errors) = validate::create_issue(&args(
+            json!({"project": "TAC", "title": "t", "feature": "1"}),
+        )) else {
+            panic!("a string is not a number");
+        };
+        assert_eq!(
+            errors.join(", "),
+            "feature: Invalid input: expected number, received string"
+        );
+    }
+
+    #[test]
     fn string_lengths_count_code_points() {
         let astral = "🦀".repeat(300);
         assert!(

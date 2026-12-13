@@ -41,9 +41,13 @@ CORS: browser clients run on the same origin.
 - Features are a project's numbered plan (`F1`, `F2`, ...) with statuses
   `planned`, `in_progress`, and `done`. Legal edges: `planned -> in_progress`,
   `in_progress -> planned | done`, and `done -> in_progress`. Any authenticated
-  actor may create and list features; only a human may move one. Features are
-  independent of issues, claims, and project progress, and deleting a project
-  removes its features.
+  actor may create and list features; only a human may move one. An issue may
+  be related to at most one feature of its own project, and a spec uses the same
+  relation; one feature may have many related issues. Any actor that may create
+  an issue may set the relation on `POST /api/issues`; changing or clearing it
+  later (`PATCH /api/issues/:key`) is human only. The relation is planning
+  metadata: it changes no claim, no ready selection, and no progress, and
+  deleting a project removes its features.
 - Claiming sets `claimed_by`; review keeps it. Leaving `in_progress` or
   `in_review` for `todo` or `backlog` clears it. Blocking is a reason on a
   `todo` issue, not a status, and blocked issues never appear in the ready
@@ -112,7 +116,9 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
    curl -sS "$CURVED_BASE_URL/api/issues/KEY" -H "$AUTH"
    ```
 
-   Returns `{ issue, events, children }`.
+   Returns `{ issue, events, children }`; `issue.feature` is
+   `{ number, title, status }` when the issue is linked, and the key is
+   absent when it is not.
 
 4. Comment:
 
@@ -161,12 +167,19 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
    ```sh
    curl -sS -X POST "$CURVED_BASE_URL/api/issues" \
      -H "$AUTH" -H 'Content-Type: application/json' \
-     -d '{"project":"KEY","title":"Follow-up","priority":2}'
+     -d '{"project":"KEY","title":"Follow-up","priority":2,"feature":3}'
    ```
 
    Returns `201 { issue }`. Defaults: status `backlog`, priority 3, no parent.
    A parent must be in the same project. `spec: true` is human-only, forces
-   `todo`, and rejects any other explicit status.
+   `todo`, and rejects any other explicit status. `feature` is optional and is
+   the numeric feature number in the same project; an unknown one is
+   `404 not_found` with `feature F<n> not found in project "KEY"`, and a bad
+   value is `400 validation feature number must be a positive integer, got
+   "<raw>"`. Only a human changes the link later, with
+   `PATCH /api/issues/KEY` and `{"feature": 4}` or `{"feature": null}` to
+   clear it, after which the returned issue omits the `feature` key; the change
+   appends one `feature` event whose body is `linked to F4` or `unlinked`.
 
 9. Plan features (any authenticated actor may create and list):
 
@@ -189,6 +202,12 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
 
    Returns `{ feature }`. An agent move is `403 forbidden_transition`; an edge
    outside the graph is `409 illegal_transition`.
+   List the issues related to one feature with
+   `GET /api/issues?project=KEY&feature=1` (the number is read as base 10);
+   `feature` without `project` is `400 validation feature filter requires
+   project`, a non-number is
+   `400 validation feature number must be a positive integer, got "<raw>"`, and
+   an unknown feature is `404 not_found`.
 
 ## Route table
 
@@ -212,10 +231,10 @@ AUTH="Authorization: Bearer $CURVED_AGENT_TOKEN"
 |`GET /api/projects/:key/features`|human or agent|`{ features }` in number order; `?status=planned\|in_progress\|done`|
 |`POST /api/projects/:key/features`|human or agent|`{ title, description? }` -> `201 { feature }`|
 |`PATCH /api/projects/:key/features/:number`|human|`{ status }` -> `{ feature }`; only along the closed graph|
-|`GET /api/issues`|human or agent|`{ issues }`; filters `?project=` and `?status=`|
-|`POST /api/issues`|human or agent|`{ project, title, description?, priority?, status?, parent?, spec? }` -> `201 { issue }`; `spec: true` is human-only and forces `todo`|
+|`GET /api/issues`|human or agent|`{ issues }`; filters `?project=`, `?status=`, and `?feature=` (which requires `?project=`)|
+|`POST /api/issues`|human or agent|`{ project, title, description?, priority?, status?, parent?, spec?, feature? }` -> `201 { issue }`; `spec: true` is human-only and forces `todo`|
 |`GET /api/issues/:key`|human or agent|`{ issue, events, children }`|
-|`PATCH /api/issues/:key`|human|`{ title?, description?, priority?, spec? }` -> `{ issue }`; `project` is rejected|
+|`PATCH /api/issues/:key`|human|`{ title?, description?, priority?, spec?, feature? }` -> `{ issue }`; `feature: null` clears the link and the issue then omits the key, a changed link appends a `feature` event, and `project` is rejected|
 |`POST /api/issues/:key/transition`|human or agent|`{ to, body? }` -> `{ issue }`|
 |`POST /api/issues/:key/comments`|human or agent|`{ body }` -> `201 { event }`|
 |`POST /api/issues/:key/block`|agent|`{ reason }` -> `{ issue }`|
@@ -239,12 +258,14 @@ route accepts the UI bearer or the session cookie.
 - Issue fields: `id`, `key`, `projectId`, `projectKey`, `number`, `title`,
   `description`, `status`, `isSpec`, `allowedTransitions`, `priority`, `parentId`,
   `parentKey`, `blockedReason`, `claimedBy`, `labels`, `relations` with
-  `blocks` and `blockedBy`, `createdAt`, `updatedAt`. `allowedTransitions` is
-  computed for the caller; use it.
+  `blocks` and `blockedBy`, `feature` with `{ number, title, status }` when the
+  issue is linked (the key is absent otherwise), `createdAt`, `updatedAt`.
+  `allowedTransitions` is computed for the caller; use it.
 - Event fields: `id`, `issueId`, `kind`, `actorType`, `fromStatus`, `toStatus`,
   `body`, `createdAt`. Kinds: `created`, `status`, `comment`, `claim`,
   `release`, `review_submitted`, `blocked`, `unblocked`, `labels`, `relation`,
-  `spec`.
+  `spec`, `feature`. A `feature` event is written by a human link change; its
+  body is `linked to F<n>` or `unlinked`.
 - Project fields: `id`, `key`, `name`, `summary`, `description`, `status`,
   `priority`, `startDate`, `targetDate`, `archivedAt`, `nextNumber`,
   `createdAt`, `updatedAt`, plus `progress` `{ total, done, byStatus }`.
@@ -280,9 +301,9 @@ The body is `{ "error": { "code": "...", "message": "..." } }`.
 ## Ask a human instead
 
 Ask a human to use the routes that reject agents: `PATCH` on a project or
-issue, feature moves, `DELETE` on a project, labels, unblock, and any
-transition outside the agent matrix. Surface the issue key, the action, and
-the reason.
+issue, feature moves, `DELETE` on a project, labels, unblock, a change or clear
+of an issue's feature link, and any transition outside the agent matrix. Surface
+the issue key, the action, and the reason.
 
 ## Completion check
 
