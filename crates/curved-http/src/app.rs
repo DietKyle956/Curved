@@ -59,10 +59,10 @@ pub fn create_app(state: AppState, log_requests: bool) -> Router {
 
 /// Builds the router with the MCP service mounted at exact `/mcp`.
 ///
-/// Every method and request to `/mcp` is authenticated with the agent-bearer
-/// lane before reaching the service; the route is matched before the SPA
-/// fallback. The caller supplies an already-constructed MCP service so the
-/// HTTP adapter never imports the MCP adapter.
+/// Every method and request to `/mcp` is authenticated with the human UI
+/// bearer or agent bearer before reaching the service; the route is matched
+/// before the SPA fallback. The caller supplies an already-constructed MCP
+/// service so the HTTP adapter never imports the MCP adapter.
 pub fn create_app_with_mcp<S>(state: AppState, log_requests: bool, mcp: S) -> Router
 where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + Sync + 'static,
@@ -92,9 +92,10 @@ where
     }
 }
 
-/// Authenticates `/mcp` with the agent-bearer lane, then forwards the request
-/// unchanged so rmcp can read the same Authorization header from the injected
-/// request parts.
+/// Authenticates `/mcp` with the human UI bearer or agent bearer, attaches the
+/// resolved [`AuthContext`] to the request extensions, then forwards the
+/// request unchanged so rmcp can read the same Authorization header from the
+/// injected request parts.
 #[derive(Clone)]
 struct McpAuthService<S> {
     state: AppState,
@@ -114,19 +115,21 @@ where
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, request: Request) -> Self::Future {
+    fn call(&mut self, mut request: Request) -> Self::Future {
         let state = self.state.clone();
         let inner = self.inner.clone();
         Box::pin(async move {
-            if let Err(error) = crate::auth::resolve_agent_bearer(
+            let auth = match crate::auth::resolve_mcp_bearer(
                 state.ports.as_ref(),
                 &state.ui_token,
                 request.headers(),
             )
             .await
             {
-                return Ok(error_response(&error));
-            }
+                Ok(auth) => auth,
+                Err(error) => return Ok(error_response(&error)),
+            };
+            request.extensions_mut().insert(auth);
             match inner.oneshot(request).await {
                 Ok(response) => Ok(response),
                 Err(never) => match never {},

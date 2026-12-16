@@ -1,10 +1,11 @@
 //! Streamable HTTP mounting for the Curved MCP server.
 //!
-//! The existing twelve-tool server is unchanged; this adapter constructs
-//! rmcp's `StreamableHttpService` with a factory that creates an HTTP-mode
-//! `McpServer` reading each request's bearer token. Authentication itself is
-//! the HTTP adapter's job: `curved serve` wraps this service with the shared
-//! agent-bearer check before requests reach rmcp.
+//! This adapter constructs rmcp's `StreamableHttpService` with a factory that
+//! creates an HTTP-mode `McpServer`. Authentication itself is the HTTP
+//! adapter's job: the `/mcp` guard resolves either the UI token (human) or an
+//! agent bearer token, then inserts the resolved `AuthContext` into request
+//! extensions before requests reach rmcp, which moves those extensions into
+//! the request context read by the server.
 
 use std::convert::Infallible;
 use std::future::Future;

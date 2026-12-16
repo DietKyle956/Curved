@@ -23,7 +23,10 @@ struct ProjectFlags {
     target: Option<String>,
     all: bool,
     yes: bool,
+    as_agent: bool,
 }
+
+const AS_AGENT_ONLY_READS: &str = "--as-agent is only accepted by project list and show";
 
 /// Splits project arguments into positionals and known options. Options may
 /// appear before or after positionals and the last occurrence wins. A value
@@ -42,6 +45,9 @@ fn parse_project_args(rest: &[String]) -> CliResult<(Vec<String>, ProjectFlags)>
             }
             "--yes" => {
                 flags.yes = true;
+            }
+            "--as-agent" => {
+                flags.as_agent = true;
             }
             "--name" | "--summary" | "--description" | "--status" | "--priority" | "--start"
             | "--target" => {
@@ -320,6 +326,9 @@ pub fn run(
 
 fn run_add(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_project_args(rest)?;
+    if flags.as_agent {
+        return Err(CliError::Usage(AS_AGENT_ONLY_READS.to_string()));
+    }
     if flags.all {
         return Err(CliError::Usage(
             "--all is only accepted by project list".to_string(),
@@ -384,9 +393,20 @@ fn run_list(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
             "--yes is only accepted by project delete".to_string(),
         ));
     }
-    let projects = deps.backend.list_projects(Some(ListProjectsOptions {
-        include_archived: flags.all,
-    }))?;
+    let agent_name = if flags.as_agent {
+        deps.require_agent_token()?;
+        Some(deps.backend.authenticate_agent()?)
+    } else {
+        None
+    };
+    let actor = if flags.as_agent { Some("agent") } else { None };
+    let projects = deps.backend.list_projects(
+        Some(ListProjectsOptions {
+            include_archived: flags.all,
+        }),
+        actor,
+        agent_name.as_deref(),
+    )?;
     if json {
         output::print_json(&projects)?;
     } else {
@@ -406,6 +426,9 @@ fn run_show_like(
     deps: &CliDeps<'_>,
 ) -> CliResult<()> {
     let (positionals, flags) = parse_project_args(rest)?;
+    if subcommand != "show" && flags.as_agent {
+        return Err(CliError::Usage(AS_AGENT_ONLY_READS.to_string()));
+    }
     if has_project_data_flags(&flags) || flags.yes {
         return Err(CliError::Usage(format!(
             "project {subcommand} accepts no options"
@@ -422,7 +445,15 @@ fn run_show_like(
         )));
     }
     let project = if subcommand == "show" {
-        deps.backend.get_project(key)?
+        let agent_name = if flags.as_agent {
+            deps.require_agent_token()?;
+            Some(deps.backend.authenticate_agent()?)
+        } else {
+            None
+        };
+        let actor = if flags.as_agent { Some("agent") } else { None };
+        deps.backend
+            .get_project(key, actor, agent_name.as_deref())?
     } else {
         let input = UpdateProjectInput {
             key: key.clone(),
@@ -448,6 +479,9 @@ fn run_show_like(
 
 fn run_edit(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_project_args(rest)?;
+    if flags.as_agent {
+        return Err(CliError::Usage(AS_AGENT_ONLY_READS.to_string()));
+    }
     if flags.all {
         return Err(CliError::Usage(
             "--all is only accepted by project list".to_string(),
@@ -505,6 +539,9 @@ fn run_edit(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
 
 fn run_delete(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_project_args(rest)?;
+    if flags.as_agent {
+        return Err(CliError::Usage(AS_AGENT_ONLY_READS.to_string()));
+    }
     if has_project_data_flags(&flags) {
         return Err(CliError::Usage(
             "project delete accepts only <KEY> and --yes".to_string(),

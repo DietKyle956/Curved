@@ -32,8 +32,9 @@ positional arguments, and flags. The deepest recognised command wins, so
 `issue move`; positionals before the flag are ignored. Both forms print the same
 listing, so `curved issue comment --help` documents its `--body-file` and
 `--as-agent` flags. Help text is frozen to the parity goldens, so the newer
-`--feature` flags on `issue add`, `issue edit`, and `issue list` are documented
-here and in the skills rather than in `--help`.
+`--feature` flags on `issue add`, `issue edit`, and `issue list` and the hidden
+`--as-agent` read flag on `project list`, `project show`, and `feature list`
+are documented here and in the skills rather than in `--help`.
 
 The binary-only `serve`, `mcp`, `healthcheck`, `version`, and `hmac` words are
 dispatched before help resolution, so `curved serve --help` and
@@ -71,7 +72,9 @@ unchanged and the CLI talks to Postgres directly via `DATABASE_URL`.
 - Agent commands and commands using `--as-agent` authenticate with
   `CURVED_AGENT_TOKEN`; a missing or blank token keeps the existing
   `not_authenticated: no agent token: create an agent with "curved agent add <name>" and set CURVED_AGENT_TOKEN to its token`
-  error.
+  error. This includes the hidden `--as-agent` read flags on `project list`,
+  `project show`, and `feature list`, which send the agent bearer in remote
+  mode (and resolve the token directly against Postgres in local mode).
 - An explicit `--actor agent --agent <name>` verifies through `GET /api/me`
   that `CURVED_AGENT_TOKEN` authenticates as that agent, failing with
   `not_authenticated` if the name differs. Human and agent tokens cannot
@@ -101,10 +104,16 @@ unchanged and the CLI talks to Postgres directly via `DATABASE_URL`.
 - `curved serve` - run the HTTP server on `PORT` (default 4747): every `/api`
   route, the SPA and static assets, `GET /api/events`, the passkey routes,
   `POST /webhooks/github`, and the MCP streamable HTTP endpoint at `/mcp`
-  (`POST`, `GET`, and `DELETE`, authenticated with an agent bearer token). It
-  requires `CURVED_UI_TOKEN` and never migrates.
-- `curved mcp` - serve the twelve MCP tools over JSON-RPC stdio; reads
-  `DATABASE_URL` and `CURVED_AGENT_TOKEN` and exits 0 on stdin EOF or a signal.
+  (`POST`, `GET`, and `DELETE`, authenticated with the human UI bearer or an
+  agent bearer token). It requires `CURVED_UI_TOKEN` and never migrates.
+- `curved mcp` - serve the twenty-four MCP tools over JSON-RPC stdio; reads
+  `DATABASE_URL` and `CURVED_AGENT_TOKEN` from the environment (with
+  working-directory `.env` fallback) and `CURVED_UI_TOKEN` from the process
+  environment only, never from a working-directory `.env`, so a repository
+  `.env` cannot escalate an agent MCP server to the human actor. A non-empty
+  explicit UI token authenticates as the human actor and takes precedence over
+  `CURVED_AGENT_TOKEN`; otherwise the agent token is resolved per call. It
+  exits 0 on stdin EOF or a signal.
 - `curved healthcheck` - ping Postgres and connect to the local listener; needs
   no UI token and exits nonzero on either failure.
 - `curved version` - print the package version and the git revision embedded at
@@ -114,11 +123,15 @@ unchanged and the CLI talks to Postgres directly via `DATABASE_URL`.
 - `curved project add <KEY> <name...> [--summary <text>]
   [--description <text>] [--status <status>] [--priority <1-4>] [--start <date>]
   [--target <date>]` - create a project; status defaults to `planned`.
-- `curved project list [--all]` - list active projects, or all with `--all`;
-  columns are key, name, status, priority (or `-`), done/total progress, target
-  date (or `-`), and `no`/`yes` for archived.
-- `curved project show <KEY>` - print the project with its summary, description,
-  dates, progress, and archive state; `--json` prints the project with progress.
+- `curved project list [--all] [--as-agent]` - list active projects, or all
+  with `--all`; columns are key, name, status, priority (or `-`), done/total
+  progress, target date (or `-`), and `no`/`yes` for archived. The hidden
+  `--as-agent` flag authenticates the read as the agent behind
+  `CURVED_AGENT_TOKEN` instead of the human actor.
+- `curved project show <KEY> [--as-agent]` - print the project with its summary,
+  description, dates, progress, and archive state; `--json` prints the project
+  with progress. The hidden `--as-agent` flag authenticates the read as the
+  agent behind `CURVED_AGENT_TOKEN`.
 - `curved project edit <KEY> [--name <name>] [--summary <text>]
   [--description <text>] [--status <status>] [--priority <1-4|none>]
   [--start <date|none>] [--target <date|none>]` - edit a project; `none` clears
@@ -218,9 +231,11 @@ unchanged and the CLI talks to Postgres directly via `DATABASE_URL`.
   `created feature F<n> (<title>)`; each project numbers its own list.
   `--as-agent` records the agent behind `CURVED_AGENT_TOKEN` as the creator;
   without it the command runs as the human actor.
-- `curved feature list <PROJECT> [--status <planned|in_progress|done>]` - list
-  a project's features in number order; each row is `F<n>`, status, and title.
-  `--json` prints the feature array.
+- `curved feature list <PROJECT> [--status <planned|in_progress|done>]
+  [--as-agent]` - list a project's features in number order; each row is
+  `F<n>`, status, and title. `--json` prints the feature array. The hidden
+  `--as-agent` flag authenticates the read as the agent behind
+  `CURVED_AGENT_TOKEN` instead of the human actor.
 - `curved feature move <PROJECT> <number> <status>` - move a feature along a
   legal edge (`planned` <-> `in_progress` <-> `done`) and print
   `moved F<n> to <status>`; humans only.
@@ -247,15 +262,20 @@ unchanged and the CLI talks to Postgres directly via `DATABASE_URL`.
   command path such as `help issue move`.
 
 `--as-agent` is available on `issue add`, `issue list`, `issue show`, `issue
-comment`, `issue relate`, `issue unrelate`, and `feature add`. It reads
+comment`, `issue relate`, `issue unrelate`, and `feature add`, plus the hidden
+read flags on `project list`, `project show`, and `feature list`. It reads
 `CURVED_AGENT_TOKEN` through the same helper as the agent-only commands and
 never falls back to the human actor; a missing or blank token exits 1 with
-`not_authenticated`. For `issue add` the create is attributed to actor `agent`
-without a name, matching MCP's `create_issue`. For `issue list` and `issue
-show` the read context is `{ actor: "agent", agent }`, so caller-relative data
-such as `allowedTransitions` is agent-relative. On `issue comment`, `issue
-relate`, and `issue unrelate`, which also take `--actor`/`--agent`, `--as-agent`
-cannot be combined with them.
+`not_authenticated`. In remote mode it sends the agent bearer; in local mode
+it resolves the token directly against Postgres. For `issue add` the create is
+attributed to actor `agent` without a name, matching MCP's `create_issue`. For
+`issue list` and `issue show` the read context is `{ actor: "agent", agent }`,
+so caller-relative data such as `allowedTransitions` is agent-relative; the
+project and feature read flags likewise authenticate as the token's agent. On
+`issue comment`, `issue relate`, and `issue unrelate`, which also take
+`--actor`/`--agent`, `--as-agent` cannot be combined with them. The hidden
+project and feature read flags are omitted from `--help` because help text is
+frozen.
 
 `--actor` accepts `agent`, `human`, `git`, or `system`; actor defaults and the
 legal status edges are enforced by the application layer.

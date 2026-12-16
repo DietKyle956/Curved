@@ -4,8 +4,10 @@
 //! validator: fields are checked in schema declaration order, every failing
 //! field is reported, unknown keys are stripped, `minLength`/`maxLength` count
 //! Unicode code points, and the messages are the pinned zod wording. The
-//! `null` case is a type error because an explicit `null` is not an absent
-//! optional field.
+//! `null` case is a type error for ordinary optionals because an explicit
+//! `null` is not an absent optional field; fields whose schema allows null
+//! (update_issue.feature, project priority/dates) use dedicated nullable
+//! helpers that distinguish absent, null, and a value.
 
 use serde_json::{Map, Value};
 
@@ -40,6 +42,8 @@ pub struct CreateIssueArgs {
     pub priority: Option<i64>,
     pub parent: Option<String>,
     pub feature: Option<i64>,
+    pub status: Option<String>,
+    pub spec: Option<bool>,
 }
 
 pub struct GetIssueArgs {
@@ -74,10 +78,97 @@ pub struct SubmitForReviewArgs {
     pub summary: String,
 }
 
+pub struct CreateProjectArgs {
+    pub key: String,
+    pub name: String,
+    pub summary: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    pub priority: Option<Option<i64>>,
+    pub start_date: Option<Option<String>>,
+    pub target_date: Option<Option<String>>,
+}
+
+pub struct DeleteProjectArgs {
+    pub key: String,
+    pub confirm_key: String,
+}
+
+pub struct GetMeArgs;
+
+pub struct GetProjectArgs {
+    pub key: String,
+}
+
+pub struct ListIssuesArgs {
+    pub project: Option<String>,
+    pub status: Option<String>,
+    pub feature: Option<i64>,
+}
+
+pub struct ListProjectsArgs {
+    pub include_archived: Option<bool>,
+}
+
+pub struct MoveFeatureArgs {
+    pub project: String,
+    pub number: i64,
+    pub status: String,
+}
+
+pub struct MoveIssueArgs {
+    pub key: String,
+    pub to: String,
+    pub body: Option<String>,
+}
+
+pub struct SetIssueLabelsArgs {
+    pub key: String,
+    pub labels: Vec<String>,
+}
+
+pub struct UnblockIssueArgs {
+    pub key: String,
+}
+
+pub struct UpdateIssueArgs {
+    pub key: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub priority: Option<i64>,
+    pub spec: Option<bool>,
+    pub feature: Option<Option<i64>>,
+}
+
+pub struct UpdateProjectArgs {
+    pub key: String,
+    pub name: Option<String>,
+    pub summary: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    pub priority: Option<Option<i64>>,
+    pub start_date: Option<Option<String>>,
+    pub target_date: Option<Option<String>>,
+    pub archived: Option<bool>,
+}
+
 const PROJECT_KEY_MESSAGE: &str = "project key must match ^[A-Z][A-Z0-9]{1,9}$";
 const ISSUE_KEY_MESSAGE: &str = "issue key must match ^[A-Z][A-Z0-9]{1,9}-[0-9]{1,6}$";
+const ISSUE_STATUS_MESSAGE: &str =
+    r#"Invalid option: expected one of "backlog"|"todo"|"in_progress"|"in_review"|"done""#;
+const PROJECT_STATUS_MESSAGE: &str = r#"Invalid option: expected one of "backlog"|"planned"|"in_progress"|"paused"|"completed"|"canceled""#;
 const FEATURE_STATUS_MESSAGE: &str =
     r#"Invalid option: expected one of "planned"|"in_progress"|"done""#;
+const ISSUE_STATUSES: [&str; 5] = ["backlog", "todo", "in_progress", "in_review", "done"];
+const PROJECT_STATUSES: [&str; 6] = [
+    "backlog",
+    "planned",
+    "in_progress",
+    "paused",
+    "completed",
+    "canceled",
+];
+const FEATURE_STATUSES: [&str; 3] = ["planned", "in_progress", "done"];
 
 fn received_type(value: &Value) -> &'static str {
     match value {
@@ -107,6 +198,62 @@ fn expected_number(value: &Value) -> String {
 /// A missing required field, which zod reports as the `undefined` type.
 fn missing_string() -> String {
     "Invalid input: expected string, received undefined".to_owned()
+}
+
+fn missing_number() -> String {
+    "Invalid input: expected number, received undefined".to_owned()
+}
+
+fn missing_array() -> String {
+    "Invalid input: expected array, received undefined".to_owned()
+}
+
+fn expected_boolean(value: &Value) -> String {
+    format!(
+        "Invalid input: expected boolean, received {}",
+        received_type(value)
+    )
+}
+
+fn expected_array(value: &Value) -> String {
+    format!(
+        "Invalid input: expected array, received {}",
+        received_type(value)
+    )
+}
+
+fn optional_boolean(args: &Args, field: &str) -> Result<Option<bool>, String> {
+    match args.get(field) {
+        None => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(value) => Err(expected_boolean(value)),
+    }
+}
+
+fn nullable_string(args: &Args, field: &str) -> Result<Option<Option<String>>, String> {
+    match args.get(field) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(value)) => Ok(Some(Some(value.clone()))),
+        Some(value) => Err(expected_string(value)),
+    }
+}
+
+fn string_array(args: &Args, field: &str) -> Result<Vec<String>, String> {
+    let Some(value) = args.get(field) else {
+        return Err(missing_array());
+    };
+    let Value::Array(items) = value else {
+        return Err(expected_array(value));
+    };
+    let mut labels = Vec::with_capacity(items.len());
+    for item in items {
+        let Value::String(label) = item else {
+            return Err(expected_string(item));
+        };
+        labels.push(label.clone());
+    }
+    Ok(labels)
 }
 
 fn required_string(args: &Args, field: &str) -> Result<String, String> {
@@ -197,13 +344,11 @@ fn optional_issue_key(args: &Args, field: &str) -> Result<Option<String>, String
 
 /// A bounded string: type, then `minLength`, then `maxLength`, each counting
 /// Unicode code points exactly as zod does.
-fn bounded_string(
-    args: &Args,
-    field: &str,
+fn bounded_value(
+    value: String,
     minimum: Option<usize>,
     maximum: Option<usize>,
 ) -> Result<String, String> {
-    let value = required_string(args, field)?;
     let length = value.chars().count();
     if let Some(minimum) = minimum
         && length < minimum
@@ -220,6 +365,28 @@ fn bounded_string(
         ));
     }
     Ok(value)
+}
+
+fn bounded_string(
+    args: &Args,
+    field: &str,
+    minimum: Option<usize>,
+    maximum: Option<usize>,
+) -> Result<String, String> {
+    let value = required_string(args, field)?;
+    bounded_value(value, minimum, maximum)
+}
+
+fn optional_bounded_string(
+    args: &Args,
+    field: &str,
+    minimum: Option<usize>,
+    maximum: Option<usize>,
+) -> Result<Option<String>, String> {
+    let Some(value) = optional_string(args, field)? else {
+        return Ok(None);
+    };
+    bounded_value(value, minimum, maximum).map(Some)
 }
 
 /// `z.number().int().min(1).max(4)`: type, then integrality, then bounds. The
@@ -247,10 +414,7 @@ fn priority(args: &Args, field: &str) -> Result<Option<i64>, String> {
 }
 
 /// `z.number().int().min(1)`: type, then integrality, then the lower bound.
-fn feature_number(args: &Args, field: &str) -> Result<Option<i64>, String> {
-    let Some(value) = args.get(field) else {
-        return Ok(None);
-    };
+fn feature_number_value(value: &Value) -> Result<i64, String> {
     let Value::Number(number) = value else {
         return Err(expected_number(value));
     };
@@ -263,19 +427,80 @@ fn feature_number(args: &Args, field: &str) -> Result<Option<i64>, String> {
     if number < 1.0 {
         return Err("Too small: expected number to be >=1".to_owned());
     }
-    Ok(Some(number as i64))
+    Ok(number as i64)
+}
+
+fn feature_number(args: &Args, field: &str) -> Result<Option<i64>, String> {
+    match args.get(field) {
+        None => Ok(None),
+        Some(value) => feature_number_value(value).map(Some),
+    }
+}
+
+fn required_feature_number(args: &Args, field: &str) -> Result<i64, String> {
+    let value = args.get(field).ok_or_else(missing_number)?;
+    feature_number_value(value)
+}
+
+fn nullable_feature_number(args: &Args, field: &str) -> Result<Option<Option<i64>>, String> {
+    match args.get(field) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(value) => feature_number_value(value).map(|number| Some(Some(number))),
+    }
+}
+
+fn nullable_priority(args: &Args, field: &str) -> Result<Option<Option<i64>>, String> {
+    match args.get(field) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(_) => priority(args, field).map(Some),
+    }
+}
+
+fn enum_option(
+    args: &Args,
+    field: &str,
+    allowed: &[&str],
+    message: &str,
+) -> Result<Option<String>, String> {
+    match args.get(field) {
+        None => Ok(None),
+        Some(Value::String(value)) if allowed.contains(&value.as_str()) => Ok(Some(value.clone())),
+        Some(_) => Err(message.to_owned()),
+    }
+}
+
+fn required_enum(
+    args: &Args,
+    field: &str,
+    allowed: &[&str],
+    message: &str,
+) -> Result<String, String> {
+    match args.get(field) {
+        Some(Value::String(value)) if allowed.contains(&value.as_str()) => Ok(value.clone()),
+        _ => Err(message.to_owned()),
+    }
 }
 
 fn feature_status(args: &Args, field: &str) -> Result<Option<String>, String> {
-    match args.get(field) {
-        None => Ok(None),
-        Some(Value::String(value))
-            if matches!(value.as_str(), "planned" | "in_progress" | "done") =>
-        {
-            Ok(Some(value.clone()))
-        }
-        Some(_) => Err(FEATURE_STATUS_MESSAGE.to_owned()),
-    }
+    enum_option(args, field, &FEATURE_STATUSES, FEATURE_STATUS_MESSAGE)
+}
+
+fn required_feature_status(args: &Args, field: &str) -> Result<String, String> {
+    required_enum(args, field, &FEATURE_STATUSES, FEATURE_STATUS_MESSAGE)
+}
+
+fn issue_status(args: &Args, field: &str) -> Result<Option<String>, String> {
+    enum_option(args, field, &ISSUE_STATUSES, ISSUE_STATUS_MESSAGE)
+}
+
+fn required_issue_status(args: &Args, field: &str) -> Result<String, String> {
+    required_enum(args, field, &ISSUE_STATUSES, ISSUE_STATUS_MESSAGE)
+}
+
+fn project_status(args: &Args, field: &str) -> Result<Option<String>, String> {
+    enum_option(args, field, &PROJECT_STATUSES, PROJECT_STATUS_MESSAGE)
 }
 
 fn push<T>(issues: &mut Vec<String>, field: &str, result: Result<T, String>) -> Option<T> {
@@ -364,7 +589,18 @@ pub fn create_issue(args: &Args) -> Result<CreateIssueArgs, Vec<String>> {
     let priority = push(&mut issues, "priority", priority(args, "priority"));
     let parent = push(&mut issues, "parent", optional_issue_key(args, "parent"));
     let feature = push(&mut issues, "feature", feature_number(args, "feature"));
-    match (project, title, description, priority, parent, feature) {
+    let status = push(&mut issues, "status", issue_status(args, "status"));
+    let spec = push(&mut issues, "spec", optional_boolean(args, "spec"));
+    match (
+        project,
+        title,
+        description,
+        priority,
+        parent,
+        feature,
+        status,
+        spec,
+    ) {
         (
             Some(project),
             Some(title),
@@ -372,6 +608,8 @@ pub fn create_issue(args: &Args) -> Result<CreateIssueArgs, Vec<String>> {
             Some(priority),
             Some(parent),
             Some(feature),
+            Some(status),
+            Some(spec),
         ) => Ok(CreateIssueArgs {
             project,
             title,
@@ -379,6 +617,8 @@ pub fn create_issue(args: &Args) -> Result<CreateIssueArgs, Vec<String>> {
             priority,
             parent,
             feature,
+            status,
+            spec,
         }),
         _ => Err(issues),
     }
@@ -459,6 +699,275 @@ pub fn submit_for_review(args: &Args) -> Result<SubmitForReviewArgs, Vec<String>
     );
     match (key, summary) {
         (Some(key), Some(summary)) => Ok(SubmitForReviewArgs { key, summary }),
+        _ => Err(issues),
+    }
+}
+
+pub fn create_project(args: &Args) -> Result<CreateProjectArgs, Vec<String>> {
+    let mut issues = Vec::new();
+    let key = push(&mut issues, "key", project_key(args, "key"));
+    let name = push(
+        &mut issues,
+        "name",
+        bounded_string(args, "name", Some(1), Some(200)),
+    );
+    let summary = push(
+        &mut issues,
+        "summary",
+        optional_bounded_string(args, "summary", None, Some(255)),
+    );
+    let description = push(
+        &mut issues,
+        "description",
+        optional_bounded_string(args, "description", None, Some(20000)),
+    );
+    let status = push(&mut issues, "status", project_status(args, "status"));
+    let priority = push(&mut issues, "priority", nullable_priority(args, "priority"));
+    let start_date = push(&mut issues, "startDate", nullable_string(args, "startDate"));
+    let target_date = push(
+        &mut issues,
+        "targetDate",
+        nullable_string(args, "targetDate"),
+    );
+    match (
+        key,
+        name,
+        summary,
+        description,
+        status,
+        priority,
+        start_date,
+        target_date,
+    ) {
+        (
+            Some(key),
+            Some(name),
+            Some(summary),
+            Some(description),
+            Some(status),
+            Some(priority),
+            Some(start_date),
+            Some(target_date),
+        ) => Ok(CreateProjectArgs {
+            key,
+            name,
+            summary,
+            description,
+            status,
+            priority,
+            start_date,
+            target_date,
+        }),
+        _ => Err(issues),
+    }
+}
+
+pub fn delete_project(args: &Args) -> Result<DeleteProjectArgs, Vec<String>> {
+    let mut issues = Vec::new();
+    let key = push(&mut issues, "key", project_key(args, "key"));
+    let confirm_key = push(
+        &mut issues,
+        "confirmKey",
+        required_string(args, "confirmKey"),
+    );
+    match (key, confirm_key) {
+        (Some(key), Some(confirm_key)) => Ok(DeleteProjectArgs { key, confirm_key }),
+        _ => Err(issues),
+    }
+}
+
+pub fn get_me(_args: &Args) -> Result<GetMeArgs, Vec<String>> {
+    Ok(GetMeArgs)
+}
+
+pub fn get_project(args: &Args) -> Result<GetProjectArgs, Vec<String>> {
+    let mut issues = Vec::new();
+    let key = push(&mut issues, "key", project_key(args, "key"));
+    match key {
+        Some(key) => Ok(GetProjectArgs { key }),
+        None => Err(issues),
+    }
+}
+
+pub fn list_issues(args: &Args) -> Result<ListIssuesArgs, Vec<String>> {
+    let mut issues = Vec::new();
+    let project = push(
+        &mut issues,
+        "project",
+        optional_project_key(args, "project"),
+    );
+    let status = push(&mut issues, "status", issue_status(args, "status"));
+    let feature = push(&mut issues, "feature", feature_number(args, "feature"));
+    match (project, status, feature) {
+        (Some(project), Some(status), Some(feature)) => Ok(ListIssuesArgs {
+            project,
+            status,
+            feature,
+        }),
+        _ => Err(issues),
+    }
+}
+
+pub fn list_projects(args: &Args) -> Result<ListProjectsArgs, Vec<String>> {
+    let mut issues = Vec::new();
+    let include_archived = push(
+        &mut issues,
+        "includeArchived",
+        optional_boolean(args, "includeArchived"),
+    );
+    match include_archived {
+        Some(include_archived) => Ok(ListProjectsArgs { include_archived }),
+        None => Err(issues),
+    }
+}
+
+pub fn move_feature(args: &Args) -> Result<MoveFeatureArgs, Vec<String>> {
+    let mut issues = Vec::new();
+    let project = push(&mut issues, "project", project_key(args, "project"));
+    let number = push(
+        &mut issues,
+        "number",
+        required_feature_number(args, "number"),
+    );
+    let status = push(
+        &mut issues,
+        "status",
+        required_feature_status(args, "status"),
+    );
+    match (project, number, status) {
+        (Some(project), Some(number), Some(status)) => Ok(MoveFeatureArgs {
+            project,
+            number,
+            status,
+        }),
+        _ => Err(issues),
+    }
+}
+
+pub fn move_issue(args: &Args) -> Result<MoveIssueArgs, Vec<String>> {
+    let mut issues = Vec::new();
+    let key = push(&mut issues, "key", issue_key(args, "key"));
+    let to = push(&mut issues, "to", required_issue_status(args, "to"));
+    let body = push(&mut issues, "body", optional_string(args, "body"));
+    match (key, to, body) {
+        (Some(key), Some(to), Some(body)) => Ok(MoveIssueArgs { key, to, body }),
+        _ => Err(issues),
+    }
+}
+
+pub fn set_issue_labels(args: &Args) -> Result<SetIssueLabelsArgs, Vec<String>> {
+    let mut issues = Vec::new();
+    let key = push(&mut issues, "key", issue_key(args, "key"));
+    let labels = push(&mut issues, "labels", string_array(args, "labels"));
+    match (key, labels) {
+        (Some(key), Some(labels)) => Ok(SetIssueLabelsArgs { key, labels }),
+        _ => Err(issues),
+    }
+}
+
+pub fn unblock_issue(args: &Args) -> Result<UnblockIssueArgs, Vec<String>> {
+    let mut issues = Vec::new();
+    let key = push(&mut issues, "key", issue_key(args, "key"));
+    match key {
+        Some(key) => Ok(UnblockIssueArgs { key }),
+        None => Err(issues),
+    }
+}
+
+pub fn update_issue(args: &Args) -> Result<UpdateIssueArgs, Vec<String>> {
+    let mut issues = Vec::new();
+    let key = push(&mut issues, "key", issue_key(args, "key"));
+    let title = push(
+        &mut issues,
+        "title",
+        optional_bounded_string(args, "title", Some(1), Some(500)),
+    );
+    let description = push(
+        &mut issues,
+        "description",
+        optional_string(args, "description"),
+    );
+    let priority = push(&mut issues, "priority", priority(args, "priority"));
+    let spec = push(&mut issues, "spec", optional_boolean(args, "spec"));
+    let feature = push(
+        &mut issues,
+        "feature",
+        nullable_feature_number(args, "feature"),
+    );
+    match (key, title, description, priority, spec, feature) {
+        (Some(key), Some(title), Some(description), Some(priority), Some(spec), Some(feature)) => {
+            Ok(UpdateIssueArgs {
+                key,
+                title,
+                description,
+                priority,
+                spec,
+                feature,
+            })
+        }
+        _ => Err(issues),
+    }
+}
+
+pub fn update_project(args: &Args) -> Result<UpdateProjectArgs, Vec<String>> {
+    let mut issues = Vec::new();
+    let key = push(&mut issues, "key", project_key(args, "key"));
+    let name = push(
+        &mut issues,
+        "name",
+        optional_bounded_string(args, "name", Some(1), Some(200)),
+    );
+    let summary = push(
+        &mut issues,
+        "summary",
+        optional_bounded_string(args, "summary", None, Some(255)),
+    );
+    let description = push(
+        &mut issues,
+        "description",
+        optional_bounded_string(args, "description", None, Some(20000)),
+    );
+    let status = push(&mut issues, "status", project_status(args, "status"));
+    let priority = push(&mut issues, "priority", nullable_priority(args, "priority"));
+    let start_date = push(&mut issues, "startDate", nullable_string(args, "startDate"));
+    let target_date = push(
+        &mut issues,
+        "targetDate",
+        nullable_string(args, "targetDate"),
+    );
+    let archived = push(&mut issues, "archived", optional_boolean(args, "archived"));
+    match (
+        key,
+        name,
+        summary,
+        description,
+        status,
+        priority,
+        start_date,
+        target_date,
+        archived,
+    ) {
+        (
+            Some(key),
+            Some(name),
+            Some(summary),
+            Some(description),
+            Some(status),
+            Some(priority),
+            Some(start_date),
+            Some(target_date),
+            Some(archived),
+        ) => Ok(UpdateProjectArgs {
+            key,
+            name,
+            summary,
+            description,
+            status,
+            priority,
+            start_date,
+            target_date,
+            archived,
+        }),
         _ => Err(issues),
     }
 }

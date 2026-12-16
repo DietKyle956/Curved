@@ -26,8 +26,8 @@ composition roots ->  adapters + application + domain
 | Layer | Owns | Home |
 |---|---|---|
 | Domain | Pure rules and types: status contract, transition graph, actor matrix, claim and move policy, validation, key parsing, feature status graph, spec graph, domain errors, shared record types | `crates/curved-domain` (`status.rs`, `transition.rs`, `actors.rs`, `claim.rs`, `move_policy.rs`, `validation.rs`, `keys.rs`, `features.rs`, `spec.rs`, `error.rs`, `types.rs`) |
-| Application | Use cases, object-safe ports, transaction boundaries, authorization sequencing, error translation policy, the issue read model, the `EventHub` port | `crates/curved-application` (`ports.rs`, `read_model.rs`, `error.rs`, `use_cases/`: `projects.rs`, `issues.rs`, `features.rs`, `agents.rs`, `queue.rs`, `blocking.rs`, `comments.rs`, `labels.rs`, `relations.rs`, `github.rs`, `sessions.rs`, `passkeys.rs`) |
-| Outbound adapters | Implement ports: Postgres repositories and the transaction store, the LISTEN event hub, the token codec, constant-time comparison, the GitHub signature check, the WebAuthn engine | `crates/curved-postgres` (`db.rs`, `bind.rs`, `event_hub.rs`, `migrate.rs`, `repositories/`), `crates/curved-crypto` (`token_codec.rs`, `constant_time.rs`), `crates/curved-github` (`signature.rs`), `crates/curved-webauthn` |
+| Application | Use cases, object-safe ports, transaction boundaries, authorization sequencing, the shared actor/auth context, error translation policy, the issue read model, the `EventHub` port | `crates/curved-application` (`auth.rs`, `ports.rs`, `read_model.rs`, `error.rs`, `use_cases/`: `projects.rs`, `issues.rs`, `features.rs`, `agents.rs`, `queue.rs`, `blocking.rs`, `comments.rs`, `labels.rs`, `relations.rs`, `github.rs`, `sessions.rs`, `passkeys.rs`) |
+| Outbound adapters | Implement ports: Postgres repositories and the transaction store, the LISTEN event hub, the token codec, constant-time comparison, credential resolution, the GitHub signature check, the WebAuthn engine | `crates/curved-postgres` (`db.rs`, `bind.rs`, `event_hub.rs`, `migrate.rs`, `repositories/`), `crates/curved-crypto` (`token_codec.rs`, `constant_time.rs`, `credentials.rs`), `crates/curved-github` (`signature.rs`), `crates/curved-webauthn` |
 | Inbound adapters | Translate external formats: the axum router, cookies and auth, error response mapping, the webhook route, the SSE handler, the embedded SPA, MCP tool schemas and results over stdio or streamable HTTP, CLI argv/help/output and its local/remote data backend | `crates/curved-http` (`app.rs`, `auth.rs`, `body.rs`, `error.rs`, `webhook.rs`, `sse.rs`, `spa.rs`, `routes/`), `crates/curved-mcp` (`server.rs`, `handlers.rs`, `transport.rs`, `http.rs`, `validate.rs`, `specs.rs`), `crates/curved-cli` (`backend.rs`, `api.rs`, `commands/`, `help.rs`, `output.rs`, `error.rs`) |
 | Composition roots | Read environment, create the pool and the event hub, construct adapters, wire ports into use cases, own shutdown | `crates/curved-composition` (`config.rs`, `serve.rs`, `mcp.rs`, `cli.rs`, `migrate.rs`, `hmac.rs`, `healthcheck.rs`, `version.rs`); `crates/curved/src/main.rs` dispatches the subcommands |
 
@@ -37,8 +37,8 @@ Workspace layout:
 crates/
   curved-domain/          status  transition  actors  claim  move_policy
                           validation  keys  features  spec  error  types
-  curved-application/     ports  read_model  error  use_cases/*
-  curved-crypto/          token_codec  constant_time
+  curved-application/     auth  ports  read_model  error  use_cases/*
+  curved-crypto/          token_codec  constant_time  credentials
   curved-github/          signature
   curved-webauthn/        engine (Ed25519, ES256, RS256, ML-DSA-44)
   curved-postgres/        db  bind  event_hub  migrate  repositories/*
@@ -58,9 +58,11 @@ Adjacent transfers are disambiguated explicitly:
   handler, the SSE handler, and the SPA handler directly; that is the only
   sanctioned inbound-adapter-to-adapter direction. No other adapter imports a
   peer adapter. It mounts an injected streamable HTTP service at exact `/mcp`
-  through `create_app_with_mcp`, guarded by the agent-bearer check
-  (`auth::resolve_agent_bearer`), before the SPA fallback; `curved-http` never
-  imports `curved-mcp`. The composition root builds `curved_mcp::http_service`
+  through `create_app_with_mcp`, guarded by the human-UI-or-agent bearer check
+  (`auth::resolve_mcp_bearer`), which attaches the shared `AuthContext` to the
+  request extensions before forwarding, before the SPA fallback; `curved-http`
+  never imports `curved-mcp`. The composition root builds
+  `curved_mcp::http_service`
   and injects it. `POST /api/issues/:key/review` lives in
   `crates/curved-http/src/routes/issues.rs` as the agent-only
   `submit_for_review` route, separate from the generic transition route.
@@ -398,18 +400,19 @@ The matrix is one-way:
 | `curved-github` | `curved-domain`, `curved-crypto` |
 | `curved-postgres` | `curved-application`, `curved-domain` |
 | `curved-http` | `curved-application`, `curved-domain`, `curved-crypto`, `curved-github` |
-| `curved-mcp` | `curved-application`, `curved-domain` |
+| `curved-mcp` | `curved-application`, `curved-crypto`, `curved-domain` |
 | `curved-cli` | `curved-application`, `curved-domain` |
 | `curved-composition` | every inward crate |
 | `curved` | `curved-composition`, `curved-testing` |
 | `curved-testing` | `curved-domain`, `curved-application`, `curved-crypto`, `curved-postgres` |
 | `xtask` | `curved-domain` |
 
-The new delivery adapters do not add internal edges: `curved-http` still does
-not import `curved-mcp` (it receives a generic service at `/mcp`), `curved-mcp`
-uses axum/rmcp/tower without importing `curved-http`, and `curved-cli` adds the
-external `reqwest` dependency while keeping its internal edges to
-`curved-application` and `curved-domain`.
+The delivery adapters keep their edges inbound: `curved-http` still does not
+import `curved-mcp` (it receives a generic service at `/mcp`), `curved-mcp`
+uses axum/rmcp/tower and `curved-crypto` for credential resolution without
+importing `curved-http`, and `curved-cli` adds the external `reqwest`
+dependency while keeping its internal edges to `curved-application` and
+`curved-domain`.
 
 External crates are allowlisted per member in the same table. The check also
 requires every expected member to be present. Failing fixture workspaces under

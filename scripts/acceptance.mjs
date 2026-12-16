@@ -71,6 +71,18 @@ const EXPECTED_MCP_TOOLS = [
   "release_claim",
   "remove_relation",
   "submit_for_review",
+  "create_project",
+  "delete_project",
+  "get_me",
+  "get_project",
+  "list_issues",
+  "list_projects",
+  "move_feature",
+  "move_issue",
+  "set_issue_labels",
+  "unblock_issue",
+  "update_issue",
+  "update_project",
 ];
 const SERVER_READY_TIMEOUT_MS = 20_000;
 const HTTP_REQUEST_TIMEOUT_MS = 15_000;
@@ -1598,6 +1610,7 @@ async function mcpLeg(databaseUrl, alphaToken) {
         ...process.env,
         DATABASE_URL: databaseUrl,
         CURVED_AGENT_TOKEN: alphaToken,
+        CURVED_UI_TOKEN: "",
       },
       stdio: ["pipe", "pipe", "pipe"],
     }),
@@ -1728,6 +1741,11 @@ async function mcpLeg(databaseUrl, alphaToken) {
   const names = tools.map((tool) => tool?.name);
   assert(
     leg,
+    names.length === EXPECTED_MCP_TOOLS.length,
+    `tools/list returned ${names.length} tools, expected ${EXPECTED_MCP_TOOLS.length}`,
+  );
+  assert(
+    leg,
     JSON.stringify(names.slice().sort()) === JSON.stringify(EXPECTED_MCP_TOOLS.slice().sort()),
     `tools/list names were ${JSON.stringify(names)}`,
   );
@@ -1821,8 +1839,8 @@ async function mcpLeg(databaseUrl, alphaToken) {
   );
 
   // CRV-15: an agent extends and reads a project's plan without touching its
-  // issues. No move tool exists, so the tool list assertion stays the only
-  // move authority the MCP surface could offer.
+  // issues. Human-only move_feature is advertised by tools/list but rejects an
+  // agent credential.
   const mcpFeature = toolPayload(
     await callTool(6, "create_feature", {
       project: mcpProject,
@@ -1960,6 +1978,31 @@ async function mcpLeg(databaseUrl, alphaToken) {
       mcpRemovalBody?.blocked === mcpChild.key &&
       mcpRemovalBody?.agent === mcpAgent,
     `remove_relation event body was ${JSON.stringify(truncate(JSON.stringify(mcpRemovalBody)))}`,
+  );
+
+  // The stdio surface now shares its tools with the human operator, but this
+  // leg holds only the agent token: get_me names alpha and human-only
+  // move_feature is denied with the actor error.
+  const mcpMe = toolPayload(
+    await callTool(14, "get_me", {}),
+    "get_me",
+  );
+  assert(
+    leg,
+    mcpMe?.actor?.type === "agent" && mcpMe?.actor?.name === mcpAgent,
+    `get_me returned ${JSON.stringify(truncate(JSON.stringify(mcpMe)))}`,
+  );
+  const mcpMoveForbidden = await callTool(15, "move_feature", {
+    project: mcpProject,
+    number: 1,
+    status: "in_progress",
+  });
+  const mcpMoveForbiddenText = mcpMoveForbidden?.result?.content?.[0]?.text;
+  assert(
+    leg,
+    mcpMoveForbidden?.result?.isError === true &&
+      mcpMoveForbiddenText === "forbidden_transition: this action is restricted to humans",
+    `move_feature as agent returned ${JSON.stringify(truncate(JSON.stringify(mcpMoveForbidden)))}`,
   );
 
   child.stdin.end();

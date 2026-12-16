@@ -46,8 +46,15 @@ pub trait CliBackend {
     fn list_projects(
         &self,
         options: Option<ListProjectsOptions>,
+        actor: Option<&str>,
+        agent: Option<&str>,
     ) -> CliResult<Vec<ProjectWithProgress>>;
-    fn get_project(&self, key: &str) -> CliResult<ProjectWithProgress>;
+    fn get_project(
+        &self,
+        key: &str,
+        actor: Option<&str>,
+        agent: Option<&str>,
+    ) -> CliResult<ProjectWithProgress>;
     fn update_project(&self, input: UpdateProjectInput) -> CliResult<ProjectWithProgress>;
     fn delete_project(&self, input: DeleteProjectInput) -> CliResult<DeletedProject>;
 
@@ -76,7 +83,12 @@ pub trait CliBackend {
     fn remove_relation(&self, input: RemoveRelationInput) -> CliResult<Issue>;
 
     fn create_feature(&self, input: CreateFeatureInput) -> CliResult<Feature>;
-    fn list_features(&self, input: ListFeaturesInput) -> CliResult<Vec<Feature>>;
+    fn list_features(
+        &self,
+        input: ListFeaturesInput,
+        actor: Option<&str>,
+        agent: Option<&str>,
+    ) -> CliResult<Vec<Feature>>;
     fn move_feature(&self, input: MoveFeatureInput) -> CliResult<Feature>;
 
     fn list_ready(
@@ -133,6 +145,8 @@ impl CliBackend for LocalBackend<'_> {
     fn list_projects(
         &self,
         options: Option<ListProjectsOptions>,
+        _actor: Option<&str>,
+        _agent: Option<&str>,
     ) -> CliResult<Vec<ProjectWithProgress>> {
         let store = self.ports.reader();
         Ok(self
@@ -140,7 +154,12 @@ impl CliBackend for LocalBackend<'_> {
             .block_on(list_projects(store.as_ref(), options))?)
     }
 
-    fn get_project(&self, key: &str) -> CliResult<ProjectWithProgress> {
+    fn get_project(
+        &self,
+        key: &str,
+        _actor: Option<&str>,
+        _agent: Option<&str>,
+    ) -> CliResult<ProjectWithProgress> {
         let store = self.ports.reader();
         Ok(self.runtime.block_on(get_project(store.as_ref(), key))?)
     }
@@ -224,7 +243,12 @@ impl CliBackend for LocalBackend<'_> {
         Ok(self.runtime.block_on(create_feature(self.ports, input))?)
     }
 
-    fn list_features(&self, input: ListFeaturesInput) -> CliResult<Vec<Feature>> {
+    fn list_features(
+        &self,
+        input: ListFeaturesInput,
+        _actor: Option<&str>,
+        _agent: Option<&str>,
+    ) -> CliResult<Vec<Feature>> {
         let store = self.ports.reader();
         Ok(self
             .runtime
