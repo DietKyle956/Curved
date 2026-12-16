@@ -184,12 +184,12 @@ fn rule_for(crate_name: &str) -> Option<Rule> {
         },
         "curved-mcp" => Rule {
             internal: &["curved-application", "curved-domain"],
-            external: &["rmcp", "serde", "serde_json", "tokio", "tracing"],
+            external: &["axum", "rmcp", "serde", "serde_json", "tokio", "tokio-util", "tower", "tracing"],
             dev_external: &[],
         },
         "curved-cli" => Rule {
             internal: &["curved-application", "curved-domain"],
-            external: &["clap", "serde", "serde_json", "tokio"],
+            external: &["clap", "reqwest", "serde", "serde_json", "tokio"],
             dev_external: &[],
         },
         "curved-composition" => Rule {
@@ -204,7 +204,7 @@ fn rule_for(crate_name: &str) -> Option<Rule> {
                 "curved-mcp",
                 "curved-cli",
             ],
-            external: &["dotenvy", "tokio", "tracing-subscriber", "thiserror"],
+            external: &["dotenvy", "tokio", "tokio-util", "tracing-subscriber", "thiserror"],
             dev_external: &[],
         },
         "curved-testing" => Rule {
