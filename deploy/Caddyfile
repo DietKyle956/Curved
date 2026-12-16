@@ -6,8 +6,9 @@
 # the public name instead; compose maps an empty value to "internal".
 #
 # HSTS is sent only when CURVED_HSTS_MAX_AGE is set to a number of seconds.
-# Server-sent events are proxied unbuffered from routes.caddy, which owns the
-# route table. Caddy's automatic HTTPS redirects port 80 to this HTTPS site.
+# Server-sent events and the streamable HTTP MCP endpoint are proxied unbuffered
+# from routes.caddy, which owns the route table. Caddy's automatic HTTPS
+# redirects port 80 to this HTTPS site.
 #
 # The route table lives in routes.caddy: the snippet is the only place that
 # maps paths to an upstream, so a routing change is a snippet edit plus
@@ -18,8 +19,9 @@
 	@hsts expression {env.CURVED_HSTS_MAX_AGE} != ""
 	header @hsts Strict-Transport-Security "max-age={env.CURVED_HSTS_MAX_AGE}"
 
-	# An encoder can buffer small SSE frames, so skip compression there.
-	@compression not path /api/events
+	# An encoder can buffer small SSE frames, so skip compression there and on
+	# the MCP streamable HTTP responses.
+	@compression not path /api/events /mcp
 	encode @compression zstd gzip
 
 	import routes.caddy

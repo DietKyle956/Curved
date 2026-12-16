@@ -5,7 +5,7 @@
 //! The module owns one subcommand, so it exposes exactly one entry point:
 //!
 //! ```text
-//! pub fn run(rest, json, deps, runtime) -> CliResult<()>
+//! pub fn run(rest, json, deps) -> CliResult<()>
 //! ```
 //!
 //! Arguments are `<KEY> <status>` plus the value options `--body <value>`,
@@ -14,7 +14,7 @@
 //! `CURVED_AGENT_TOKEN`. Edge legality, actor authority, the claim fence, and
 //! the optional `--body` status event all belong to the application use case.
 
-use curved_application::use_cases::issues::{MoveIssueInput, move_issue};
+use curved_application::use_cases::issues::MoveIssueInput;
 
 use crate::deps::CliDeps;
 use crate::error::{CliError, CliResult};
@@ -66,12 +66,7 @@ fn parse_issue_move_args(rest: &[String]) -> CliResult<(Vec<String>, IssueMoveFl
 /// status is passed through raw: the use case validates it, enforces the legal
 /// edge graph for the actor, applies claim side effects, and appends the
 /// optional `--body` event.
-pub fn run(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+pub fn run(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_issue_move_args(rest)?;
     let [key, status, extra @ ..] = positionals.as_slice() else {
         return Err(CliError::Usage(
@@ -90,7 +85,7 @@ pub fn run(
         agent: flags.agent,
         body: flags.body,
     };
-    let issue = runtime.block_on(move_issue(deps.ports, input))?;
+    let issue = deps.backend.move_issue(input)?;
     if json {
         output::print_json(&issue)?;
     } else {

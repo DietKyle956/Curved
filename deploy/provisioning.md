@@ -103,9 +103,10 @@ Caddy terminates TLS with a Let's Encrypt certificate for the public name and
 redirects every HTTP request on port 80 to HTTPS with a `308`. When
 `CURVED_HSTS_MAX_AGE` is set, every HTTPS response carries
 `Strict-Transport-Security: max-age=<value>`; the reference host uses
-`31536000`. Server-sent events on `/api/events` are proxied unbuffered and
-excluded from compression, so `issues_changed` frames reach the browser as soon
-as a write lands. A localhost deployment leaves `ACME_EMAIL` empty, which keeps
+`31536000`. Server-sent events on `/api/events` and streamable HTTP MCP
+responses on `/mcp` are proxied unbuffered and excluded from compression, so
+`issues_changed` frames and MCP streams reach clients as soon as they are
+written. A localhost deployment leaves `ACME_EMAIL` empty, which keeps
 Caddy's internal CA and sends no HSTS header.
 
 | Resource | Specification | Always Free accounting |
@@ -2515,6 +2516,14 @@ This file holds secrets: keep it out of the repository, mode 600, or let the
 agent runtime inject the two environment variables instead. The checkout must
 be the promoted `main` commit, the sha in `/srv/curved/release-state`; when it
 is not, preflight already printed the exact `git checkout` recovery.
+
+Tunnelling is optional when the harness uses the HTTPS edge: point streamable
+HTTP MCP at `https://<domain>/mcp` with `Authorization: Bearer <CURVED_AGENT_TOKEN>`,
+or set `CURVED_API_URL=https://<domain>/api` for the API-backed CLI with
+`CURVED_UI_TOKEN` for human commands and `CURVED_AGENT_TOKEN` for agent
+commands. Both paths still need a local `curved` binary only for the CLI
+process itself; MCP over HTTP needs no local binary, database connection, or
+SSH tunnel. See [Clients](../docs/clients.md) and [CLI](../docs/cli.md).
 
 ### 19.3 Claim-fence proof
 

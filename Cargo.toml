@@ -34,7 +34,7 @@ thiserror = "2"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-rmcp = { version = "=3.12.1", default-features = false, features = ["server"] }
+rmcp = { version = "=3.12.1", default-features = false, features = ["server", "transport-streamable-http-server"] }
 sha2 = "0.10"
 hmac = "0.12"
 subtle = "2.6"
@@ -54,7 +54,7 @@ percent-encoding = "2.3"
 insta = "1"
 assert_cmd = "2"
 predicates = "3"
-reqwest = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 tempfile = "3"
 cargo_metadata = "0.20"
 

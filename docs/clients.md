@@ -51,11 +51,18 @@ work unchanged.
 ## CLI
 
 `curved` is the Rust binary at `target/release/curved` from a checkout, or on
-`PATH` when installed, and it talks to Postgres directly. It also carries the
-reserved `serve`, `migrate`, `mcp`, `healthcheck`, `version`, and `hmac`
-subcommands. Commands run as the human actor unless noted, agent commands read
-`CURVED_AGENT_TOKEN` and never fall back to the human actor, and `--json` prints
-machine-readable output. The full flag reference is [CLI](cli.md).
+`PATH` when installed. By default it talks to Postgres directly (local mode,
+using `DATABASE_URL`). Setting a non-empty `CURVED_API_URL` selects the
+API-backed remote mode, which talks to the HTTP API instead and never opens
+Postgres: human commands authenticate with `CURVED_UI_TOKEN`, while agent
+commands and `--as-agent` authenticate with `CURVED_AGENT_TOKEN`. With a
+reachable API, remote mode needs no local database or SSH tunnel; only the
+`curved` binary and a token. Local mode is unchanged when `CURVED_API_URL` is
+unset or empty. It also carries the reserved `serve`, `migrate`, `mcp`,
+`healthcheck`, `version`, and `hmac` subcommands. Commands run as the human
+actor unless noted, agent commands read `CURVED_AGENT_TOKEN` and never fall back
+to the human actor, and `--json` prints machine-readable output. The full flag
+reference and remote-mode token rules are in [CLI](cli.md).
 
 The CLI covers the writes and planning operations that are not MCP tools:
 
@@ -76,9 +83,14 @@ Human-only writes arrive through `project`, `issue edit`, `issue label`,
 the agent behind `CURVED_AGENT_TOKEN`. The
 [capability matrix](capability-matrix.md) marks each command's actor lane.
 
-## MCP server (stdio)
+## MCP server
 
-The MCP server speaks JSON-RPC over stdio. It never runs SQL itself.
+The MCP server speaks JSON-RPC over stdio or MCP streamable HTTP and serves the
+same twelve tools over either transport. It never runs SQL itself.
+
+### MCP over stdio
+
+`curved mcp` serves the twelve tools over stdio.
 
 Prerequisites:
 
@@ -134,13 +146,57 @@ Start `deploy/agent-tunnel.sh` first, so `127.0.0.1:55433` answers:
 }
 ```
 
-`curved mcp` is the only MCP entry point; the binary talks to Postgres directly,
-and there is no Node adapter to configure. `deploy/agent-preflight.sh` proves a
-checkout at the deployed `main` commit matches both `/srv/curved/release-state`
-and the sha embedded in the running container's `curved version` before the
-tools run; a `working` or feature-branch checkout can be ahead of the deployed
-release, so run preflight from the promoted commit or pass `--checkout`, and
-`deploy/provisioning.md` section 19 has the full sequence.
+In stdio mode `curved mcp` talks to Postgres directly; there is no Node adapter
+to configure. `deploy/agent-preflight.sh` proves a checkout at the deployed
+`main` commit matches both `/srv/curved/release-state` and the sha embedded in
+the running container's `curved version` before the tools run; a `working` or
+feature-branch checkout can be ahead of the deployed release, so run preflight
+from the promoted commit or pass `--checkout`, and `deploy/provisioning.md`
+section 19 has the full sequence.
+
+### MCP over streamable HTTP
+
+`curved serve` mounts the same twelve-tool MCP server over MCP streamable HTTP
+at the exact path `/mcp` (`POST`, `GET`, and `DELETE`). A remote harness needs
+no local `curved` binary, Postgres database, or SSH tunnel: it needs only the
+reachable server URL and an agent token.
+
+- Endpoint: `https://<host>/mcp`.
+- Authentication: `Authorization: Bearer crv_...` with an agent token on every
+  request. This endpoint accepts agent bearers only: a missing header fails
+  with `not_authenticated` (401), a UI token is rejected with
+  `forbidden_transition` (403), and an unknown token is rejected. Each request's
+  bearer determines the agent identity; session cookies are not accepted.
+- Transport: send `Accept: application/json, text/event-stream`. `POST`
+  responses use `text/event-stream`, and the session id travels in the
+  `Mcp-Session-Id` header.
+- Host allowlist: the server accepts requests whose `Host` matches loopback
+  (`localhost`, `127.0.0.1`, `::1`), the hosts of the configured WebAuthn
+  origins (`CURVED_WEBAUTHN_ORIGINS`, `CURVED_DOMAIN`, or the local defaults),
+  and `CURVED_WEBAUTHN_RP_ID` when set.
+
+Agents are still minted with `curved agent add <name>`, which is local-only and
+runs against the database with `CURVED_API_URL` unset; the token is shown once
+and only its hash is stored.
+
+Generic streamable HTTP MCP config shape (adjust the keys to your harness):
+
+```json
+{
+  "mcpServers": {
+    "curved": {
+      "url": "https://<host>/mcp",
+      "headers": {
+        "Authorization": "Bearer crv_...",
+        "Accept": "application/json, text/event-stream"
+      }
+    }
+  }
+}
+```
+
+`curved mcp` remains the stdio entry point; streamable HTTP clients connect
+directly to `/mcp` on `curved serve`.
 
 Tools:
 
@@ -207,7 +263,7 @@ npx skills add DietKyle956/Curved --all
 ```
 
 Or copy `skills/<name>` into your agent's skill directory, for example
-`~/.omp/agent/skills/` or `.claude/skills/`. The skills are generic: they read
-`DATABASE_URL` and `CURVED_AGENT_TOKEN` for the CLI and MCP, or
+`~/.omp/agent/skills/` or `.claude/skills/`. The skills are generic: they use
+`DATABASE_URL` and `CURVED_AGENT_TOKEN` for the local CLI and MCP, or
 `CURVED_BASE_URL` and `CURVED_AGENT_TOKEN` for HTTP. They contain no hostnames,
 tokens, or local paths.

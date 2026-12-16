@@ -6,17 +6,20 @@ description: >-
   add/list/move, issue add/list/show/edit/label/comment/move/block/unblock,
   relate/unrelate, agent add, ready, claim, review, release, and git-branch,
   including --json
-  output and the DATABASE_URL and CURVED_AGENT_TOKEN setup. For the agent work
-  loop and MCP tools use curved-agent; for HTTP use curved-api.
+  output and the DATABASE_URL, CURVED_API_URL, CURVED_UI_TOKEN, and
+  CURVED_AGENT_TOKEN setup. For the agent work loop and MCP tools use
+  curved-agent; for HTTP use curved-api.
 metadata:
   source: https://github.com/DietKyle956/Curved
 ---
 
 # Curved CLI
 
-The CLI enforces the same rules as MCP and HTTP and talks to Postgres directly,
-not over HTTP. It never runs SQL itself. For the agent work loop and MCP tools
-use `curved-agent`; for HTTP use `curved-api`; the capability matrix at
+The CLI enforces the same rules as MCP and HTTP. By default it talks to
+Postgres directly; setting a non-empty `CURVED_API_URL` switches every
+data-backed command to the HTTP API instead and never opens Postgres. It never
+runs SQL itself. For the agent work loop and MCP tools use `curved-agent`; for
+direct HTTP use `curved-api`; the capability matrix at
 https://github.com/DietKyle956/Curved/blob/main/docs/capability-matrix.md maps
 each capability to its surface.
 
@@ -82,6 +85,15 @@ each capability to its surface.
   database must be reachable from the machine running the CLI: local Compose
   (`npm run db`) or an operator-provided route. Never assume a public Postgres
   port.
+- Remote mode: set `CURVED_API_URL` to the API base (`https://<curved-host>` or
+  `https://<curved-host>/api`; `/api` is appended when missing). No database
+  connection or SSH tunnel is needed. Human commands use
+  `CURVED_UI_TOKEN`; agent commands and `--as-agent` use
+  `CURVED_AGENT_TOKEN`. Explicit `--actor agent --agent <name>` requires the
+  agent token to match that name, and `git`/`system` actors cannot authenticate
+  over HTTP. `agent add` is local-only in remote mode; `migrate` stays local.
+  A missing UI token exits 1 with `not_authenticated: no UI token: set
+  CURVED_UI_TOKEN to use human commands with CURVED_API_URL`.
 - `ready`, `claim`, `review`, `release`, `issue block`, `feature add
   --as-agent`, `issue add`/`issue list`/`issue show` with `--as-agent`, and
   `issue relate`/`issue unrelate` with `--as-agent` need `CURVED_AGENT_TOKEN`
@@ -284,9 +296,9 @@ The binary also carries six reserved words:
 - `migrate` applies pending migrations, prints the comma-joined versions once or
   `already up to date`, and reads `DATABASE_URL`; `--json` prints the version
   array instead.
-- `serve` runs the HTTP server on `PORT` (default 4747) and requires
-  `CURVED_UI_TOKEN`; it reads `DATABASE_URL` and never migrates, so run
-  `curved migrate` first.
+- `serve` runs the HTTP server on `PORT` (default 4747), including the
+  streamable HTTP MCP endpoint at `/mcp`, and requires `CURVED_UI_TOKEN`; it
+  reads `DATABASE_URL` and never migrates, so run `curved migrate` first.
 - `mcp` serves the MCP tools over JSON-RPC stdio; it reads `DATABASE_URL` and
   `CURVED_AGENT_TOKEN` and exits 0 on stdin EOF or a signal.
 - `healthcheck` pings Postgres through `DATABASE_URL` and connects to the local

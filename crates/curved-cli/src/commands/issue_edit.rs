@@ -3,11 +3,11 @@
 //! the retired TypeScript CLI.
 //!
 //! Entry point: [`run`] with signature
-//! `run(rest, json, deps, runtime) -> CliResult<()>`. The orchestrator dispatches
+//! `run(rest, json, deps) -> CliResult<()>`. The orchestrator dispatches
 //! every `issue edit` invocation here; the subcommand is fixed, so no
 //! subcommand argument is needed.
 
-use curved_application::use_cases::issues::{UpdateIssueInput, update_issue};
+use curved_application::use_cases::issues::UpdateIssueInput;
 
 use crate::commands::projects::{I64_UPPER, JsNumber, js_number, js_number_display};
 use crate::deps::CliDeps;
@@ -105,12 +105,7 @@ fn issue_feature(raw: &str) -> CliResult<Option<i64>> {
 
 /// Edits one issue's mutable fields. The service enforces that edits are human
 /// only and that at least one field is supplied.
-pub fn run(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+pub fn run(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_issue_edit_args(rest)?;
     let Some((key, extra)) = positionals.split_first() else {
         return Err(CliError::Usage("issue edit requires <KEY>".to_string()));
@@ -138,7 +133,7 @@ pub fn run(
         actor: flags.actor,
         agent: flags.agent,
     };
-    let issue = runtime.block_on(update_issue(deps.ports, input))?;
+    let issue = deps.backend.update_issue(input)?;
     if json {
         output::print_json(&issue)?;
     } else {

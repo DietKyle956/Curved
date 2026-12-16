@@ -2,11 +2,7 @@
 //! the sibling `issue_*` modules. Ported from `runIssueCommand` and its
 //! helpers in the retired TypeScript CLI.
 
-use curved_application::use_cases::agents::authenticate_agent;
-use curved_application::use_cases::issues::{
-    CreateIssueInput, IssueTimeline, ListIssuesOptions, create_issue, get_issue_timeline,
-    list_issues,
-};
+use curved_application::use_cases::issues::{CreateIssueInput, IssueTimeline, ListIssuesOptions};
 use curved_domain::{Issue, IssueEvent, IssueRef};
 
 use crate::commands::projects::{JsNumber, js_number, js_number_display};
@@ -254,22 +250,21 @@ pub fn run(
     rest: &[String],
     json: bool,
     deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
 ) -> CliResult<()> {
     match subcommand {
-        Some("add") => run_add(rest, json, deps, runtime),
-        Some("edit") => crate::commands::issue_edit::run(rest, json, deps, runtime),
-        Some("list") => run_list(rest, json, deps, runtime),
-        Some("label") => crate::commands::issue_label::run(rest, json, deps, runtime),
-        Some("comment") => crate::commands::issue_comment::run(rest, json, deps, runtime),
-        Some("block") => crate::commands::issue_block::run_block(rest, json, deps, runtime),
-        Some("unblock") => crate::commands::issue_block::run_unblock(rest, json, deps, runtime),
-        Some("relate") => crate::commands::issue_relate::run_relate(rest, json, deps, runtime),
-        Some("unrelate") => crate::commands::issue_relate::run_unrelate(rest, json, deps, runtime),
-        Some("spec") => crate::commands::issue_spec::run_spec(rest, json, deps, runtime),
-        Some("unspec") => crate::commands::issue_spec::run_unspec(rest, json, deps, runtime),
-        Some("show") => run_show(rest, json, deps, runtime),
-        Some("move") => crate::commands::issue_move::run(rest, json, deps, runtime),
+        Some("add") => run_add(rest, json, deps),
+        Some("edit") => crate::commands::issue_edit::run(rest, json, deps),
+        Some("list") => run_list(rest, json, deps),
+        Some("label") => crate::commands::issue_label::run(rest, json, deps),
+        Some("comment") => crate::commands::issue_comment::run(rest, json, deps),
+        Some("block") => crate::commands::issue_block::run_block(rest, json, deps),
+        Some("unblock") => crate::commands::issue_block::run_unblock(rest, json, deps),
+        Some("relate") => crate::commands::issue_relate::run_relate(rest, json, deps),
+        Some("unrelate") => crate::commands::issue_relate::run_unrelate(rest, json, deps),
+        Some("spec") => crate::commands::issue_spec::run_spec(rest, json, deps),
+        Some("unspec") => crate::commands::issue_spec::run_unspec(rest, json, deps),
+        Some("show") => run_show(rest, json, deps),
+        Some("move") => crate::commands::issue_move::run(rest, json, deps),
         Some(other) => Err(CliError::Usage(format!(
             "unknown issue subcommand \"{other}\""
         ))),
@@ -279,12 +274,7 @@ pub fn run(
     }
 }
 
-fn run_add(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+fn run_add(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_issue_add_args(rest)?;
     let Some((project, words)) = positionals.split_first() else {
         return Err(CliError::Usage(
@@ -300,9 +290,8 @@ fn run_add(
     // Node authenticate first inside `withAgent`, then validates in
     // `createIssue`, so a missing token wins over a bad priority.
     if flags.as_agent {
-        let token = deps.require_agent_token()?;
-        let store = deps.ports.reader();
-        runtime.block_on(authenticate_agent(store.as_ref(), token))?;
+        deps.require_agent_token()?;
+        deps.backend.authenticate_agent()?;
     }
     let priority = match flags.priority.as_deref() {
         Some(raw) => Some(issue_priority(raw)?),
@@ -328,7 +317,7 @@ fn run_add(
         feature,
         actor,
     };
-    let issue = runtime.block_on(create_issue(deps.ports, input))?;
+    let issue = deps.backend.create_issue(input)?;
     if json {
         output::print_json(&issue)?;
     } else {
@@ -337,12 +326,7 @@ fn run_add(
     Ok(())
 }
 
-fn run_list(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+fn run_list(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_issue_list_args(rest)?;
     let mut positionals = positionals.into_iter();
     let project = positionals.next();
@@ -359,20 +343,13 @@ fn run_list(
         return Err(CliError::Usage("--feature requires a project".to_string()));
     }
     let agent_name = if flags.as_agent {
-        let token = deps.require_agent_token()?;
-        let store = deps.ports.reader();
-        Some(
-            runtime
-                .block_on(authenticate_agent(store.as_ref(), token))?
-                .name,
-        )
+        deps.require_agent_token()?;
+        Some(deps.backend.authenticate_agent()?)
     } else {
         None
     };
     let actor = if flags.as_agent { Some("agent") } else { None };
-    let store = deps.ports.reader();
-    let issues = runtime.block_on(list_issues(
-        store.as_ref(),
+    let issues = deps.backend.list_issues(
         Some(ListIssuesOptions {
             project,
             status: flags.status,
@@ -380,7 +357,7 @@ fn run_list(
         }),
         actor,
         agent_name.as_deref(),
-    ))?;
+    )?;
     if json {
         output::print_json(&issues)?;
     } else {
@@ -393,12 +370,7 @@ fn run_list(
     Ok(())
 }
 
-fn run_show(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+fn run_show(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_issue_show_args(rest)?;
     let Some((key, extra)) = positionals.split_first() else {
         return Err(CliError::Usage("issue show requires <KEY>".to_string()));
@@ -409,24 +381,15 @@ fn run_show(
         ));
     }
     let agent_name = if flags.as_agent {
-        let token = deps.require_agent_token()?;
-        let store = deps.ports.reader();
-        Some(
-            runtime
-                .block_on(authenticate_agent(store.as_ref(), token))?
-                .name,
-        )
+        deps.require_agent_token()?;
+        Some(deps.backend.authenticate_agent()?)
     } else {
         None
     };
     let actor = if flags.as_agent { Some("agent") } else { None };
-    let store = deps.ports.reader();
-    let timeline = runtime.block_on(get_issue_timeline(
-        store.as_ref(),
-        key,
-        actor,
-        agent_name.as_deref(),
-    ))?;
+    let timeline = deps
+        .backend
+        .get_issue_timeline(key, actor, agent_name.as_deref())?;
     if json {
         output::print_json(&IssueShowJson {
             issue: timeline.issue,

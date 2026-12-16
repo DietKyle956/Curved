@@ -70,12 +70,19 @@ rows.
 
 ## Connect
 
-The agent path is MCP over stdio. It needs direct Postgres access
-(`DATABASE_URL`) and `CURVED_AGENT_TOKEN`. Ask the operator for both values;
-the token is minted once with `curved agent add <name>` and only its SHA-256 is
-stored.
+MCP is available over streamable HTTP (remote, no direct Postgres access) or
+stdio (local, direct Postgres access). Both authenticate as the agent behind
+`CURVED_AGENT_TOKEN`; the token is minted once with `curved agent add <name>`
+and only its SHA-256 is stored.
 
-MCP client config, with placeholders:
+For a remote harness, connect to `https://<curved-host>/mcp` with
+`Authorization: Bearer <CURVED_AGENT_TOKEN>` over streamable HTTP
+(`Accept: application/json, text/event-stream`; sessions use
+`Mcp-Session-Id`). This needs no local `curved` binary, `DATABASE_URL`, or SSH
+tunnel. UI tokens are rejected on `/mcp`; only an agent bearer is accepted.
+
+For MCP over stdio, the server needs direct Postgres access (`DATABASE_URL`)
+and `CURVED_AGENT_TOKEN`. MCP client config, with placeholders:
 
 ```json
 {
@@ -92,15 +99,31 @@ MCP client config, with placeholders:
 }
 ```
 
-The file holds secrets: keep it mode 600 or let the runtime inject both
-variables. The server is `curved mcp`, the Rust binary's stdio subcommand
-(`target/release/curved mcp` in a checkout, or the installed `curved` on
-`PATH`); it talks to Postgres directly. `curved mcp` is the only MCP entry
-point; there is no Node adapter. stdout belongs to JSON-RPC; logs go to
-stderr.
+A remote harness config uses a URL instead:
 
-If only HTTP is reachable, use the `curved-api` skill. If only a shell is
-reachable, use `curved-cli`; there, `curved issue add --as-agent`,
+```json
+{
+  "mcpServers": {
+    "curved": {
+      "url": "https://<curved-host>/mcp",
+      "headers": {
+        "Authorization": "Bearer crv_..."
+      }
+    }
+  }
+}
+```
+
+The config holds secrets: keep it mode 600 or let the runtime inject the token.
+The stdio server is `curved mcp`, the Rust binary's stdio subcommand
+(`target/release/curved mcp` in a checkout, or the installed `curved` on
+`PATH`); it talks to Postgres directly. `curved serve` mounts the same twelve
+tools at exact `/mcp` for streamable HTTP. There is no Node adapter. stdout
+belongs to JSON-RPC; logs go to stderr.
+
+Direct HTTP calls without MCP are covered by `curved-api`. If a shell is
+reachable, use `curved-cli` (its API-backed mode also needs only
+`CURVED_API_URL` and a bearer token); there, `curved issue add --as-agent`,
 `curved issue list --as-agent`, and `curved issue show --as-agent` attribute
 the create to actor `agent` and make caller-relative data such as
 `allowedTransitions` agent-relative, matching what the MCP tools see.

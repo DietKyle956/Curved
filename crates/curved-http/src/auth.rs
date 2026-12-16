@@ -117,6 +117,23 @@ pub async fn resolve_actor(
     resolve_session_actor(ports, headers).await
 }
 
+/// Resolves an agent from an `Authorization: Bearer <agent token>` header for
+/// the MCP endpoint. A missing header is `not_authenticated` (the session
+/// cookie lane is not accepted), a UI-token bearer is `forbidden_transition`,
+/// and any other bearer is looked up as an agent token.
+pub async fn resolve_agent_bearer(
+    ports: &dyn Ports,
+    ui_token: &str,
+    headers: &HeaderMap,
+) -> AppResult<AuthContext> {
+    if combined_header(headers, AUTHORIZATION).is_none() {
+        return Err(authentication_required());
+    }
+    let auth = resolve_actor(ports, ui_token, headers).await?;
+    auth.require_agent()?;
+    Ok(auth)
+}
+
 /// Resolves the identity from the session cookie only, never from
 /// `Authorization`.
 ///
