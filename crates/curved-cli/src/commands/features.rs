@@ -1,10 +1,8 @@
 //! `curved feature` commands: add, list, and move. Ported from
 //! the retired TypeScript CLI.
 
-use curved_application::use_cases::agents::authenticate_agent;
 use curved_application::use_cases::features::{
-    CreateFeatureInput, ListFeaturesInput, MoveFeatureInput, create_feature, list_features,
-    move_feature,
+    CreateFeatureInput, ListFeaturesInput, MoveFeatureInput,
 };
 
 use crate::deps::CliDeps;
@@ -106,7 +104,6 @@ pub fn run(
     rest: &[String],
     json: bool,
     deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
 ) -> CliResult<()> {
     match subcommand {
         Some("add") => {
@@ -123,34 +120,23 @@ pub fn run(
             }
             let title = words.join(" ");
             let feature = if flags.as_agent {
-                let token = deps.require_agent_token()?;
-                let agent_name = {
-                    let store = deps.ports.reader();
-                    runtime
-                        .block_on(authenticate_agent(store.as_ref(), token))?
-                        .name
-                };
-                runtime.block_on(create_feature(
-                    deps.ports,
-                    CreateFeatureInput {
-                        project: (*project).to_string(),
-                        title,
-                        description: flags.description.map(str::to_string),
-                        actor: Some("agent".to_string()),
-                        agent: Some(agent_name),
-                    },
-                ))?
+                deps.require_agent_token()?;
+                let agent_name = deps.backend.authenticate_agent()?;
+                deps.backend.create_feature(CreateFeatureInput {
+                    project: (*project).to_string(),
+                    title,
+                    description: flags.description.map(str::to_string),
+                    actor: Some("agent".to_string()),
+                    agent: Some(agent_name),
+                })?
             } else {
-                runtime.block_on(create_feature(
-                    deps.ports,
-                    CreateFeatureInput {
-                        project: (*project).to_string(),
-                        title,
-                        description: flags.description.map(str::to_string),
-                        actor: None,
-                        agent: None,
-                    },
-                ))?
+                deps.backend.create_feature(CreateFeatureInput {
+                    project: (*project).to_string(),
+                    title,
+                    description: flags.description.map(str::to_string),
+                    actor: None,
+                    agent: None,
+                })?
             };
             if json {
                 output::print_json(&feature)?;
@@ -174,14 +160,10 @@ pub fn run(
                     "feature list accepts exactly one PROJECT argument".to_string(),
                 ));
             }
-            let store = deps.ports.reader();
-            let features = runtime.block_on(list_features(
-                store.as_ref(),
-                ListFeaturesInput {
-                    project: (*project).to_string(),
-                    status: status.map(str::to_string),
-                },
-            ))?;
+            let features = deps.backend.list_features(ListFeaturesInput {
+                project: (*project).to_string(),
+                status: status.map(str::to_string),
+            })?;
             if json {
                 output::print_json(&features)?;
             } else {
@@ -227,16 +209,13 @@ pub fn run(
                 });
             }
             let number = i32::try_from(number).expect("numbers above i32::MAX are rejected above");
-            let feature = runtime.block_on(move_feature(
-                deps.ports,
-                MoveFeatureInput {
-                    project: project.to_string(),
-                    number,
-                    status: status.to_string(),
-                    actor: None,
-                    agent: None,
-                },
-            ))?;
+            let feature = deps.backend.move_feature(MoveFeatureInput {
+                project: project.to_string(),
+                number,
+                status: status.to_string(),
+                actor: None,
+                agent: None,
+            })?;
             if json {
                 output::print_json(&feature)?;
             } else {

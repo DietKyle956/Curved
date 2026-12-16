@@ -40,7 +40,9 @@ use curved_application::use_cases::issues::{
     get_issue_timeline, list_issues, move_issue, update_issue,
 };
 use curved_application::use_cases::labels::{SetIssueLabelsInput, set_issue_labels};
-use curved_application::use_cases::queue::{ReleaseClaimInput, release_claim};
+use curved_application::use_cases::queue::{
+    ReleaseClaimInput, SubmitForReviewInput, release_claim, submit_for_review,
+};
 use curved_application::use_cases::relations::{
     AddRelationInput, RemoveRelationInput, add_relation, remove_relation,
 };
@@ -107,6 +109,7 @@ pub async fn handle(ctx: &RequestContext<'_>) -> Option<AppResult<Response>> {
         // route 404.
         (Some(key), Some(action)) => match action {
             "transition" if ctx.method() == Method::POST => Some(transition(ctx, key).await),
+            "review" if ctx.method() == Method::POST => Some(review(ctx, key).await),
             "comments" if ctx.method() == Method::POST => Some(comments(ctx, key).await),
             "labels" if ctx.method() == Method::POST => Some(labels(ctx, key).await),
             "relations" if ctx.method() == Method::POST => Some(add_relation_route(ctx, key).await),
@@ -290,6 +293,27 @@ async fn transition(ctx: &RequestContext<'_>, key: &str) -> AppResult<Response> 
             body: optional_string_field(&body, "body")?,
             actor: Some(auth.service_actor.as_str().to_owned()),
             agent: auth.agent_name.clone(),
+        },
+    )
+    .await?;
+
+    Ok(json_response(StatusCode::OK, &IssueBody { issue }, &[]))
+}
+
+/// `POST /api/issues/:key/review`: the agent-only review submission use case,
+/// which retains the claim and appends a `review_submitted` event carrying the
+/// summary. This is separate from the generic transition route because the
+/// ownership checks and event kind differ.
+async fn review(ctx: &RequestContext<'_>, key: &str) -> AppResult<Response> {
+    let auth = ctx.auth().await?;
+    let agent = auth.require_agent()?;
+    let body = read_json_body(ctx).await?;
+    let issue = submit_for_review(
+        ctx.state().ports.as_ref(),
+        SubmitForReviewInput {
+            key: key.to_owned(),
+            agent,
+            summary: string_field(&body, "summary")?,
         },
     )
     .await?;

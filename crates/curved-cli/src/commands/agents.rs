@@ -1,7 +1,6 @@
 //! `agent` command group. Ported from the `agent` branch of `runCli` in
 //! the retired TypeScript CLI.
 
-use curved_application::use_cases::agents::create_agent;
 use curved_domain::CreatedAgent;
 
 use crate::deps::CliDeps;
@@ -59,13 +58,11 @@ pub fn run(
     rest: &[String],
     json: bool,
     deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
 ) -> CliResult<()> {
     if subcommand == Some("add") {
         let name = parse_agent_add_args(rest)?;
         // Creating an agent never needs a token of its own.
-        let store = deps.ports.reader();
-        let created = runtime.block_on(create_agent(store.as_ref(), &name))?;
+        let created = deps.backend.create_agent(&name)?;
         if json {
             output::print_json(&AddedAgent::from(created))?;
         } else {

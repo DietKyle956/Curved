@@ -41,6 +41,9 @@ pub struct Config {
     /// The resolved origins exactly as `readWebAuthnOrigins` returns them; the
     /// ceremony validates every credential against this list.
     pub webauthn_origins: Vec<String>,
+    /// Host authorities the MCP streamable HTTP transport accepts: loopback
+    /// hosts plus every configured origin host and the RP ID.
+    pub mcp_allowed_hosts: Vec<String>,
     /// `COOKIE_SECURE`: whether session cookies carry `Secure`.
     pub cookie_secure: bool,
     /// `CURVED_WEB_DIST`: an explicit web UI directory; empty means unset, so
@@ -68,6 +71,7 @@ impl Config {
             cookie_secure: read_cookie_secure()?,
             webauthn_rp_id: read_webauthn_rp_id()?,
             webauthn_origins: read_webauthn_origins(),
+            mcp_allowed_hosts: read_mcp_allowed_hosts(),
             web_dist: read_web_dist(),
         })
     }
@@ -148,6 +152,32 @@ fn read_webauthn_origins() -> Vec<String> {
         return vec![format!("https://{domain}")];
     }
     DEFAULT_WEBAUTHN_ORIGINS.map(str::to_owned).to_vec()
+}
+
+/// The host authorities the MCP streamable HTTP transport may answer: loopback
+/// hosts for local development plus each configured origin hostname and the
+/// explicit RP ID when one is set.
+fn read_mcp_allowed_hosts() -> Vec<String> {
+    let mut hosts = vec![
+        "localhost".to_owned(),
+        "127.0.0.1".to_owned(),
+        "::1".to_owned(),
+    ];
+    for origin in read_webauthn_origins() {
+        if let Ok(parsed) = parse_webauthn_origin(&origin) {
+            push_host(&mut hosts, parsed.hostname);
+        }
+    }
+    let configured = env_string("CURVED_WEBAUTHN_RP_ID");
+    let rp_id = js_trim(&configured).to_lowercase();
+    push_host(&mut hosts, rp_id);
+    hosts
+}
+
+fn push_host(hosts: &mut Vec<String>, host: String) {
+    if !host.is_empty() && !hosts.contains(&host) {
+        hosts.push(host);
+    }
 }
 
 /// Resolves the lowercase RP ID: the explicit override or the first origin's

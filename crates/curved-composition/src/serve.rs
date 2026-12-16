@@ -64,6 +64,13 @@ async fn serve(config: Config) -> Result<(), String> {
 
     let ports = Arc::new(ports);
     let http_ports: Arc<dyn Ports> = ports.clone();
+    let mcp_ports: Arc<dyn Ports> = ports.clone();
+    let mcp_cancellation = tokio_util::sync::CancellationToken::new();
+    let mcp_service = curved_mcp::http_service(
+        mcp_ports,
+        config.mcp_allowed_hosts.clone(),
+        mcp_cancellation.clone(),
+    );
     let state = curved_http::AppState {
         ports: http_ports,
         ui_token: config.ui_token.clone(),
@@ -75,10 +82,15 @@ async fn serve(config: Config) -> Result<(), String> {
         cookie_secure: config.cookie_secure,
         spa: curved_http::Spa::new(config.web_dist.clone()),
     };
-    let app = curved_http::create_app(state, config.request_log);
+    let app = curved_http::create_app_with_mcp(state, config.request_log, mcp_service);
     println!("curved listening on http://127.0.0.1:{}", config.port);
 
-    let outcome = curved_http::serve(listener, app, shutdown(Arc::clone(&ports))).await;
+    let outcome = curved_http::serve(
+        listener,
+        app,
+        shutdown(Arc::clone(&ports), mcp_cancellation),
+    )
+    .await;
     ports.close().await;
 
     outcome.map_err(|error| format!("curved serve: the HTTP server failed: {error}"))
@@ -89,8 +101,9 @@ async fn serve(config: Config) -> Result<(), String> {
 /// Closing the hub drops every subscriber's sender, so an open event stream
 /// ends instead of holding the drain open. Only then does the future resolve
 /// and let the HTTP server drain.
-async fn shutdown(ports: Arc<PgPorts>) {
+async fn shutdown(ports: Arc<PgPorts>, mcp_cancellation: tokio_util::sync::CancellationToken) {
     wait_for_signal().await;
+    mcp_cancellation.cancel();
     if let Some(hub) = ports.hub() {
         hub.close().await;
     }

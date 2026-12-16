@@ -4,11 +4,13 @@ The CLI is the `curved` binary. In this checkout it is built at
 `target/release/curved`; on a machine with it installed, plain `curved` resolves
 on `PATH`. The binary is the Rust implementation; the former TypeScript CLI is
 retired, and the same binary also carries the reserved `serve`, `migrate`, `mcp`,
-`healthcheck`, `version`, and `hmac` subcommands. Commands run as the human actor
-unless noted; agent commands read `CURVED_AGENT_TOKEN` and never fall back to the
-human actor. Exit codes are 0 for success and no-ops, 1 for service and general
-errors printed as `<code>: <message>`, and 2 for usage errors with the top-level
-usage on stderr. `curved hmac` is the one usage error that prints a single
+`healthcheck`, `version`, and `hmac` subcommands. By default the CLI talks to
+Postgres directly; setting `CURVED_API_URL` switches it to its API-backed remote
+mode (see [Remote mode](#remote-mode)). Commands run as the human actor unless
+noted; agent commands read `CURVED_AGENT_TOKEN` and never fall back to the human
+actor. Exit codes are 0 for success and no-ops, 1 for service and general errors
+printed as `<code>: <message>`, and 2 for usage errors with the top-level usage on
+stderr. `curved hmac` is the one usage error that prints a single
 `curved hmac: <message>` line with no usage block.
 
 ## Selecting the binary
@@ -53,13 +55,54 @@ print the top-level usage.
   or `[]` when nothing was pending.
 - `-h`, `--help` - print help for the resolved command and exit 0.
 
+## Remote mode
+
+A non-empty `CURVED_API_URL` selects the HTTP API backend instead of direct
+Postgres access. The value is the server base URL, either `https://host` or
+`https://host/api` (a trailing slash is ignored, and `/api` is appended when
+missing); it must be an `http` or `https` URL with a host and no query or
+fragment. Remote mode never opens a Postgres connection and needs no local
+database or SSH tunnel. When `CURVED_API_URL` is unset or empty, local mode is
+unchanged and the CLI talks to Postgres directly via `DATABASE_URL`.
+
+- Human commands authenticate with `CURVED_UI_TOKEN` as a bearer token. A
+  missing or blank token fails with
+  `not_authenticated: no UI token: set CURVED_UI_TOKEN to use human commands with CURVED_API_URL`.
+- Agent commands and commands using `--as-agent` authenticate with
+  `CURVED_AGENT_TOKEN`; a missing or blank token keeps the existing
+  `not_authenticated: no agent token: create an agent with "curved agent add <name>" and set CURVED_AGENT_TOKEN to its token`
+  error.
+- An explicit `--actor agent --agent <name>` verifies through `GET /api/me`
+  that `CURVED_AGENT_TOKEN` authenticates as that agent, failing with
+  `not_authenticated` if the name differs. Human and agent tokens cannot
+  substitute for each other: a UI token does not authenticate agent-only
+  operations, the CLI checks that `CURVED_UI_TOKEN` authenticates as the human
+  actor, and agent tokens fail when a human token is required.
+- The `git` and `system` actors cannot authenticate over HTTP; selecting either
+  explicitly fails with `not_authenticated`, because the HTTP API accepts only
+  human and agent bearers.
+- `curved agent add` is local-only in remote mode and fails with
+  `remote mode: agent add is local-only; unset CURVED_API_URL and run it against the database`.
+- `curved migrate` remains a local operational command: it reads `DATABASE_URL`
+  and applies migrations directly to Postgres, independent of
+  `CURVED_API_URL`.
+- `curved git-branch` works remotely by reading the issue with
+  `GET /api/issues/:key` and computing the branch locally; it uses
+  `CURVED_UI_TOKEN` when a UI token is present, otherwise
+  `CURVED_AGENT_TOKEN`.
+- `curved review` submits through `POST /api/issues/:key/review` with the
+  agent bearer, which retains the claim and appends a `review_submitted` event.
+
 ## Commands
 
 - `curved migrate` - apply pending migrations and print the applied versions as
   one comma-separated line, or `already up to date` when nothing was pending.
+  Always local, even when `CURVED_API_URL` is set.
 - `curved serve` - run the HTTP server on `PORT` (default 4747): every `/api`
-  route, the SPA and static assets, `GET /api/events`, the passkey routes, and
-  `POST /webhooks/github`. It requires `CURVED_UI_TOKEN` and never migrates.
+  route, the SPA and static assets, `GET /api/events`, the passkey routes,
+  `POST /webhooks/github`, and the MCP streamable HTTP endpoint at `/mcp`
+  (`POST`, `GET`, and `DELETE`, authenticated with an agent bearer token). It
+  requires `CURVED_UI_TOKEN` and never migrates.
 - `curved mcp` - serve the twelve MCP tools over JSON-RPC stdio; reads
   `DATABASE_URL` and `CURVED_AGENT_TOKEN` and exits 0 on stdin EOF or a signal.
 - `curved healthcheck` - ping Postgres and connect to the local listener; needs
@@ -197,7 +240,9 @@ print the top-level usage.
   `CURVED_AGENT_TOKEN`.
 - `curved git-branch <KEY>` - print the branch name for an issue, the canonical
   key plus a slug of its title; `--json` prints
-  `{ "key": ..., "branch": ... }`.
+  `{ "key": ..., "branch": ... }`. In remote mode it reads the issue through
+  `GET /api/issues/:key` using `CURVED_UI_TOKEN` if present, otherwise
+  `CURVED_AGENT_TOKEN`.
 - `curved help [<command>...]` - print the top-level usage, or help for one
   command path such as `help issue move`.
 

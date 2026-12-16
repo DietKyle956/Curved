@@ -1,8 +1,9 @@
 # Capability matrix
 
 Every operation Curved exposes, mapped across the three client surfaces: the
-local CLI, the stdio MCP server, and the HTTP API. The first column of each
-table is machine-checked against its source of truth by
+CLI (direct Postgres locally, HTTP API when `CURVED_API_URL` is set), the
+twelve-tool MCP server (stdio and streamable HTTP at `/mcp`), and the HTTP API.
+The first column of each table is machine-checked against its source of truth by
 `test/capability-matrix.test.ts`: the frozen CLI catalog in
 `test/parity/golden/cli.json`, the tool registrations in
 `crates/curved-mcp/src/server.rs`, and the route table in `docs/api.md`. Adding,
@@ -20,7 +21,7 @@ human actor unless they accept `--as-agent` or read `CURVED_AGENT_TOKEN`, as the
 | Git | GitHub webhook delivery, HMAC-signed |
 | Public | Unauthenticated |
 | Session | Human browser cookie, or the UI token that mints it |
-| CLI | Local operational command with no HTTP or MCP equivalent |
+| CLI | Local operational command or client-side computation with no dedicated HTTP or MCP operation |
 
 ## CLI commands
 
@@ -53,9 +54,9 @@ human actor unless they accept `--as-agent` or read `CURVED_AGENT_TOKEN`, as the
 | `agent add` | CLI | Creates an agent, prints its `crv_` token once, and stores only the SHA-256 hash. | - | - |
 | `ready` | H+A | Lists unblocked Todo issues by priority then number with the caller's busy keys; requires a token unless `--human` is passed. | `GET /api/ready` | `list_ready` |
 | `claim` | A | Claims the next ready issue, skipping projects where the agent already holds an active issue. | `POST /api/claims/next` | `claim_next` |
-| `review` | A | Submits a claimed issue for review. | `POST /api/issues/:key/transition` | `submit_for_review` |
+| `review` | A | Submits a claimed issue for review. | `POST /api/issues/:key/review` | `submit_for_review` |
 | `release` | A | Returns a claimed issue to Todo and clears the claim. | `POST /api/issues/:key/release` | `release_claim` |
-| `git-branch` | CLI | Prints the branch name for an issue, the canonical key plus a slug of its title. | - | - |
+| `git-branch` | CLI | Prints the branch name for an issue, the canonical key plus a slug of its title; remote mode reads the issue and computes the name locally. | `GET /api/issues/:key` | - |
 | `help` | CLI | Prints the top-level usage, or help for one command path. | - | - |
 
 ## MCP tools
@@ -76,7 +77,7 @@ CLI and HTTP API.
 | `mark_blocked` | A | Returns the issue to Todo, clears the claim, and returns it. | `POST /api/issues/:key/block` | `issue block` |
 | `release_claim` | A | Returns the issue to Todo, clears the claim, and returns it. | `POST /api/issues/:key/release` | `release` |
 | `remove_relation` | A | Removes the edge where `blocking` blocks `blocked`, idempotently, and returns the blocked issue. | `DELETE /api/issues/:key/relations/:blocking` | `issue unrelate` |
-| `submit_for_review` | A | Submits the issue for review and returns it. | `POST /api/issues/:key/transition` | `review` |
+| `submit_for_review` | A | Submits the issue for review and returns it. | `POST /api/issues/:key/review` | `review` |
 
 ## HTTP routes
 
@@ -104,7 +105,8 @@ CLI and HTTP API.
 | `POST /api/issues` | H+A | Creates an issue; `spec: true` is human-only and forces Todo, and `feature` relates it to a feature in the same project. | `issue add` | `create_issue` |
 | `GET /api/issues/:key` | H+A | Returns the issue with its events and children. | `issue show` | `get_issue` |
 | `PATCH /api/issues/:key` | H | Edits title, description, priority, spec, or the related feature; `spec` and `feature` each append an event and `project` is rejected. | `issue edit`, `issue spec`, `issue unspec` | - |
-| `POST /api/issues/:key/transition` | H+A | Moves the issue along a legal edge for the actor. | `issue move`, `review` | `submit_for_review` |
+| `POST /api/issues/:key/transition` | H+A | Moves the issue along a legal edge for the actor. | `issue move` | - |
+| `POST /api/issues/:key/review` | A | Submits a claimed issue for review with a summary, retains the claim, and appends a `review_submitted` event. | `review` | `submit_for_review` |
 | `POST /api/issues/:key/comments` | H+A | Appends a comment event and returns it. | `issue comment` | `comment` |
 | `POST /api/issues/:key/block` | A | Blocks the claimed issue with a reason and returns it. | `issue block` | `mark_blocked` |
 | `POST /api/issues/:key/unblock` | H | Clears the blocked reason and returns the issue. | `issue unblock` | - |
@@ -116,6 +118,9 @@ CLI and HTTP API.
 | `POST /api/claims/next` | A | Claims the next ready issue, optionally scoped to one project. | `claim` | `claim_next` |
 | `GET /api/events` | Session | Streams `ready`, `issues_changed`, and a 25 second ping as server-sent events to a human browser session; served by `curved serve`. | - | - |
 | `POST /webhooks/github` | Git | Moves issues from signed GitHub pull request deliveries; served by `curved serve`. | - | - |
+| `POST /mcp` | A | Streams JSON-RPC responses to MCP requests over streamable HTTP with agent bearer auth and `Mcp-Session-Id`; served by `curved serve`. | - | - |
+| `GET /mcp` | A | Opens the server-sent event stream for an MCP session over streamable HTTP with agent bearer auth; served by `curved serve`. | - | - |
+| `DELETE /mcp` | A | Terminates an MCP streamable HTTP session with agent bearer auth; served by `curved serve`. | - | - |
 
 ## Surface-only operations
 
@@ -131,9 +136,10 @@ column.
   are served by `curved serve`.
   `GET /api/events` is
   the browser's server-sent event stream, also served by `curved serve`.
-- Local operational CLI: `migrate` applies schema migrations, `agent add` mints
-  an agent credential, and `git-branch` derives a branch name. None has an HTTP
-  or MCP route; `help` is local presentation.
+- Local operational CLI: `migrate` applies schema migrations and `agent add`
+  mints an agent credential; both are local-only with no HTTP or MCP route, and
+  `help` is local presentation. `git-branch` computes a branch name locally and
+  in remote mode reads the issue over `GET /api/issues/:key`.
 - GitHub webhook: `POST /webhooks/github` sits outside `/api` and authenticates
   only as an HMAC-signed GitHub delivery, served by `curved serve`.
 
@@ -157,7 +163,8 @@ create/edit/archive/restore/delete, issue edit, issue label, issue unblock,
 issue spec/unspec, arbitrary human issue moves, feature move, passkey
 management, session management, and the SSE stream.
 
-These are not MCP gaps because they are local or integration plumbing:
-`migrate`, `agent add`, `git-branch`, `help`, and `POST /webhooks/github`. Do
-not add tools to close the remaining gaps without first reopening that
-decision, because clients pin the twelve-tool catalog.
+These are not MCP gaps because they are local, human-facing, or integration
+plumbing: `migrate`, `agent add`, `git-branch`, `help`, and
+`POST /webhooks/github`. The same twelve tools are exposed over stdio and over
+streamable HTTP at `/mcp`. Do not add tools to close the remaining gaps without
+first reopening that decision, because clients pin the twelve-tool catalog.

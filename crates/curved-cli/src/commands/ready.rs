@@ -1,7 +1,6 @@
 //! `ready` command. Ported from the `ready` handler in the retired TypeScript CLI.
 
-use curved_application::use_cases::agents::authenticate_agent;
-use curved_application::use_cases::queue::{ListReadyOptions, ReadyQueue, list_ready};
+use curved_application::use_cases::queue::{ListReadyOptions, ReadyQueue};
 use curved_domain::Issue;
 
 use crate::deps::CliDeps;
@@ -46,29 +45,19 @@ fn parse_ready_args(rest: &[String]) -> CliResult<(Option<String>, bool)> {
     Ok((Some((*project).to_owned()), human))
 }
 
-pub fn run(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+pub fn run(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (project, human) = parse_ready_args(rest)?;
     let options = ListReadyOptions { project };
-    let store = deps.ports.reader();
 
     // `--human` never reads the token; otherwise authenticate before the
     // project filter resolves, matching the oracle's `withAgent` order.
     let queue = if human {
-        runtime.block_on(list_ready(store.as_ref(), &options, Some("human"), None))?
+        deps.backend.list_ready(&options, Some("human"), None)?
     } else {
-        let token = deps.require_agent_token()?;
-        let agent = runtime.block_on(authenticate_agent(store.as_ref(), token))?;
-        runtime.block_on(list_ready(
-            store.as_ref(),
-            &options,
-            Some("agent"),
-            Some(agent.name.as_str()),
-        ))?
+        deps.require_agent_token()?;
+        let agent = deps.backend.authenticate_agent()?;
+        deps.backend
+            .list_ready(&options, Some("agent"), Some(agent.as_str()))?
     };
 
     if json {

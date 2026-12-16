@@ -1,7 +1,6 @@
 //! `git-branch` command. Ported from the `git-branch` handler in
 //! the retired TypeScript CLI.
 
-use curved_application::use_cases::issues::get_issue;
 use curved_domain::branch_name_for_issue;
 
 use crate::deps::CliDeps;
@@ -15,12 +14,7 @@ struct GitBranchJson<'a> {
     branch: &'a str,
 }
 
-pub fn run(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+pub fn run(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let mut positionals = Vec::new();
     for arg in rest {
         if arg.starts_with("--") {
@@ -37,8 +31,7 @@ pub fn run(
         ));
     }
 
-    let store = deps.ports.reader();
-    let issue = runtime.block_on(get_issue(store.as_ref(), key, Some("human"), None))?;
+    let issue = deps.backend.get_issue_for_branch(key)?;
     let branch = branch_name_for_issue(&issue.key, &issue.title)
         .map_err(curved_application::AppError::from)?;
     if json {

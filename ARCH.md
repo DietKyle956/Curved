@@ -28,7 +28,7 @@ composition roots ->  adapters + application + domain
 | Domain | Pure rules and types: status contract, transition graph, actor matrix, claim and move policy, validation, key parsing, feature status graph, spec graph, domain errors, shared record types | `crates/curved-domain` (`status.rs`, `transition.rs`, `actors.rs`, `claim.rs`, `move_policy.rs`, `validation.rs`, `keys.rs`, `features.rs`, `spec.rs`, `error.rs`, `types.rs`) |
 | Application | Use cases, object-safe ports, transaction boundaries, authorization sequencing, error translation policy, the issue read model, the `EventHub` port | `crates/curved-application` (`ports.rs`, `read_model.rs`, `error.rs`, `use_cases/`: `projects.rs`, `issues.rs`, `features.rs`, `agents.rs`, `queue.rs`, `blocking.rs`, `comments.rs`, `labels.rs`, `relations.rs`, `github.rs`, `sessions.rs`, `passkeys.rs`) |
 | Outbound adapters | Implement ports: Postgres repositories and the transaction store, the LISTEN event hub, the token codec, constant-time comparison, the GitHub signature check, the WebAuthn engine | `crates/curved-postgres` (`db.rs`, `bind.rs`, `event_hub.rs`, `migrate.rs`, `repositories/`), `crates/curved-crypto` (`token_codec.rs`, `constant_time.rs`), `crates/curved-github` (`signature.rs`), `crates/curved-webauthn` |
-| Inbound adapters | Translate external formats: the axum router, cookies and auth, error response mapping, the webhook route, the SSE handler, the embedded SPA, MCP tool schemas and results, CLI argv/help/output | `crates/curved-http` (`app.rs`, `auth.rs`, `body.rs`, `error.rs`, `webhook.rs`, `sse.rs`, `spa.rs`, `routes/`), `crates/curved-mcp` (`server.rs`, `handlers.rs`, `transport.rs`, `validate.rs`), `crates/curved-cli` (`commands/`, `help.rs`, `output.rs`, `error.rs`) |
+| Inbound adapters | Translate external formats: the axum router, cookies and auth, error response mapping, the webhook route, the SSE handler, the embedded SPA, MCP tool schemas and results over stdio or streamable HTTP, CLI argv/help/output and its local/remote data backend | `crates/curved-http` (`app.rs`, `auth.rs`, `body.rs`, `error.rs`, `webhook.rs`, `sse.rs`, `spa.rs`, `routes/`), `crates/curved-mcp` (`server.rs`, `handlers.rs`, `transport.rs`, `http.rs`, `validate.rs`, `specs.rs`), `crates/curved-cli` (`backend.rs`, `api.rs`, `commands/`, `help.rs`, `output.rs`, `error.rs`) |
 | Composition roots | Read environment, create the pool and the event hub, construct adapters, wire ports into use cases, own shutdown | `crates/curved-composition` (`config.rs`, `serve.rs`, `mcp.rs`, `cli.rs`, `migrate.rs`, `hmac.rs`, `healthcheck.rs`, `version.rs`); `crates/curved/src/main.rs` dispatches the subcommands |
 
 Workspace layout:
@@ -43,8 +43,8 @@ crates/
   curved-webauthn/        engine (Ed25519, ES256, RS256, ML-DSA-44)
   curved-postgres/        db  bind  event_hub  migrate  repositories/*
   curved-http/            app  auth  body  error  webhook  sse  spa  routes/*
-  curved-mcp/             server  handlers  transport  validate  specs
-  curved-cli/             commands/*  help  output  error
+  curved-mcp/             server  handlers  transport  http  validate  specs
+  curved-cli/             backend  api  commands/*  help  output  error
   curved-composition/     config  serve  mcp  cli  migrate  hmac  healthcheck  version
   curved-testing/         test support over a real Postgres
   curved/                 main.rs (subcommand dispatch)
@@ -57,7 +57,27 @@ Adjacent transfers are disambiguated explicitly:
 - `crates/curved-http/src/app.rs` is the dispatcher. It calls the webhook
   handler, the SSE handler, and the SPA handler directly; that is the only
   sanctioned inbound-adapter-to-adapter direction. No other adapter imports a
-  peer adapter.
+  peer adapter. It mounts an injected streamable HTTP service at exact `/mcp`
+  through `create_app_with_mcp`, guarded by the agent-bearer check
+  (`auth::resolve_agent_bearer`), before the SPA fallback; `curved-http` never
+  imports `curved-mcp`. The composition root builds `curved_mcp::http_service`
+  and injects it. `POST /api/issues/:key/review` lives in
+  `crates/curved-http/src/routes/issues.rs` as the agent-only
+  `submit_for_review` route, separate from the generic transition route.
+- `crates/curved-cli/src/backend.rs` defines the transport-neutral `CliBackend`
+  trait and `LocalBackend` over the application ports.
+  `crates/curved-cli/src/api.rs` implements `RemoteBackend` with `reqwest`,
+  translating commands to HTTP API calls and selecting the human or agent
+  bearer (verifying an explicit agent name via `/api/me`).
+  `crates/curved-composition/src/cli.rs` selects remote when `CURVED_API_URL`
+  is non-empty and never opens Postgres; otherwise it constructs `LocalBackend`
+  over `PgPorts`.
+- `crates/curved-mcp/src/http.rs` wraps rmcp's `StreamableHttpService` into an
+  axum-compatible service for `curved serve`; it reads each request's bearer
+  from the injected request parts, uses session ids, and takes an allowed-host
+  list. `crates/curved-composition/src/config.rs` derives `mcp_allowed_hosts`
+  from loopback hosts plus the configured WebAuthn origin hosts and explicit RP
+  ID.
 - Schema setup is not in the HTTP tree. `crates/curved-postgres/src/migrate.rs`
   owns the embedded migration runner, the `schema_migrations` ledger SQL, and
   `MIGRATION_LOCK_KEY` (727274); `crates/curved-composition/src/migrate.rs` is
@@ -84,8 +104,11 @@ translation. `crates/curved-composition/src/serve.rs` reads config, requires
 which ends open SSE streams by dropping their subscriber senders, before
 `curved_http::serve` drains, and `PgPorts::close` closes the hub again
 (idempotently) ahead of the pool. `crates/curved-composition/src/mcp.rs` owns
-its pool the same way; the CLI root and the one-shot subcommands (`migrate`,
-`hmac`, `healthcheck`, `version`) live beside it.
+its pool the same way; the CLI root (`cli.rs`) selects `LocalBackend` or
+`RemoteBackend` from `CURVED_API_URL` and only touches Postgres in local mode,
+and the one-shot subcommands (`migrate`, `hmac`, `healthcheck`, `version`) live
+beside it. `serve.rs` also constructs the MCP streamable HTTP service with
+`config.mcp_allowed_hosts` and passes it to `curved_http::create_app_with_mcp`.
 
 ### Inventory maintenance
 
@@ -381,6 +404,12 @@ The matrix is one-way:
 | `curved` | `curved-composition`, `curved-testing` |
 | `curved-testing` | `curved-domain`, `curved-application`, `curved-crypto`, `curved-postgres` |
 | `xtask` | `curved-domain` |
+
+The new delivery adapters do not add internal edges: `curved-http` still does
+not import `curved-mcp` (it receives a generic service at `/mcp`), `curved-mcp`
+uses axum/rmcp/tower without importing `curved-http`, and `curved-cli` adds the
+external `reqwest` dependency while keeping its internal edges to
+`curved-application` and `curved-domain`.
 
 External crates are allowlisted per member in the same table. The check also
 requires every expected member to be present. Failing fixture workspaces under
