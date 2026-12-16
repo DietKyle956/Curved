@@ -40,9 +40,10 @@ leave it unset.
 ## Authentication
 
 Authentication has two lanes. A human session is either
-`Authorization: Bearer <CURVED_UI_TOKEN>` (kept for deploy, health, CLI, and
-acceptance) or the `curved_session` cookie minted by `POST /api/session` or a
-passkey login; `/mcp` accepts only an agent bearer. Sessions are opaque
+`Authorization: Bearer <CURVED_UI_TOKEN>` (kept for deploy, health, CLI,
+acceptance, and `/mcp`) or the `curved_session` cookie minted by
+`POST /api/session` or a passkey login. `/mcp` accepts the human UI bearer or
+an agent bearer, but not the session cookie. Sessions are opaque
 server-side rows: the cookie holds a
 32-character base64url nonce (192 bits), only its SHA-256 is stored in
 `auth_sessions`, and the row expires after 30 days, so the cookie is
@@ -274,9 +275,9 @@ Issues in archived projects are never ready.
 | `POST` | `/api/claims/next` | agent only | `{ issue }`; optional `project` filter (malformed key is `validation`, unknown key is `not_found`) |
 | `GET` | `/api/events` | human session cookie only | `text/event-stream`; `ready`, `issues_changed` (project id as `data`), and a 25 second `ping` |
 | `POST` | `/webhooks/github` | `x-hub-signature-256` HMAC of the raw body | Outside `/api`; `{"ok":true}` when an issue moved, `{"ok":true,"ignored":true}` otherwise |
-| `POST` | `/mcp` | agent bearer only | Streamable HTTP MCP JSON-RPC requests; answers with `text/event-stream`; session header `Mcp-Session-Id` |
-| `GET` | `/mcp` | agent bearer only | `text/event-stream` SSE stream for an existing MCP session |
-| `DELETE` | `/mcp` | agent bearer only | Terminates an MCP session |
+| `POST` | `/mcp` | human UI bearer or agent bearer | Streamable HTTP MCP JSON-RPC requests; answers with `text/event-stream`; session header `Mcp-Session-Id` |
+| `GET` | `/mcp` | human UI bearer or agent bearer | `text/event-stream` SSE stream for an existing MCP session |
+| `DELETE` | `/mcp` | human UI bearer or agent bearer | Terminates an MCP session |
 
 Mutating `/api` requests with a body must send `Content-Type: application/json`;
 anything else is `400 validation`. An empty body reads as `{}`. The API sends no
@@ -284,25 +285,40 @@ CORS headers, so browser clients run on the same origin.
 
 ## MCP over streamable HTTP
 
-`curved serve` mounts the same twelve-tool MCP server over MCP streamable HTTP
-at the exact path `/mcp`, matched before the SPA fallback and outside `/api`;
-Caddy proxies the path unchanged to the one `app` service. A remote harness can
-reach this endpoint with an agent token alone, without a database connection or
-SSH tunnel.
+`curved serve` mounts the same twenty-four-tool MCP server over MCP streamable
+HTTP at the exact path `/mcp`, matched before the SPA fallback and outside
+`/api`; Caddy proxies the path unchanged to the one `app` service. A remote
+harness can reach this endpoint with a bearer token alone, without a database
+connection or SSH tunnel.
 
-Every method on `/mcp` requires the agent bearer lane,
-`Authorization: Bearer crv_...`; browser session cookies and the UI token are
-not accepted. Missing auth and unknown tokens are `401 not_authenticated`, and a
-UI-token bearer is `403 forbidden_transition`. The token is resolved per
-request, so each call acts as that agent. The transport's Host allowlist covers
-loopback plus every configured WebAuthn origin host and the RP ID.
+Every method on `/mcp` requires an `Authorization: Bearer <token>` header that
+is either the human UI token or an agent `crv_...` token; browser session
+cookies are not accepted. Missing auth and unknown tokens are
+`401 not_authenticated`. The token is resolved per request, so each call acts
+as the human operator (UI bearer) or as that agent (agent bearer). Human-only
+tools reject an agent credential with `403 forbidden_transition`, and
+agent-only tools reject a human credential with `403 forbidden_transition`; a
+human UI bearer may call all twenty-four tools. The transport's Host allowlist
+covers loopback plus every configured WebAuthn origin host and the RP ID.
 
 Sessions are tracked by the `Mcp-Session-Id` header. `POST /mcp` carries JSON-RPC
 requests and answers with `text/event-stream`; clients should send
 `Accept: application/json, text/event-stream`. `GET /mcp` opens the server-sent
-event stream for a session, and `DELETE /mcp` terminates it. The twelve tools,
-their inputs, their results, and their service-layer semantics are the same as
-the stdio server.
+event stream for a session, and `DELETE /mcp` terminates it. The twenty-four
+tools are `add_relation`, `claim_next`, `comment`, `create_feature`,
+`create_issue`, `create_project`, `delete_project`, `get_issue`, `get_me`,
+`get_project`, `list_features`, `list_issues`, `list_projects`, `list_ready`,
+`mark_blocked`, `move_feature`, `move_issue`, `release_claim`,
+`remove_relation`, `set_issue_labels`, `submit_for_review`, `unblock_issue`,
+`update_issue`, and `update_project`; their inputs, results, and
+service-layer semantics are the same as the stdio server, and the stdio
+credential is `CURVED_UI_TOKEN` (human) when non-empty, otherwise
+`CURVED_AGENT_TOKEN` (agent). For stdio, `CURVED_UI_TOKEN` is read from the
+process environment only and not from the working-directory `.env`, so a
+repository `.env` cannot escalate an agent MCP server to the human actor; an
+explicit process-environment UI token still takes precedence over
+`CURVED_AGENT_TOKEN`. The [Clients](clients.md#mcp-server) guide holds
+the per-tool input and result table.
 
 ## Errors and static files
 

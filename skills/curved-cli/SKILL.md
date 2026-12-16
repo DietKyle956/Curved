@@ -5,9 +5,9 @@ description: >-
   project add/list/show/edit/archive/restore/delete, feature
   add/list/move, issue add/list/show/edit/label/comment/move/block/unblock,
   relate/unrelate, agent add, ready, claim, review, release, and git-branch,
-  including --json
-  output and the DATABASE_URL, CURVED_API_URL, CURVED_UI_TOKEN, and
-  CURVED_AGENT_TOKEN setup. For the agent work loop and MCP tools use
+  including --json output, the hidden --as-agent reads on project list/show
+  and feature list, and the DATABASE_URL, CURVED_API_URL, CURVED_UI_TOKEN,
+  and CURVED_AGENT_TOKEN setup. For the agent work loop and MCP tools use
   curved-agent; for HTTP use curved-api.
 metadata:
   source: https://github.com/DietKyle956/Curved
@@ -59,10 +59,12 @@ each capability to its surface.
   queue.
 - Agent-only actions: claim, review, release, block. Human-only actions:
   unblock, arbitrary moves, issue edits, labels, project create/edit/archive,
-  and project delete. `--as-agent` on `issue add`, `issue list`, or `issue
-  show` sets agent attribution for creates and reads; it does not let an agent
-  edit or label an issue. Git-only edge: `in_review -> done` on a merged pull
-  request.
+  and project delete. `--as-agent` on `issue add`, `issue list`, `issue show`,
+  `feature add`, `issue comment`, `issue relate`, and `issue unrelate` sets
+  agent attribution or context, and the hidden `--as-agent` read flag on
+  `project list`, `project show`, and `feature list` authenticates the read as
+  the agent; it does not let an agent edit or label an issue. Git-only edge:
+  `in_review -> done` on a merged pull request.
 - Humans and agents may add and remove blocking relations between any two
   existing issues in any project, including different projects. Neither issue
   needs a claim, and a spec may sit on either side, though agents never move
@@ -95,11 +97,12 @@ each capability to its surface.
   A missing UI token exits 1 with `not_authenticated: no UI token: set
   CURVED_UI_TOKEN to use human commands with CURVED_API_URL`.
 - `ready`, `claim`, `review`, `release`, `issue block`, `feature add
-  --as-agent`, `issue add`/`issue list`/`issue show` with `--as-agent`, and
-  `issue relate`/`issue unrelate` with `--as-agent` need `CURVED_AGENT_TOKEN`
-  set to a `crv_` token minted by `curved agent add <name>`. Only the hash is
-  stored, so the token is shown once. A missing or blank token exits 1 with
-  `not_authenticated`.
+  --as-agent`, `issue add`/`issue list`/`issue show` with `--as-agent`,
+  `issue relate`/`issue unrelate` with `--as-agent`, and the hidden
+  `--as-agent` reads on `project list`, `project show`, and `feature list`
+  need `CURVED_AGENT_TOKEN` set to a `crv_` token minted by `curved agent add
+  <name>`. Only the hash is stored, so the token is shown once. A missing or
+  blank token exits 1 with `not_authenticated`.
 - Commands below use `curved`. `CURVED_CLI_BIN` points a harness that spawns the
   CLI at the binary, and `CURVED_CLI_ARGS` supplies its leading argv;
   `curved version` prints the package version plus the commit baked at build
@@ -113,7 +116,9 @@ each capability to its surface.
   it: `curved serve --help` and `curved help serve` exit 2 with `unknown
   command "serve"` plus the top-level usage. Help text is frozen to the parity
   goldens, so the `--feature` flags on `issue add`, `issue edit`, and `issue
-  list` are documented in this skill and `docs/cli.md`, not in `--help`.
+  list` and the hidden `--as-agent` read flag on `project list`, `project
+  show`, and `feature list` are documented in this skill and `docs/cli.md`,
+  not in `--help`.
 - `--json` is position-independent: it may appear before or after the command
   word, except after `curved hmac`, which rejects it. It prints JSON on stdout;
   `project list` prints an array, `project show`, `feature move`, `agent add`,
@@ -129,13 +134,16 @@ each capability to its surface.
   priority, start, and target default to empty. Summary is at most 255
   characters; description is at most 20000; dates are strict `YYYY-MM-DD` and
   must be real calendar dates.
-- `project list [--all]` lists active projects ordered by key; `--all` includes
-  archived. Row columns are tab-separated:
+- `project list [--all] [--as-agent]` lists active projects ordered by key;
+  `--all` includes archived. Row columns are tab-separated:
   `key name status priority done/total target archived`, with `-` for an empty
-  priority or target and `no`/`yes` for archived.
-- `project show <KEY>` prints `key` and `name` on the first line, then
-  `status`, `priority`, `start`, `target`, `progress`, `archived`, `summary`,
-  and `description` lines.
+  priority or target and `no`/`yes` for archived. The hidden `--as-agent` flag
+  authenticates the read as the agent behind `CURVED_AGENT_TOKEN` (remote mode
+  sends the agent bearer; local mode resolves the token against Postgres).
+- `project show <KEY> [--as-agent]` prints `key` and `name` on the first line,
+  then `status`, `priority`, `start`, `target`, `progress`, `archived`,
+  `summary`, and `description` lines. The hidden `--as-agent` flag
+  authenticates the read as the agent behind `CURVED_AGENT_TOKEN`.
 - `project edit <KEY> [--name <name>] [--summary <text>]
   [--description <text>] [--status <status>] [--priority <1-4|none>]
   [--start <date|none>] [--target <date|none>]`. `none` clears priority or a
@@ -156,8 +164,10 @@ A project's numbered plan, `F1`, `F2`, ... with numbers assigned per project.
   characters. Without `--as-agent` the default human actor is used;
   `--as-agent` attributes the create to the agent behind
   `CURVED_AGENT_TOKEN`.
-- `feature list <PROJECT> [--status planned|in_progress|done]` prints one
-  tab-separated row per feature in number order: `F<n>`, status, title.
+- `feature list <PROJECT> [--status planned|in_progress|done] [--as-agent]`
+  prints one tab-separated row per feature in number order: `F<n>`, status,
+  title. The hidden `--as-agent` flag authenticates the read as the agent
+  behind `CURVED_AGENT_TOKEN`.
 - `feature move <PROJECT> <number> <status>` moves a feature along
   `planned -> in_progress`, `in_progress -> planned | done`, and
   `done -> in_progress`, then prints `moved F<n> to <status>`. It is
@@ -297,10 +307,17 @@ The binary also carries six reserved words:
   `already up to date`, and reads `DATABASE_URL`; `--json` prints the version
   array instead.
 - `serve` runs the HTTP server on `PORT` (default 4747), including the
-  streamable HTTP MCP endpoint at `/mcp`, and requires `CURVED_UI_TOKEN`; it
-  reads `DATABASE_URL` and never migrates, so run `curved migrate` first.
-- `mcp` serves the MCP tools over JSON-RPC stdio; it reads `DATABASE_URL` and
-  `CURVED_AGENT_TOKEN` and exits 0 on stdin EOF or a signal.
+  streamable HTTP MCP endpoint at `/mcp` (human UI bearer or agent bearer), and
+  requires `CURVED_UI_TOKEN`; it reads `DATABASE_URL` and never migrates, so
+  run `curved migrate` first.
+- `mcp` serves the twenty-four MCP tools over JSON-RPC stdio; it reads
+  `DATABASE_URL` and `CURVED_AGENT_TOKEN` from the environment (with
+  working-directory `.env` fallback) and `CURVED_UI_TOKEN` from the process
+  environment only, never from a working-directory `.env`, so a repository
+  `.env` cannot escalate an agent MCP server to the human actor. A non-empty
+  explicit UI token authenticates as the human actor and takes precedence over
+  `CURVED_AGENT_TOKEN`; otherwise the agent token is resolved per call. It
+  exits 0 on stdin EOF or a signal.
 - `healthcheck` pings Postgres through `DATABASE_URL` and connects to the local
   listener on `PORT`; it needs no UI token and exits nonzero on either failure.
 - `version` prints `0.1.0+<sha>`, the package version plus the build-time

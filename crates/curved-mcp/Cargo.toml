@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 curved-application = { workspace = true }
+curved-crypto = { workspace = true }
 curved-domain = { workspace = true }
 axum = { workspace = true }
 rmcp = { workspace = true }

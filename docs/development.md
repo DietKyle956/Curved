@@ -181,9 +181,11 @@ The orchestrator creates one throwaway database,
   `--status`, and with `--json`; and `feature move` through `planned ->
   in_progress -> done`, with the illegal `planned -> done` move exiting 1 on
   `illegal_transition:` and a non-numeric or zero number exiting 2.
-- `mcp` - the twelve tools over NDJSON stdio, checked against the expected
-  `tools/list` names, including `create_feature`, `list_features`,
-  `add_relation`, and `remove_relation`.
+- `mcp` - the twenty-four tools over NDJSON stdio, checked against the expected
+  `tools/list` names, including the feature and relation tools plus
+  `create_project`, `delete_project`, `get_me`, `get_project`, `list_issues`,
+  `list_projects`, `move_feature`, `move_issue`, `set_issue_labels`,
+  `unblock_issue`, `update_issue`, and `update_project`.
 - `server` - the orchestrator starts `target/release/curved serve` on a free
   port, plus the pinned `caddy:2.10-alpine` image over `--network host` with a
   plain `http://localhost:<port>` site that proxies everything to it. Every

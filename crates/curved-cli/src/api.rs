@@ -451,8 +451,10 @@ impl CliBackend for RemoteBackend<'_> {
     fn list_projects(
         &self,
         options: Option<ListProjectsOptions>,
+        actor: Option<&str>,
+        agent: Option<&str>,
     ) -> CliResult<Vec<ProjectWithProgress>> {
-        let bearer = self.ui_bearer()?;
+        let identity = self.identity(actor, agent)?;
         let query = if options.is_some_and(|options| options.include_archived) {
             vec![("includeArchived", "true")]
         } else {
@@ -462,19 +464,24 @@ impl CliBackend for RemoteBackend<'_> {
             Method::GET,
             &["projects"],
             &query,
-            &bearer,
+            &identity.bearer,
             None,
         ))?;
         Ok(envelope.projects)
     }
 
-    fn get_project(&self, key: &str) -> CliResult<ProjectWithProgress> {
-        let bearer = self.ui_bearer()?;
+    fn get_project(
+        &self,
+        key: &str,
+        actor: Option<&str>,
+        agent: Option<&str>,
+    ) -> CliResult<ProjectWithProgress> {
+        let identity = self.identity(actor, agent)?;
         let envelope: ProjectEnvelope = self.runtime.block_on(self.send_json(
             Method::GET,
             &["projects", key],
             &[],
-            &bearer,
+            &identity.bearer,
             None,
         ))?;
         Ok(envelope.project)
@@ -764,8 +771,13 @@ impl CliBackend for RemoteBackend<'_> {
         Ok(envelope.feature)
     }
 
-    fn list_features(&self, input: ListFeaturesInput) -> CliResult<Vec<Feature>> {
-        let bearer = self.ui_bearer()?;
+    fn list_features(
+        &self,
+        input: ListFeaturesInput,
+        actor: Option<&str>,
+        agent: Option<&str>,
+    ) -> CliResult<Vec<Feature>> {
+        let identity = self.identity(actor, agent)?;
         let query = match input.status.as_deref() {
             Some(status) => vec![("status", status)],
             None => Vec::new(),
@@ -774,7 +786,7 @@ impl CliBackend for RemoteBackend<'_> {
             Method::GET,
             &["projects", &input.project, "features"],
             &query,
-            &bearer,
+            &identity.bearer,
             None,
         ))?;
         Ok(envelope.features)
