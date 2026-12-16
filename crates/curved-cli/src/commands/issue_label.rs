@@ -5,7 +5,7 @@
 //! The module owns one subcommand, so it exposes exactly one entry point:
 //!
 //! ```text
-//! pub fn run(rest, json, deps, runtime) -> CliResult<()>
+//! pub fn run(rest, json, deps) -> CliResult<()>
 //! ```
 //!
 //! Arguments are `<KEY> [labels...]` plus `--actor <value>` and
@@ -13,7 +13,7 @@
 //! replacement semantics (project scoping, first-use creation, and the single
 //! `labels` event) belong to the application use case.
 
-use curved_application::use_cases::labels::{SetIssueLabelsInput, set_issue_labels};
+use curved_application::use_cases::labels::SetIssueLabelsInput;
 
 use crate::deps::CliDeps;
 use crate::error::{CliError, CliResult};
@@ -63,12 +63,7 @@ fn parse_issue_label_args(rest: &[String]) -> CliResult<(Vec<String>, IssueLabel
 /// Replaces the issue's label set with the positional labels and prints the
 /// resulting issue. Endless positionals are labels, so only a missing key is a
 /// usage error.
-pub fn run(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+pub fn run(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_issue_label_args(rest)?;
     let Some((key, labels)) = positionals.split_first() else {
         return Err(CliError::Usage("issue label requires <KEY>".to_string()));
@@ -79,7 +74,7 @@ pub fn run(
         actor: flags.actor,
         agent: flags.agent,
     };
-    let issue = runtime.block_on(set_issue_labels(deps.ports, input))?;
+    let issue = deps.backend.set_issue_labels(input)?;
     if json {
         output::print_json(&issue)?;
     } else {

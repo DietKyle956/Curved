@@ -1,26 +1,28 @@
 # Route ownership map, imported by deploy/Caddyfile.
 #
 # There is one owner: the `app` service, a single `/curved serve` process that
-# serves the API, the GitHub webhook, the SPA shell, and static assets. Route
-# ownership is therefore not split by path; the one matcher that exists is
-# server-sent events, which needs an unbuffered proxy, and every other request
-# falls through to the bare handle below.
+# serves the API, the GitHub webhook, the MCP streamable HTTP endpoint, the SPA
+# shell, and static assets. Route ownership is therefore not split by path; the
+# one matcher that exists selects streaming responses, which need an unbuffered
+# proxy, and every other request falls through to the bare handle below.
+#
+# `/api/events` is the browser SSE stream and `/mcp` may answer either a POST
+# with an SSE body or a GET stream, so both bypass reverse-proxy buffering.
 #
 # `APP_UPSTREAM` is the only seam: it defaults to the app service and exists so
 # a host-port override can point Caddy elsewhere (for example a local smoke
 # stack). Both handles share it. There is no per-slice rollback recipe: the
 # previous revision of this file plus a reload is the rollback.
-@events {
-	method GET
-	path /api/events
+@streaming {
+	path /api/events /mcp
 }
-handle @events {
+handle @streaming {
 	reverse_proxy {$APP_UPSTREAM:app:4747} {
 		flush_interval -1
 	}
 }
 
-# Default owner: the single app service answers everything that is not SSE.
+# Default owner: the single app service answers everything else.
 handle {
 	reverse_proxy {$APP_UPSTREAM:app:4747}
 }

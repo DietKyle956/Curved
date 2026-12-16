@@ -18,6 +18,7 @@ curved-mcp = { workspace = true }
 curved-cli = { workspace = true }
 dotenvy = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 
 [lints]
 workspace = true

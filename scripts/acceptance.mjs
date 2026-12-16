@@ -2459,8 +2459,8 @@ async function httpLeg(server, databaseUrl, alphaToken) {
   // /api/projects/<key>, /api/projects/<key>/features, /api/issues (list),
   // /api/issues/<key>, /api/ready, the session routes, the passkey routes, the
   // project/feature and issue writes, the B5 agent flow, the B8 event stream,
-  // and the B9 shell and assets. /api/projects (list) stays out because an app
-  // healthcheck polls it.
+  // the streamable HTTP MCP endpoint, and the B9 shell and assets.
+  // /api/projects (list) stays out because an app healthcheck polls it.
   const assertOwner = (expected) => assertAppOwner(leg, expected, logs);
 
   await assertOwner("GET /api/me 200");
@@ -2647,6 +2647,58 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     `unauthenticated GET /api/events body was ${JSON.stringify(truncate(JSON.stringify(eventsProbeBody)))}`,
   );
   await assertOwner("GET /api/events 401");
+
+  // The streamable HTTP MCP endpoint rides the same Caddy edge. An
+  // unauthenticated initialize is a completed 401; a valid agent initialize
+  // proves the path reaches the app and returns a session over SSE.
+  const mcpHeaders = {
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+  };
+  const mcpInitialize = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "acceptance", version: "1.0" },
+    },
+  });
+  const mcpUnauth = await fetch(`${baseUrl}/mcp`, {
+    method: "POST",
+    headers: mcpHeaders,
+    body: mcpInitialize,
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(leg, mcpUnauth.status === 401, `unauthenticated POST /mcp returned ${mcpUnauth.status}`);
+  const mcpUnauthBody = await mcpUnauth.json();
+  assert(
+    leg,
+    mcpUnauthBody?.error?.code === "not_authenticated",
+    `unauthenticated POST /mcp body was ${JSON.stringify(truncate(JSON.stringify(mcpUnauthBody)))}`,
+  );
+  await assertOwner("POST /mcp 401");
+
+  const mcpInit = await fetch(`${baseUrl}/mcp`, {
+    method: "POST",
+    headers: { ...mcpHeaders, authorization: `Bearer ${alphaToken}` },
+    body: mcpInitialize,
+    signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
+  });
+  assert(leg, mcpInit.status === 200, `POST /mcp initialize returned ${mcpInit.status}`);
+  assert(
+    leg,
+    typeof mcpInit.headers.get("mcp-session-id") === "string",
+    "POST /mcp initialize returned no Mcp-Session-Id header",
+  );
+  const mcpInitText = await mcpInit.text();
+  assert(
+    leg,
+    mcpInitText.includes('"serverInfo"'),
+    `POST /mcp initialize body was ${JSON.stringify(truncate(mcpInitText))}`,
+  );
+  await assertOwner("POST /mcp 200");
 
   const stream = await openSseStream(`${baseUrl}/api/events`, { cookie: cookiePair }, leg);
   assert(leg, stream.response.status === 200, `GET /api/events returned ${stream.response.status}`);

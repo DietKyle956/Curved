@@ -1,7 +1,6 @@
 //! `release` command. Ported from the `release` handler in the retired TypeScript CLI.
 
-use curved_application::use_cases::agents::authenticate_agent;
-use curved_application::use_cases::queue::{ReleaseClaimInput, release_claim};
+use curved_application::use_cases::queue::ReleaseClaimInput;
 
 use crate::deps::CliDeps;
 use crate::error::{CliError, CliResult};
@@ -12,12 +11,7 @@ use crate::output;
 /// Exactly one `KEY` positional is accepted; any `--` token is an unknown
 /// option. The agent token is required on every path, matching the Node
 /// oracle's `withAgent` wrapper.
-pub fn run(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+pub fn run(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let mut positionals = Vec::new();
     for arg in rest {
         if arg.starts_with("--") {
@@ -35,16 +29,12 @@ pub fn run(
         ));
     }
 
-    let token = deps.require_agent_token()?;
-    let store = deps.ports.reader();
-    let agent = runtime.block_on(authenticate_agent(store.as_ref(), token))?;
-    let issue = runtime.block_on(release_claim(
-        deps.ports,
-        ReleaseClaimInput {
-            key: (*key).to_owned(),
-            agent: agent.name,
-        },
-    ))?;
+    deps.require_agent_token()?;
+    let agent = deps.backend.authenticate_agent()?;
+    let issue = deps.backend.release_claim(ReleaseClaimInput {
+        key: (*key).to_owned(),
+        agent,
+    })?;
 
     if json {
         output::print_json(&issue)?;

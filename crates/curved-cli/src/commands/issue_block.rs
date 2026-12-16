@@ -2,18 +2,15 @@
 //! `parseIssueBlockArgs`/`parseIssueUnblockArgs` in the retired TypeScript CLI.
 //!
 //! Entry points (the orchestrator dispatches one per subcommand):
-//! - `run_block(rest, json, deps, runtime)` for `issue block`
-//! - `run_unblock(rest, json, deps, runtime)` for `issue unblock`
+//! - `run_block(rest, json, deps)` for `issue block`
+//! - `run_unblock(rest, json, deps)` for `issue unblock`
 //!
 //! `block` has no options and always acts as the agent behind
 //! `CURVED_AGENT_TOKEN`; `unblock` accepts `--actor`/`--agent` and acts as a
 //! human unless an actor is supplied. Node's validation order is preserved:
 //! argument shape first, then the token check.
 
-use curved_application::use_cases::agents::authenticate_agent;
-use curved_application::use_cases::blocking::{
-    BlockIssueInput, UnblockIssueInput, block_issue, unblock_issue,
-};
+use curved_application::use_cases::blocking::{BlockIssueInput, UnblockIssueInput};
 
 use crate::deps::CliDeps;
 use crate::error::{CliError, CliResult};
@@ -74,12 +71,7 @@ fn parse_issue_unblock_args(rest: &[String]) -> CliResult<(Vec<String>, IssueUnb
 
 /// `issue block <KEY> <reason...>`: the token is required and checked only
 /// after the argument-shape checks, exactly like Node's `withAgent` call.
-pub fn run_block(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+pub fn run_block(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let positionals = parse_issue_block_args(rest)?;
     let Some((key, words)) = positionals.split_first() else {
         return Err(CliError::Usage(
@@ -91,19 +83,13 @@ pub fn run_block(
     }
     let reason = words.join(" ");
 
-    let token = deps.require_agent_token()?;
-    let store = deps.ports.reader();
-    let agent = runtime
-        .block_on(authenticate_agent(store.as_ref(), token))?
-        .name;
-    let issue = runtime.block_on(block_issue(
-        deps.ports,
-        BlockIssueInput {
-            key: key.clone(),
-            agent,
-            reason,
-        },
-    ))?;
+    deps.require_agent_token()?;
+    let agent = deps.backend.authenticate_agent()?;
+    let issue = deps.backend.block_issue(BlockIssueInput {
+        key: key.clone(),
+        agent,
+        reason,
+    })?;
 
     if json {
         output::print_json(&issue)?;
@@ -116,12 +102,7 @@ pub fn run_block(
 /// `issue unblock <KEY> [--actor <actor>] [--agent <name>]`. There is no token
 /// check: the default actor is human, and the service rejects agent, git, and
 /// system actors with `forbidden_transition`.
-pub fn run_unblock(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+pub fn run_unblock(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_issue_unblock_args(rest)?;
     let Some((key, extra)) = positionals.split_first() else {
         return Err(CliError::Usage("issue unblock requires <KEY>".to_string()));
@@ -132,14 +113,11 @@ pub fn run_unblock(
         ));
     }
 
-    let issue = runtime.block_on(unblock_issue(
-        deps.ports,
-        UnblockIssueInput {
-            key: key.clone(),
-            actor: flags.actor,
-            agent: flags.agent,
-        },
-    ))?;
+    let issue = deps.backend.unblock_issue(UnblockIssueInput {
+        key: key.clone(),
+        actor: flags.actor,
+        agent: flags.agent,
+    })?;
 
     if json {
         output::print_json(&issue)?;

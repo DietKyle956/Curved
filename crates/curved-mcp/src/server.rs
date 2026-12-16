@@ -3,7 +3,9 @@
 use std::borrow::Cow;
 use std::sync::{Arc, LazyLock};
 
+use axum::http::header::AUTHORIZATION;
 use curved_application::ports::Ports;
+use curved_domain::js_trim;
 use rmcp::ErrorData;
 use rmcp::RoleServer;
 use rmcp::ServerHandler;
@@ -18,11 +20,19 @@ use crate::handlers;
 use crate::specs;
 use crate::transport::StdioTransport;
 
-/// The Curved MCP server: the tool table plus the port bundle and the agent
-/// token captured once at startup.
+/// Where the server finds the agent token for a tool call.
+enum TokenSource {
+    /// The stdio server captures `CURVED_AGENT_TOKEN` once at startup.
+    Fixed(String),
+    /// HTTP requests carry their own `Authorization: Bearer <agent token>`.
+    Request,
+}
+
+/// The Curved MCP server: the tool table, the port bundle, and the token
+/// source that identifies the agent for each call.
 pub struct McpServer {
     ports: Arc<dyn Ports>,
-    agent_token: String,
+    token_source: TokenSource,
     tools: Arc<Vec<Tool>>,
 }
 
@@ -30,10 +40,54 @@ impl McpServer {
     pub fn new(ports: Arc<dyn Ports>, agent_token: String) -> Self {
         Self {
             ports,
-            agent_token,
+            token_source: TokenSource::Fixed(agent_token),
             tools: specs::build_tools(),
         }
     }
+
+    /// An HTTP server instance reads the bearer token from each request's
+    /// injected `http::request::Parts`.
+    pub fn new_http(ports: Arc<dyn Ports>) -> Self {
+        Self {
+            ports,
+            token_source: TokenSource::Request,
+            tools: specs::build_tools(),
+        }
+    }
+
+    fn agent_token(&self, context: &RequestContext<RoleServer>) -> String {
+        match &self.token_source {
+            TokenSource::Fixed(token) => token.clone(),
+            TokenSource::Request => context
+                .extensions
+                .get::<axum::http::request::Parts>()
+                .and_then(|parts| parts.headers.get(AUTHORIZATION))
+                .and_then(|value| value.to_str().ok())
+                .and_then(bearer_token)
+                .unwrap_or_default()
+                .to_owned(),
+        }
+    }
+}
+
+/// Parses the `Bearer <token>` shape from an Authorization header value:
+/// case-insensitive scheme, at least one space or tab, and one token with no
+/// whitespace. Mirrors the HTTP adapter's bearer grammar.
+fn bearer_token(raw: &str) -> Option<&str> {
+    let trimmed = js_trim(raw);
+    let prefix = trimmed.get(.."bearer".len())?;
+    if !prefix.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let rest = &trimmed["bearer".len()..];
+    if !matches!(rest.chars().next(), Some(' ' | '\t')) {
+        return None;
+    }
+    let token = rest.trim_start_matches([' ', '\t']);
+    if token.is_empty() || token.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(token)
 }
 
 /// The legacy handshake versions the TypeScript server accepts, newest first is
@@ -94,16 +148,12 @@ impl ServerHandler for McpServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let args = request.arguments.unwrap_or_default();
-        let result = handlers::dispatch(
-            request.name.as_ref(),
-            &args,
-            self.ports.as_ref(),
-            &self.agent_token,
-        )
-        .await?;
+        let token = self.agent_token(&context);
+        let result =
+            handlers::dispatch(request.name.as_ref(), &args, self.ports.as_ref(), &token).await?;
         Ok(result.into())
     }
 }

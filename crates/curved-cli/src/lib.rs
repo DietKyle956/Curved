@@ -5,12 +5,16 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 
+pub mod api;
+pub mod backend;
 pub mod commands;
 pub mod deps;
 pub mod error;
 pub mod help;
 pub mod output;
 
+pub use api::RemoteBackend;
+pub use backend::{CliBackend, LocalBackend};
 pub use deps::CliDeps;
 pub use error::{CliError, CliResult};
 
@@ -74,45 +78,45 @@ fn main(argv: &[String], deps: &CliDeps<'_>) -> CliResult<()> {
     if command == "project" {
         let subcommand = args.get(1).map(String::as_str);
         let rest = args.get(2..).unwrap_or(&[]);
-        return commands::projects::run(subcommand, rest, json, deps, deps.runtime);
+        return commands::projects::run(subcommand, rest, json, deps);
     }
 
     if command == "feature" {
         let subcommand = args.get(1).map(String::as_str);
         let rest = args.get(2..).unwrap_or(&[]);
-        return commands::features::run(subcommand, rest, json, deps, deps.runtime);
+        return commands::features::run(subcommand, rest, json, deps);
     }
 
     if command == "issue" {
         let subcommand = args.get(1).map(String::as_str);
         let rest = args.get(2..).unwrap_or(&[]);
-        return commands::issues::run(subcommand, rest, json, deps, deps.runtime);
+        return commands::issues::run(subcommand, rest, json, deps);
     }
 
     if command == "agent" {
         let subcommand = args.get(1).map(String::as_str);
         let rest = args.get(2..).unwrap_or(&[]);
-        return commands::agents::run(subcommand, rest, json, deps, deps.runtime);
+        return commands::agents::run(subcommand, rest, json, deps);
     }
 
     if command == "ready" {
-        return commands::ready::run(&args[1..], json, deps, deps.runtime);
+        return commands::ready::run(&args[1..], json, deps);
     }
 
     if command == "claim" {
-        return commands::claim::run(&args[1..], json, deps, deps.runtime);
+        return commands::claim::run(&args[1..], json, deps);
     }
 
     if command == "review" {
-        return commands::review::run(&args[1..], json, deps, deps.runtime);
+        return commands::review::run(&args[1..], json, deps);
     }
 
     if command == "release" {
-        return commands::release::run(&args[1..], json, deps, deps.runtime);
+        return commands::release::run(&args[1..], json, deps);
     }
 
     if command == "git-branch" {
-        return commands::git_branch::run(&args[1..], json, deps, deps.runtime);
+        return commands::git_branch::run(&args[1..], json, deps);
     }
 
     if UNIMPLEMENTED_COMMANDS.contains(&command.as_str()) {

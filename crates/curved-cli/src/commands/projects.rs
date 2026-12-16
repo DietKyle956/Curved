@@ -3,7 +3,6 @@
 
 use curved_application::use_cases::projects::{
     CreateProjectInput, DeleteProjectInput, ListProjectsOptions, UpdateProjectInput,
-    create_project, delete_project, get_project, list_projects, update_project,
 };
 use curved_domain::{ProjectWithProgress, js_trim};
 
@@ -301,16 +300,15 @@ pub fn run(
     rest: &[String],
     json: bool,
     deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
 ) -> CliResult<()> {
     match subcommand {
-        Some("add") => run_add(rest, json, deps, runtime),
-        Some("list") => run_list(rest, json, deps, runtime),
-        Some("show") => run_show_like("show", rest, json, deps, runtime),
-        Some("archive") => run_show_like("archive", rest, json, deps, runtime),
-        Some("restore") => run_show_like("restore", rest, json, deps, runtime),
-        Some("edit") => run_edit(rest, json, deps, runtime),
-        Some("delete") => run_delete(rest, json, deps, runtime),
+        Some("add") => run_add(rest, json, deps),
+        Some("list") => run_list(rest, json, deps),
+        Some("show") => run_show_like("show", rest, json, deps),
+        Some("archive") => run_show_like("archive", rest, json, deps),
+        Some("restore") => run_show_like("restore", rest, json, deps),
+        Some("edit") => run_edit(rest, json, deps),
+        Some("delete") => run_delete(rest, json, deps),
         None => Err(CliError::Usage(format!(
             "project requires a subcommand ({SUPPORTED})"
         ))),
@@ -320,12 +318,7 @@ pub fn run(
     }
 }
 
-fn run_add(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+fn run_add(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_project_args(rest)?;
     if flags.all {
         return Err(CliError::Usage(
@@ -367,8 +360,7 @@ fn run_add(
         start_date: flags.start,
         target_date: flags.target,
     };
-    let store = deps.ports.reader();
-    let project = runtime.block_on(create_project(store.as_ref(), input))?;
+    let project = deps.backend.create_project(input)?;
     if json {
         output::print_json(&project)?;
     } else {
@@ -380,12 +372,7 @@ fn run_add(
     Ok(())
 }
 
-fn run_list(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+fn run_list(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_project_args(rest)?;
     if !positionals.is_empty() {
         return Err(CliError::Usage(
@@ -397,13 +384,9 @@ fn run_list(
             "--yes is only accepted by project delete".to_string(),
         ));
     }
-    let store = deps.ports.reader();
-    let projects = runtime.block_on(list_projects(
-        store.as_ref(),
-        Some(ListProjectsOptions {
-            include_archived: flags.all,
-        }),
-    ))?;
+    let projects = deps.backend.list_projects(Some(ListProjectsOptions {
+        include_archived: flags.all,
+    }))?;
     if json {
         output::print_json(&projects)?;
     } else {
@@ -421,7 +404,6 @@ fn run_show_like(
     rest: &[String],
     json: bool,
     deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
 ) -> CliResult<()> {
     let (positionals, flags) = parse_project_args(rest)?;
     if has_project_data_flags(&flags) || flags.yes {
@@ -440,15 +422,14 @@ fn run_show_like(
         )));
     }
     let project = if subcommand == "show" {
-        let store = deps.ports.reader();
-        runtime.block_on(get_project(store.as_ref(), key))?
+        deps.backend.get_project(key)?
     } else {
         let input = UpdateProjectInput {
             key: key.clone(),
             archived: Some(subcommand == "archive"),
             ..UpdateProjectInput::default()
         };
-        runtime.block_on(update_project(deps.ports, input))?
+        deps.backend.update_project(input)?
     };
     if json {
         output::print_json(&project)?;
@@ -465,12 +446,7 @@ fn run_show_like(
     Ok(())
 }
 
-fn run_edit(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+fn run_edit(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_project_args(rest)?;
     if flags.all {
         return Err(CliError::Usage(
@@ -518,7 +494,7 @@ fn run_edit(
         actor: None,
         agent: None,
     };
-    let project = runtime.block_on(update_project(deps.ports, input))?;
+    let project = deps.backend.update_project(input)?;
     if json {
         output::print_json(&project)?;
     } else {
@@ -527,12 +503,7 @@ fn run_edit(
     Ok(())
 }
 
-fn run_delete(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+fn run_delete(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_project_args(rest)?;
     if has_project_data_flags(&flags) {
         return Err(CliError::Usage(
@@ -559,7 +530,7 @@ fn run_delete(
         actor: None,
         agent: None,
     };
-    let deleted = runtime.block_on(delete_project(deps.ports, input))?;
+    let deleted = deps.backend.delete_project(input)?;
     if json {
         output::print_json(&serde_json::json!({ "key": deleted.key }))?;
     } else {

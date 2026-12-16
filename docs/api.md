@@ -1,7 +1,8 @@
 # API and webhooks
 
 `curved serve` serves the JSON API under `/api`, the SPA for every other path,
-`GET /api/events`, the passkey routes, and `POST /webhooks/github`. Caddy
+`GET /api/events`, the passkey routes, `POST /webhooks/github`, and the MCP
+streamable HTTP endpoint at exact `/mcp`. Caddy
 terminates TLS and proxies all traffic to that one `app` service. The request
 and response contract below is the same whether you run the binary locally or
 inside the production image.
@@ -39,9 +40,10 @@ leave it unset.
 ## Authentication
 
 Authentication has two lanes. A human session is either
-`Authorization: Bearer <CURVED_UI_TOKEN>` (kept for deploy, health, CLI, MCP, and
+`Authorization: Bearer <CURVED_UI_TOKEN>` (kept for deploy, health, CLI, and
 acceptance) or the `curved_session` cookie minted by `POST /api/session` or a
-passkey login. Sessions are opaque server-side rows: the cookie holds a
+passkey login; `/mcp` accepts only an agent bearer. Sessions are opaque
+server-side rows: the cookie holds a
 32-character base64url nonce (192 bits), only its SHA-256 is stored in
 `auth_sessions`, and the row expires after 30 days, so the cookie is
 `HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000`. Token and passkey logins both
@@ -260,6 +262,7 @@ Issues in archived projects are never ready.
 | `GET` | `/api/issues/:key` | human or agent | `{ issue, events, children }` |
 | `PATCH` | `/api/issues/:key` | human only | `{ issue }`; `title`, `description`, `priority`, `spec`, `feature`; `spec` appends a `spec` event, `feature` appends a `feature` event, and `project` is rejected |
 | `POST` | `/api/issues/:key/transition` | human or agent | `{ issue }` |
+| `POST` | `/api/issues/:key/review` | agent only | `{ issue }`; body `{ summary }`; submits a claimed issue for review, retains the claim, and appends a `review_submitted` event |
 | `POST` | `/api/issues/:key/comments` | human or agent | `{ event }` |
 | `POST` | `/api/issues/:key/block` | agent only | `{ issue }` |
 | `POST` | `/api/issues/:key/unblock` | human only | `{ issue }` |
@@ -271,10 +274,35 @@ Issues in archived projects are never ready.
 | `POST` | `/api/claims/next` | agent only | `{ issue }`; optional `project` filter (malformed key is `validation`, unknown key is `not_found`) |
 | `GET` | `/api/events` | human session cookie only | `text/event-stream`; `ready`, `issues_changed` (project id as `data`), and a 25 second `ping` |
 | `POST` | `/webhooks/github` | `x-hub-signature-256` HMAC of the raw body | Outside `/api`; `{"ok":true}` when an issue moved, `{"ok":true,"ignored":true}` otherwise |
+| `POST` | `/mcp` | agent bearer only | Streamable HTTP MCP JSON-RPC requests; answers with `text/event-stream`; session header `Mcp-Session-Id` |
+| `GET` | `/mcp` | agent bearer only | `text/event-stream` SSE stream for an existing MCP session |
+| `DELETE` | `/mcp` | agent bearer only | Terminates an MCP session |
 
 Mutating `/api` requests with a body must send `Content-Type: application/json`;
 anything else is `400 validation`. An empty body reads as `{}`. The API sends no
 CORS headers, so browser clients run on the same origin.
+
+## MCP over streamable HTTP
+
+`curved serve` mounts the same twelve-tool MCP server over MCP streamable HTTP
+at the exact path `/mcp`, matched before the SPA fallback and outside `/api`;
+Caddy proxies the path unchanged to the one `app` service. A remote harness can
+reach this endpoint with an agent token alone, without a database connection or
+SSH tunnel.
+
+Every method on `/mcp` requires the agent bearer lane,
+`Authorization: Bearer crv_...`; browser session cookies and the UI token are
+not accepted. Missing auth and unknown tokens are `401 not_authenticated`, and a
+UI-token bearer is `403 forbidden_transition`. The token is resolved per
+request, so each call acts as that agent. The transport's Host allowlist covers
+loopback plus every configured WebAuthn origin host and the RP ID.
+
+Sessions are tracked by the `Mcp-Session-Id` header. `POST /mcp` carries JSON-RPC
+requests and answers with `text/event-stream`; clients should send
+`Accept: application/json, text/event-stream`. `GET /mcp` opens the server-sent
+event stream for a session, and `DELETE /mcp` terminates it. The twelve tools,
+their inputs, their results, and their service-layer semantics are the same as
+the stdio server.
 
 ## Errors and static files
 
@@ -285,8 +313,9 @@ Errors share one shape, `{ "error": { "code", "message" } }`. `validation` maps 
 logged to stderr. An unknown `/api` path returns a JSON 404 and never falls back to
 HTML.
 
-Every top-level `GET`/`HEAD` outside `/api`, `/api/*`, and the exact
-`/webhooks/github` is served by `curved serve` from the SPA build: a matching
+Every top-level `GET`/`HEAD` outside `/api`, `/api/*`, the exact
+`/webhooks/github`, and the exact `/mcp` is served by `curved serve` from the
+SPA build: a matching
 file, otherwise `index.html` for client-side routes. A decode failure, NUL,
 backslash, or `.`/`..` segment is a plain-text 404; a missing file, directory, or
 permission error falls back to `index.html`; `HEAD` returns the same headers

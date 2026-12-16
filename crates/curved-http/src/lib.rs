@@ -16,5 +16,5 @@ pub mod spa;
 pub mod sse;
 pub mod webhook;
 
-pub use app::{AppState, create_app, serve};
+pub use app::{AppState, create_app, create_app_with_mcp, serve};
 pub use spa::Spa;

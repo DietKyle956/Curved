@@ -6,11 +6,13 @@
 //! transition, relation, or feature rule is reimplemented here.
 
 mod handlers;
+mod http;
 mod server;
 mod specs;
 mod transport;
 pub mod validate;
 
+pub use http::{McpHttpService, http_service};
 pub use server::{McpServer, serve};
 
 #[cfg(test)]

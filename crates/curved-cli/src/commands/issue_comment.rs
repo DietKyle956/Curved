@@ -5,8 +5,7 @@
 //! `CliResult<()>`, matching every other command module. The module owns a
 //! single subcommand, so no subcommand parameter is needed.
 
-use curved_application::use_cases::agents::authenticate_agent;
-use curved_application::use_cases::comments::{CommentInput, comment_on_issue};
+use curved_application::use_cases::comments::CommentInput;
 
 use crate::deps::CliDeps;
 use crate::error::{CliError, CliResult};
@@ -76,12 +75,7 @@ fn read_comment_body_file(path: &str) -> CliResult<String> {
         .map_err(|error| CliError::Usage(format!("cannot read --body-file {path}: {error}")))
 }
 
-pub fn run(
-    rest: &[String],
-    json: bool,
-    deps: &CliDeps<'_>,
-    runtime: &tokio::runtime::Runtime,
-) -> CliResult<()> {
+pub fn run(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
     let (positionals, flags) = parse_issue_comment_args(rest)?;
     let Some((key, words)) = positionals.split_first() else {
         return Err(CliError::Usage(
@@ -107,22 +101,18 @@ pub fn run(
     // The token is read only for `--as-agent`; an explicit `--actor agent
     // --agent <name>` authenticates by name alone.
     let (actor, agent) = if flags.as_agent {
-        let token = deps.require_agent_token()?;
-        let store = deps.ports.reader();
-        let agent = runtime.block_on(authenticate_agent(store.as_ref(), token))?;
-        (Some("agent".to_string()), Some(agent.name))
+        deps.require_agent_token()?;
+        let agent = deps.backend.authenticate_agent()?;
+        (Some("agent".to_string()), Some(agent))
     } else {
         (flags.actor, flags.agent)
     };
-    let event = runtime.block_on(comment_on_issue(
-        deps.ports,
-        CommentInput {
-            key: key.clone(),
-            body,
-            actor,
-            agent,
-        },
-    ))?;
+    let event = deps.backend.comment_on_issue(CommentInput {
+        key: key.clone(),
+        body,
+        actor,
+        agent,
+    })?;
     if json {
         output::print_json(&event)?;
     } else {
