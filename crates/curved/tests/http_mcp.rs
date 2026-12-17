@@ -336,6 +336,19 @@ async fn mcp_http_accepts_human_or_agent_bearer_and_serves_tools_with_per_reques
         "forbidden_transition: this action is restricted to humans"
     );
 
+    let agent_update_issue = call_tool_error(
+        &server,
+        &alice,
+        &session,
+        12,
+        "update_issue",
+        json!({ "key": "TAC-1", "parent": "TAC-2" }),
+    );
+    assert_eq!(
+        agent_update_issue,
+        "forbidden_transition: this action is restricted to humans"
+    );
+
     let projects = call_tool(&server, &alice, &session, 9, "list_projects", json!({}));
     let project_keys: Vec<&str> = projects["projects"]
         .as_array()
@@ -380,6 +393,7 @@ async fn mcp_http_accepts_human_or_agent_bearer_and_serves_tools_with_per_reques
     assert_eq!(issue_keys, ["TAC-1", "TAC-2"]);
     assert_eq!(issues["issues"][0]["title"], "First updated by human");
     assert_eq!(issues["issues"][0]["status"], "todo");
+    assert_eq!(issues["issues"][0]["parentKey"], Value::Null);
     assert_eq!(
         issues["issues"][0]["allowedTransitions"],
         json!(["in_progress"])

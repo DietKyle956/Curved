@@ -6,8 +6,8 @@
 //! Unicode code points, and the messages are the pinned zod wording. The
 //! `null` case is a type error for ordinary optionals because an explicit
 //! `null` is not an absent optional field; fields whose schema allows null
-//! (update_issue.feature, project priority/dates) use dedicated nullable
-//! helpers that distinguish absent, null, and a value.
+//! (update_issue.parent/feature, project priority/dates) use dedicated
+//! nullable helpers that distinguish absent, null, and a value.
 
 use serde_json::{Map, Value};
 
@@ -137,6 +137,7 @@ pub struct UpdateIssueArgs {
     pub description: Option<String>,
     pub priority: Option<i64>,
     pub spec: Option<bool>,
+    pub parent: Option<Option<String>>,
     pub feature: Option<Option<i64>>,
 }
 
@@ -339,6 +340,15 @@ fn optional_issue_key(args: &Args, field: &str) -> Result<Option<String>, String
         Ok(Some(value))
     } else {
         Err(ISSUE_KEY_MESSAGE.to_owned())
+    }
+}
+
+fn nullable_issue_key(args: &Args, field: &str) -> Result<Option<Option<String>>, String> {
+    match nullable_string(args, field)? {
+        None => Ok(None),
+        Some(None) => Ok(Some(None)),
+        Some(Some(value)) if is_issue_key(&value) => Ok(Some(Some(value))),
+        Some(Some(_)) => Err(ISSUE_KEY_MESSAGE.to_owned()),
     }
 }
 
@@ -889,22 +899,30 @@ pub fn update_issue(args: &Args) -> Result<UpdateIssueArgs, Vec<String>> {
     );
     let priority = push(&mut issues, "priority", priority(args, "priority"));
     let spec = push(&mut issues, "spec", optional_boolean(args, "spec"));
+    let parent = push(&mut issues, "parent", nullable_issue_key(args, "parent"));
     let feature = push(
         &mut issues,
         "feature",
         nullable_feature_number(args, "feature"),
     );
-    match (key, title, description, priority, spec, feature) {
-        (Some(key), Some(title), Some(description), Some(priority), Some(spec), Some(feature)) => {
-            Ok(UpdateIssueArgs {
-                key,
-                title,
-                description,
-                priority,
-                spec,
-                feature,
-            })
-        }
+    match (key, title, description, priority, spec, parent, feature) {
+        (
+            Some(key),
+            Some(title),
+            Some(description),
+            Some(priority),
+            Some(spec),
+            Some(parent),
+            Some(feature),
+        ) => Ok(UpdateIssueArgs {
+            key,
+            title,
+            description,
+            priority,
+            spec,
+            parent,
+            feature,
+        }),
         _ => Err(issues),
     }
 }

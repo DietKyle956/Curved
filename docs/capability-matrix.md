@@ -96,7 +96,7 @@ agent-only tools reject a human credential with `forbidden_transition`.
 | `set_issue_labels` | H | Replaces an issue's label set, upserting project labels, and returns the issue. | `POST /api/issues/:key/labels` | `issue label` |
 | `submit_for_review` | A | Submits the caller's claimed issue for review with a summary and returns it. | `POST /api/issues/:key/review` | `review` |
 | `unblock_issue` | H | Clears an issue's blocked reason, appends an `unblocked` event, and returns the issue. | `POST /api/issues/:key/unblock` | `issue unblock` |
-| `update_issue` | H | Edits an issue's title, description, priority, spec flag, or feature relation and returns the issue. | `PATCH /api/issues/:key` | `issue edit`, `issue spec`, `issue unspec` |
+| `update_issue` | H | Edits an issue's title, description, priority, spec flag, parent, or feature relation and returns the issue. | `PATCH /api/issues/:key` | `issue edit`, `issue spec`, `issue unspec` |
 | `update_project` | H | Edits project fields, archive state, priority, or dates and returns the project. | `PATCH /api/projects/:key` | `project edit`, `project archive`, `project restore` |
 
 ## HTTP routes
