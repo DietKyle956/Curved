@@ -268,8 +268,32 @@ export function relationCandidates(
     .map((key) => ({ key, title: titles.get(key) ?? "" }));
 }
 
-export function parentCandidates(issues: readonly Issue[]): RelationCandidate[] {
+export function parentCandidates(
+  issues: readonly Issue[],
+  options: { excludeKey?: string; currentParentKey?: string | null } = {},
+): RelationCandidate[] {
+  const byKey = new Map(issues.map((issue) => [issue.key, issue]));
   return [...issues]
+    .filter((issue) => {
+      if (issue.key === options.excludeKey) {
+        return false;
+      }
+      if (options.excludeKey !== undefined) {
+        const seen = new Set<string>();
+        let parentKey = issue.parentKey;
+        while (parentKey !== null && !seen.has(parentKey)) {
+          if (parentKey === options.excludeKey) {
+            return false;
+          }
+          seen.add(parentKey);
+          parentKey = byKey.get(parentKey)?.parentKey ?? null;
+        }
+      }
+      if (issue.key === options.currentParentKey) {
+        return true;
+      }
+      return !(issue.isSpec && issue.status === "done");
+    })
     .sort((left, right) => left.number - right.number)
     .map((issue) => ({ key: issue.key, title: issue.title }));
 }

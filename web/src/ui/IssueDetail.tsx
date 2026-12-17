@@ -1,8 +1,8 @@
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols | L<start>-<end>
-// timeline + skeleton | EventIcon, TimelineEvent, DetailSkeleton | L58-166
-// detail panel | IssueDetailProps, IssueDetail | L168-857
-// relation rows | RelationRow, IssueChildrenRow | L859-944
+// timeline + skeleton | EventIcon, TimelineEvent, DetailSkeleton | L58-167
+// detail panel | IssueDetailProps, IssueDetail | L169-899
+// relation rows | RelationRow, IssueChildrenRow | L901-986
 
 import {
   ArrowUUpLeft,
@@ -29,6 +29,7 @@ import {
   STATUS_LABEL,
   absoluteTime,
   eventDetail,
+  parentCandidates,
   relativeTime,
 } from "../domain/presentation.ts";
 import type {
@@ -181,7 +182,12 @@ interface IssueDetailProps {
   onComment: (key: string, body: string) => Promise<boolean>;
   onUpdate: (
     key: string,
-    fields: { title?: string; description?: string; priority?: Priority },
+    fields: {
+      title?: string;
+      description?: string;
+      priority?: Priority;
+      parent?: string | null;
+    },
   ) => Promise<boolean>;
   onSetLabels: (key: string, labels: string[]) => Promise<boolean>;
   onSaveRelations: (
@@ -232,6 +238,7 @@ export function IssueDetail({
   const [unblocking, setUnblocking] = useState(false);
   const [savingSpec, setSavingSpec] = useState(false);
   const [savingFeature, setSavingFeature] = useState(false);
+  const [savingParent, setSavingParent] = useState(false);
 
   const issue = timeline?.issue ?? null;
   const children = timeline?.children ?? [];
@@ -345,6 +352,15 @@ export function IssueDetail({
     setSavingFeature(true);
     await onSetFeature(issue.key, value === "" ? null : Number(value));
     setSavingFeature(false);
+  }
+
+  async function changeParent(value: string): Promise<void> {
+    if (issue === null) {
+      return;
+    }
+    setSavingParent(true);
+    await onUpdate(issue.key, { parent: value === "" ? null : value });
+    setSavingParent(false);
   }
 
   return (
@@ -783,6 +799,32 @@ export function IssueDetail({
                       children={children}
                       onOpen={onOpenIssueKey}
                     />
+                    <div className="flex items-center gap-3">
+                      <span className="w-20 shrink-0 font-mono text-[9.5px] text-fg-muted">
+                        Set parent
+                      </span>
+                      <select
+                        data-testid="issue-parent-select"
+                        aria-label="Change parent"
+                        aria-busy={savingParent}
+                        value={issue.parentKey ?? ""}
+                        disabled={savingParent}
+                        onChange={(event) => {
+                          void changeParent(event.target.value);
+                        }}
+                        className="field-input min-w-0 flex-1 py-0.5 text-[10.5px] disabled:opacity-60"
+                      >
+                        <option value="">No parent</option>
+                        {parentCandidates(issues, {
+                          excludeKey: issue.key,
+                          currentParentKey: issue.parentKey,
+                        }).map((candidate) => (
+                          <option key={candidate.key} value={candidate.key}>
+                            {candidate.key} · {candidate.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 </section>
 
