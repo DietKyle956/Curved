@@ -1271,6 +1271,245 @@ async function cliLeg(databaseUrl) {
     `issue show ${specChild.key} printed no "children: 0": ${JSON.stringify(truncate(childShow.stdout))}`,
   );
 
+  // CRV-61: `issue edit --parent` reparents and clears without appending a
+  // timeline event, keeps the issue in its project, and moves the child
+  // between the two parents' direct-child lists in `issue show`.
+  const reparentShow = async (key) =>
+    readCliJson(
+      leg,
+      await runCli(databaseUrl, ["issue", "show", key, "--json"]),
+      `issue show ${key} for reparenting`,
+    );
+  const reparentChildren = (shown) =>
+    Array.isArray(shown?.children)
+      ? shown.children.map((child) => child?.key)
+      : [];
+  const reparentEvents = (shown) =>
+    Array.isArray(shown?.events) ? shown.events.map((event) => event?.id) : [];
+  const reparentParentA = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "add",
+      specProject,
+      "Reparent parent A",
+      "--json",
+    ]),
+    "issue add reparent parent A",
+  );
+  const reparentParentB = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "add",
+      specProject,
+      "Reparent parent B",
+      "--json",
+    ]),
+    "issue add reparent parent B",
+  );
+  const reparentChild = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "add",
+      specProject,
+      "Reparent child",
+      "--json",
+    ]),
+    "issue add reparent child",
+  );
+  assert(
+    leg,
+    reparentParentA.parentKey === null &&
+      reparentParentB.parentKey === null &&
+      reparentChild.parentKey === null &&
+      reparentParentA.projectKey === specProject &&
+      reparentParentB.projectKey === specProject &&
+      reparentChild.projectKey === specProject,
+    `reparent setup returned ${JSON.stringify({
+      parentA: reparentParentA.parentKey,
+      parentB: reparentParentB.parentKey,
+      child: reparentChild.parentKey,
+      projectKeys: [
+        reparentParentA.projectKey,
+        reparentParentB.projectKey,
+        reparentChild.projectKey,
+      ],
+    })}`,
+  );
+  const reparentInitialEvents = {
+    child: reparentEvents(await reparentShow(reparentChild.key)),
+    parentA: reparentEvents(await reparentShow(reparentParentA.key)),
+    parentB: reparentEvents(await reparentShow(reparentParentB.key)),
+  };
+  const reparentToA = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "edit",
+      reparentChild.key,
+      "--parent",
+      reparentParentA.key,
+      "--json",
+    ]),
+    "issue edit reparent to parent A",
+  );
+  assert(
+    leg,
+    reparentToA.parentKey === reparentParentA.key &&
+      reparentToA.parentId === reparentParentA.id &&
+      reparentToA.projectKey === specProject,
+    `issue edit --parent A returned ${JSON.stringify({
+      parentKey: reparentToA.parentKey,
+      parentId: reparentToA.parentId,
+      projectKey: reparentToA.projectKey,
+    })}`,
+  );
+  const reparentAChildren = reparentChildren(
+    await reparentShow(reparentParentA.key),
+  );
+  const reparentBChildren = reparentChildren(
+    await reparentShow(reparentParentB.key),
+  );
+  const reparentChildAfterA = await reparentShow(reparentChild.key);
+  assert(
+    leg,
+    reparentAChildren.includes(reparentChild.key) &&
+      !reparentBChildren.includes(reparentChild.key),
+    `after reparent to A children were A=${JSON.stringify(reparentAChildren)} B=${JSON.stringify(reparentBChildren)}, expected A to list ${reparentChild.key}`,
+  );
+  assert(
+    leg,
+    reparentChildAfterA.parentKey === reparentParentA.key &&
+      reparentChildAfterA.parentId === reparentParentA.id &&
+      reparentChildAfterA.projectKey === specProject &&
+      JSON.stringify(reparentEvents(reparentChildAfterA)) ===
+        JSON.stringify(reparentInitialEvents.child),
+    `after reparent to A child show was ${JSON.stringify({
+      parentKey: reparentChildAfterA.parentKey,
+      parentId: reparentChildAfterA.parentId,
+      projectKey: reparentChildAfterA.projectKey,
+      events: reparentEvents(reparentChildAfterA),
+    })}, expected parent ${reparentParentA.key} and events ${JSON.stringify(reparentInitialEvents.child)}`,
+  );
+
+  const reparentToB = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "edit",
+      reparentChild.key,
+      "--parent",
+      reparentParentB.key,
+      "--json",
+    ]),
+    "issue edit reparent to parent B",
+  );
+  assert(
+    leg,
+    reparentToB.parentKey === reparentParentB.key &&
+      reparentToB.parentId === reparentParentB.id &&
+      reparentToB.projectKey === specProject,
+    `issue edit --parent B returned ${JSON.stringify({
+      parentKey: reparentToB.parentKey,
+      parentId: reparentToB.parentId,
+      projectKey: reparentToB.projectKey,
+    })}`,
+  );
+  const reparentAChildrenAfterMove = reparentChildren(
+    await reparentShow(reparentParentA.key),
+  );
+  const reparentBChildrenAfterMove = reparentChildren(
+    await reparentShow(reparentParentB.key),
+  );
+  const reparentChildAfterB = await reparentShow(reparentChild.key);
+  assert(
+    leg,
+    !reparentAChildrenAfterMove.includes(reparentChild.key) &&
+      reparentBChildrenAfterMove.includes(reparentChild.key),
+    `after reparent to B children were A=${JSON.stringify(reparentAChildrenAfterMove)} B=${JSON.stringify(reparentBChildrenAfterMove)}, expected B to list ${reparentChild.key}`,
+  );
+  assert(
+    leg,
+    reparentChildAfterB.parentKey === reparentParentB.key &&
+      reparentChildAfterB.parentId === reparentParentB.id &&
+      reparentChildAfterB.projectKey === specProject &&
+      JSON.stringify(reparentEvents(reparentChildAfterB)) ===
+        JSON.stringify(reparentInitialEvents.child),
+    `after reparent to B child show was ${JSON.stringify({
+      parentKey: reparentChildAfterB.parentKey,
+      parentId: reparentChildAfterB.parentId,
+      projectKey: reparentChildAfterB.projectKey,
+      events: reparentEvents(reparentChildAfterB),
+    })}, expected parent ${reparentParentB.key} and events ${JSON.stringify(reparentInitialEvents.child)}`,
+  );
+
+  const reparentCleared = readCliJson(
+    leg,
+    await runCli(databaseUrl, [
+      "issue",
+      "edit",
+      reparentChild.key,
+      "--parent",
+      "none",
+      "--json",
+    ]),
+    "issue edit clear parent",
+  );
+  assert(
+    leg,
+    reparentCleared.parentKey === null &&
+      reparentCleared.parentId === null &&
+      reparentCleared.projectKey === specProject,
+    `issue edit --parent none returned ${JSON.stringify({
+      parentKey: reparentCleared.parentKey,
+      parentId: reparentCleared.parentId,
+      projectKey: reparentCleared.projectKey,
+    })}`,
+  );
+  const reparentAChildrenAfterClear = reparentChildren(
+    await reparentShow(reparentParentA.key),
+  );
+  const reparentBChildrenAfterClear = reparentChildren(
+    await reparentShow(reparentParentB.key),
+  );
+  const reparentChildAfterClear = await reparentShow(reparentChild.key);
+  assert(
+    leg,
+    !reparentAChildrenAfterClear.includes(reparentChild.key) &&
+      !reparentBChildrenAfterClear.includes(reparentChild.key),
+    `after clearing parent children were A=${JSON.stringify(reparentAChildrenAfterClear)} B=${JSON.stringify(reparentBChildrenAfterClear)}, expected neither to list ${reparentChild.key}`,
+  );
+  assert(
+    leg,
+    reparentChildAfterClear.parentKey === null &&
+      reparentChildAfterClear.parentId === null &&
+      reparentChildAfterClear.projectKey === specProject,
+    `after clearing parent child show was ${JSON.stringify({
+      parentKey: reparentChildAfterClear.parentKey,
+      parentId: reparentChildAfterClear.parentId,
+      projectKey: reparentChildAfterClear.projectKey,
+    })}`,
+  );
+  const reparentFinalChildEvents = reparentEvents(reparentChildAfterClear);
+  const reparentFinalAEvents = reparentEvents(
+    await reparentShow(reparentParentA.key),
+  );
+  const reparentFinalBEvents = reparentEvents(
+    await reparentShow(reparentParentB.key),
+  );
+  assert(
+    leg,
+    JSON.stringify(reparentFinalChildEvents) ===
+        JSON.stringify(reparentInitialEvents.child) &&
+      JSON.stringify(reparentFinalAEvents) ===
+        JSON.stringify(reparentInitialEvents.parentA) &&
+      JSON.stringify(reparentFinalBEvents) ===
+        JSON.stringify(reparentInitialEvents.parentB),
+    `parent edits changed timelines: child=${JSON.stringify(reparentFinalChildEvents)}, A=${JSON.stringify(reparentFinalAEvents)}, B=${JSON.stringify(reparentFinalBEvents)}, expected ${JSON.stringify(reparentInitialEvents)}`,
+  );
+
   // CRV-13: a spec is human-owned, starts in todo, and cannot reach done while
   // a direct child is unfinished.
   const realSpec = readCliJson(
@@ -2019,6 +2258,246 @@ async function mcpLeg(databaseUrl, alphaToken) {
     leg,
     exit.code === 0,
     `mcp exited ${exit.code}${exit.signal === null ? "" : ` (signal ${exit.signal})`}${stderr.trim() === "" ? "" : `: ${truncate(stderr)}`}`,
+  );
+
+  // CRV-61: a stdio session holding a UI token authenticates as the human
+  // operator. Reparent the existing MCP child onto a second parent, move both
+  // parents' `children` lists, then clear it again. JSON-RPC ids continue after
+  // the agent session's calls so every request in this leg is unique.
+  const humanUiToken = "acceptance-mcp-human-ui";
+  const human = supervise(
+    spawn(mcpBin, ["mcp"], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        DATABASE_URL: databaseUrl,
+        CURVED_AGENT_TOKEN: "",
+        CURVED_UI_TOKEN: humanUiToken,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    }),
+    false,
+  );
+  const humanPending = new Map();
+  const humanInvalid = [];
+  let humanBuffered = "";
+  let humanStderr = "";
+  human.stdout.setEncoding("utf8");
+  human.stdout.on("data", (chunk) => {
+    humanBuffered += chunk;
+    let index;
+    while ((index = humanBuffered.indexOf("\n")) !== -1) {
+      const line = humanBuffered.slice(0, index).trim();
+      humanBuffered = humanBuffered.slice(index + 1);
+      if (line === "") {
+        continue;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        humanInvalid.push(line);
+        continue;
+      }
+      if (
+        parsed !== null &&
+        typeof parsed === "object" &&
+        typeof parsed.id === "number" &&
+        humanPending.has(parsed.id)
+      ) {
+        humanPending.get(parsed.id)(parsed);
+        humanPending.delete(parsed.id);
+      }
+    }
+  });
+  human.stderr.setEncoding("utf8");
+  human.stderr.on("data", (chunk) => {
+    process.stderr.write(chunk);
+    humanStderr += chunk;
+    if (humanStderr.length > 20_000) {
+      humanStderr = humanStderr.slice(-20_000);
+    }
+  });
+  human.stdin.on("error", () => {
+    // The server may close stdin first; the exit code is what matters.
+  });
+  const humanClosed = new Promise((done) => {
+    human.once("close", (code, signal) => done({ code, signal }));
+    human.once("error", (error) => done({ code: null, signal: null, error }));
+  });
+  const humanRequest = (id, method, params) => {
+    const deferred = Promise.withResolvers();
+    humanPending.set(id, deferred.resolve);
+    human.stdin.write(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method,
+        params,
+      })}\n`,
+    );
+    return withTimeout(
+      deferred.promise,
+      MCP_RESPONSE_TIMEOUT_MS,
+      leg,
+      `human ${method} response`,
+    );
+  };
+  const humanTool = (id, name, args) =>
+    humanRequest(id, "tools/call", { name, arguments: args });
+
+  const mcpHumanInit = await humanRequest(16, "initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "curved-acceptance-human", version: "0.0.0" },
+  });
+  assert(
+    leg,
+    mcpHumanInit?.result?.serverInfo?.name === "curved",
+    `human initialize returned ${JSON.stringify(truncate(JSON.stringify(mcpHumanInit)))}`,
+  );
+  human.stdin.write(
+    `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+  );
+
+  const mcpSecondParent = toolPayload(
+    await humanTool(17, "create_issue", {
+      project: mcpProject,
+      title: "MCP second hierarchy parent",
+    }),
+    "create_issue second parent",
+  );
+  assert(
+    leg,
+    typeof mcpSecondParent?.key === "string" &&
+      mcpSecondParent.key.startsWith(`${mcpProject}-`) &&
+      Number.isInteger(mcpSecondParent?.id),
+    `create_issue second parent returned ${JSON.stringify(truncate(JSON.stringify(mcpSecondParent)))}`,
+  );
+  const mcpReparented = toolPayload(
+    await humanTool(18, "update_issue", {
+      key: mcpChild.key,
+      parent: mcpSecondParent.key,
+    }),
+    "update_issue reparent",
+  );
+  assert(
+    leg,
+    mcpReparented?.key === mcpChild.key &&
+      mcpReparented?.parentKey === mcpSecondParent.key &&
+      mcpReparented?.parentId === mcpSecondParent.id &&
+      mcpReparented?.projectKey === mcpProject,
+    `update_issue reparent returned ${JSON.stringify({
+      key: mcpReparented?.key,
+      parentKey: mcpReparented?.parentKey,
+      parentId: mcpReparented?.parentId,
+      projectKey: mcpReparented?.projectKey,
+    })}, expected parent ${mcpSecondParent.key}`,
+  );
+  const mcpOldParentAfterReparent = toolPayload(
+    await humanTool(19, "get_issue", { key: mcpParent.key }),
+    "get_issue old parent after reparent",
+  );
+  const mcpOldChildrenAfterReparent = Array.isArray(
+    mcpOldParentAfterReparent?.children,
+  )
+    ? mcpOldParentAfterReparent.children.map((entry) => entry?.key)
+    : [];
+  assert(
+    leg,
+    !mcpOldChildrenAfterReparent.includes(mcpChild.key),
+    `get_issue old parent after reparent listed children ${JSON.stringify(mcpOldChildrenAfterReparent)}, expected it to omit ${mcpChild.key}`,
+  );
+  const mcpNewParentAfterReparent = toolPayload(
+    await humanTool(20, "get_issue", { key: mcpSecondParent.key }),
+    "get_issue new parent after reparent",
+  );
+  const mcpNewChildrenAfterReparent = Array.isArray(
+    mcpNewParentAfterReparent?.children,
+  )
+    ? mcpNewParentAfterReparent.children.map((entry) => entry?.key)
+    : [];
+  assert(
+    leg,
+    mcpNewChildrenAfterReparent.includes(mcpChild.key),
+    `get_issue new parent after reparent listed children ${JSON.stringify(mcpNewChildrenAfterReparent)}, expected it to include ${mcpChild.key}`,
+  );
+  const mcpParentCleared = toolPayload(
+    await humanTool(21, "update_issue", {
+      key: mcpChild.key,
+      parent: null,
+    }),
+    "update_issue clear parent",
+  );
+  assert(
+    leg,
+    mcpParentCleared?.key === mcpChild.key &&
+      mcpParentCleared?.parentKey === null &&
+      mcpParentCleared?.parentId === null &&
+      mcpParentCleared?.projectKey === mcpProject,
+    `update_issue clear parent returned ${JSON.stringify({
+      key: mcpParentCleared?.key,
+      parentKey: mcpParentCleared?.parentKey,
+      parentId: mcpParentCleared?.parentId,
+      projectKey: mcpParentCleared?.projectKey,
+    })}`,
+  );
+  const mcpFormerParentAfterClear = toolPayload(
+    await humanTool(22, "get_issue", { key: mcpSecondParent.key }),
+    "get_issue former parent after clear",
+  );
+  const mcpFormerChildrenAfterClear = Array.isArray(
+    mcpFormerParentAfterClear?.children,
+  )
+    ? mcpFormerParentAfterClear.children.map((entry) => entry?.key)
+    : [];
+  assert(
+    leg,
+    !mcpFormerChildrenAfterClear.includes(mcpChild.key),
+    `get_issue former parent after clear listed children ${JSON.stringify(mcpFormerChildrenAfterClear)}, expected it to omit ${mcpChild.key}`,
+  );
+  const mcpChildAfterClear = toolPayload(
+    await humanTool(23, "get_issue", { key: mcpChild.key }),
+    "get_issue child after clear",
+  );
+  assert(
+    leg,
+    mcpChildAfterClear?.issue?.key === mcpChild.key &&
+      mcpChildAfterClear?.issue?.parentKey === null &&
+      mcpChildAfterClear?.issue?.parentId === null &&
+      mcpChildAfterClear?.issue?.projectKey === mcpProject,
+    `get_issue child after clear returned ${JSON.stringify({
+      key: mcpChildAfterClear?.issue?.key,
+      parentKey: mcpChildAfterClear?.issue?.parentKey,
+      parentId: mcpChildAfterClear?.issue?.parentId,
+      projectKey: mcpChildAfterClear?.issue?.projectKey,
+    })}`,
+  );
+
+  human.stdin.end();
+  let humanExit;
+  try {
+    humanExit = await withTimeout(
+      humanClosed,
+      MCP_EXIT_TIMEOUT_MS,
+      leg,
+      "human mcp stdio exit",
+    );
+  } catch (error) {
+    throw new AcceptanceFailure(
+      leg,
+      `${error.message}${humanStderr.trim() === "" ? "" : ` (stderr: ${truncate(humanStderr)})`}`,
+    );
+  }
+  assert(
+    leg,
+    humanInvalid.length === 0,
+    `human mcp stdout had ${humanInvalid.length} non-JSON line(s): ${JSON.stringify(truncate(humanInvalid.join(" | ")))}`,
+  );
+  assert(
+    leg,
+    humanExit.code === 0,
+    `human mcp exited ${humanExit.code}${humanExit.signal === null ? "" : ` (signal: ${humanExit.signal})`}${humanStderr.trim() === "" ? "" : `: ${truncate(humanStderr)}`}`,
   );
 }
 
@@ -3198,6 +3677,182 @@ async function httpLeg(server, databaseUrl, alphaToken) {
     afterIssuePatch.body?.events?.length === beforeIssuePatch.body.events.length,
     `PATCH /api/issues/${httpChildKey} changed the timeline from ${beforeIssuePatch.body.events.length} to ${JSON.stringify(afterIssuePatch.body?.events?.length)}, expected no new event`,
   );
+
+  // CRV-61: parent PATCH reparents and clears while preserving the project,
+  // moves the child between the two parents' children lists, and appends no
+  // timeline event on the child or either parent.
+  const httpSecondParent = await postIssue({
+    project: hierarchyProject,
+    title: "HTTP hierarchy second parent",
+  });
+  assert(
+    leg,
+    httpSecondParent.status === 201 &&
+      typeof httpSecondParent.body?.issue?.key === "string" &&
+      httpSecondParent.body.issue.key.startsWith(`${hierarchyProject}-`),
+    `POST /api/issues second parent returned ${httpSecondParent.status}: ${truncate(httpSecondParent.raw)}`,
+  );
+  const httpSecondParentKey = httpSecondParent.body.issue.key;
+  const httpSecondParentId = httpSecondParent.body.issue.id;
+  await assertOwner("POST /api/issues 201");
+  const httpSecondParentBaseline = await issueDetail(
+    baseUrl,
+    bearer,
+    httpSecondParentKey,
+  );
+  assert(
+    leg,
+    httpSecondParentBaseline.status === 200 &&
+      Array.isArray(httpSecondParentBaseline.body?.events),
+    `GET /api/issues/${httpSecondParentKey} before reparent returned ${httpSecondParentBaseline.status}`,
+  );
+  await assertOwner(`GET /api/issues/${httpSecondParentKey} 200`);
+
+  const httpReparent = await issueWrite(
+    "PATCH",
+    `/api/issues/${httpChildKey}`,
+    { parent: httpSecondParentKey },
+  );
+  assert(
+    leg,
+    httpReparent.status === 200 &&
+      httpReparent.body?.issue?.key === httpChildKey &&
+      httpReparent.body?.issue?.parentKey === httpSecondParentKey &&
+      httpReparent.body?.issue?.parentId === httpSecondParentId &&
+      httpReparent.body?.issue?.projectKey === hierarchyProject,
+    `PATCH /api/issues/${httpChildKey} parent returned ${httpReparent.status}: ${truncate(httpReparent.raw)}`,
+  );
+  await assertOwner(`PATCH /api/issues/${httpChildKey} 200`);
+  const childAfterReparent = await issueDetail(baseUrl, bearer, httpChildKey);
+  assert(
+    leg,
+    childAfterReparent.status === 200 &&
+      childAfterReparent.body?.issue?.parentKey === httpSecondParentKey &&
+      childAfterReparent.body?.issue?.parentId === httpSecondParentId &&
+      childAfterReparent.body?.issue?.projectKey === hierarchyProject &&
+      childAfterReparent.body?.events?.length === afterIssuePatch.body.events.length,
+    `PATCH /api/issues/${httpChildKey} reparent left ${JSON.stringify({
+      status: childAfterReparent.status,
+      parentKey: childAfterReparent.body?.issue?.parentKey,
+      parentId: childAfterReparent.body?.issue?.parentId,
+      projectKey: childAfterReparent.body?.issue?.projectKey,
+      events: childAfterReparent.body?.events?.length,
+    })}, expected parent ${httpSecondParentKey} and ${afterIssuePatch.body.events.length} events`,
+  );
+  await assertOwner(`GET /api/issues/${httpChildKey} 200`);
+  const oldParentAfterReparent = await issueDetail(
+    baseUrl,
+    bearer,
+    httpParentKey,
+  );
+  const oldParentChildrenAfterReparent = Array.isArray(
+    oldParentAfterReparent.body?.children,
+  )
+    ? oldParentAfterReparent.body.children.map((entry) => entry?.key)
+    : [];
+  assert(
+    leg,
+    oldParentAfterReparent.status === 200 &&
+      !oldParentChildrenAfterReparent.includes(httpChildKey) &&
+      oldParentAfterReparent.body?.events?.length ===
+        httpParentDetailBody.events.length,
+    `GET /api/issues/${httpParentKey} after reparent returned ${JSON.stringify({
+      status: oldParentAfterReparent.status,
+      children: oldParentChildrenAfterReparent,
+      events: oldParentAfterReparent.body?.events?.length,
+    })}, expected it to omit ${httpChildKey} with ${httpParentDetailBody.events.length} events`,
+  );
+  await assertOwner(`GET /api/issues/${httpParentKey} 200`);
+  const newParentAfterReparent = await issueDetail(
+    baseUrl,
+    bearer,
+    httpSecondParentKey,
+  );
+  const newParentChildrenAfterReparent = Array.isArray(
+    newParentAfterReparent.body?.children,
+  )
+    ? newParentAfterReparent.body.children.map((entry) => entry?.key)
+    : [];
+  assert(
+    leg,
+    newParentAfterReparent.status === 200 &&
+      newParentChildrenAfterReparent.includes(httpChildKey) &&
+      newParentAfterReparent.body?.events?.length ===
+        httpSecondParentBaseline.body.events.length,
+    `GET /api/issues/${httpSecondParentKey} after reparent returned ${JSON.stringify({
+      status: newParentAfterReparent.status,
+      children: newParentChildrenAfterReparent,
+      events: newParentAfterReparent.body?.events?.length,
+    })}, expected it to include ${httpChildKey} with ${httpSecondParentBaseline.body.events.length} events`,
+  );
+  await assertOwner(`GET /api/issues/${httpSecondParentKey} 200`);
+
+  const httpClearParent = await issueWrite(
+    "PATCH",
+    `/api/issues/${httpChildKey}`,
+    { parent: null },
+  );
+  assert(
+    leg,
+    httpClearParent.status === 200 &&
+      httpClearParent.body?.issue?.key === httpChildKey &&
+      httpClearParent.body?.issue?.parentKey === null &&
+      httpClearParent.body?.issue?.parentId === null &&
+      httpClearParent.body?.issue?.projectKey === hierarchyProject,
+    `PATCH /api/issues/${httpChildKey} clear parent returned ${httpClearParent.status}: ${truncate(httpClearParent.raw)}`,
+  );
+  await assertOwner(`PATCH /api/issues/${httpChildKey} 200`);
+  const childAfterClear = await issueDetail(baseUrl, bearer, httpChildKey);
+  assert(
+    leg,
+    childAfterClear.status === 200 &&
+      childAfterClear.body?.issue?.parentKey === null &&
+      childAfterClear.body?.issue?.parentId === null &&
+      childAfterClear.body?.issue?.projectKey === hierarchyProject &&
+      childAfterClear.body?.events?.length === afterIssuePatch.body.events.length,
+    `PATCH /api/issues/${httpChildKey} clear left ${JSON.stringify({
+      status: childAfterClear.status,
+      parentKey: childAfterClear.body?.issue?.parentKey,
+      parentId: childAfterClear.body?.issue?.parentId,
+      projectKey: childAfterClear.body?.issue?.projectKey,
+      events: childAfterClear.body?.events?.length,
+    })}, expected no parent and ${afterIssuePatch.body.events.length} events`,
+  );
+  await assertOwner(`GET /api/issues/${httpChildKey} 200`);
+  const oldParentAfterClear = await issueDetail(
+    baseUrl,
+    bearer,
+    httpParentKey,
+  );
+  const oldParentChildrenAfterClear = Array.isArray(
+    oldParentAfterClear.body?.children,
+  )
+    ? oldParentAfterClear.body.children.map((entry) => entry?.key)
+    : [];
+  const formerParentAfterClear = await issueDetail(
+    baseUrl,
+    bearer,
+    httpSecondParentKey,
+  );
+  const formerParentChildrenAfterClear = Array.isArray(
+    formerParentAfterClear.body?.children,
+  )
+    ? formerParentAfterClear.body.children.map((entry) => entry?.key)
+    : [];
+  assert(
+    leg,
+    oldParentAfterClear.status === 200 &&
+      !oldParentChildrenAfterClear.includes(httpChildKey) &&
+      oldParentAfterClear.body?.events?.length ===
+        httpParentDetailBody.events.length &&
+      formerParentAfterClear.status === 200 &&
+      !formerParentChildrenAfterClear.includes(httpChildKey) &&
+      formerParentAfterClear.body?.events?.length ===
+        httpSecondParentBaseline.body.events.length,
+    `parent child lists after clear were old=${JSON.stringify(oldParentChildrenAfterClear)} former=${JSON.stringify(formerParentChildrenAfterClear)}, expected neither to list ${httpChildKey}; events old=${JSON.stringify(oldParentAfterClear.body?.events?.length)} former=${JSON.stringify(formerParentAfterClear.body?.events?.length)}`,
+  );
+  await assertOwner(`GET /api/issues/${httpParentKey} 200`);
+  await assertOwner(`GET /api/issues/${httpSecondParentKey} 200`);
 
   const agentIssuePatch = await issueWrite(
     "PATCH",
