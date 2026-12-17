@@ -152,7 +152,7 @@ async fn issue_edit_contract() {
     // 2. No field flag reaches the service, which rejects an empty edit.
     assert_eq!(
         fail(&db, &["issue", "edit", "TAC-1"], 1),
-        "validation: at least one of title, description, priority, spec, or feature is required\n"
+        "validation: at least one of title, description, priority, spec, feature, or parent is required\n"
     );
 
     // 3. Priority is converted like `Number()` and then range checked, so the

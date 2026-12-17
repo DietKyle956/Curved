@@ -52,6 +52,7 @@ fn run(rest: &[String], json: bool, deps: &CliDeps<'_>, is_spec: bool) -> CliRes
         priority: None,
         spec: Some(is_spec),
         feature: None,
+        parent: None,
         actor: None,
         agent: None,
     })?;

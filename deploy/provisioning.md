@@ -2488,13 +2488,22 @@ baked at build time, so it proves the binary came from this checkout.
 `curved ready` lists the ready
 queue plus the agent's busy issue. Set `CURVED_CLI_BIN` to the binary path when a
 harness such as the parity replay should spawn this build instead of searching
-`PATH`. `target/release/curved mcp` (installed as `curved mcp`) serves the
-twelve tools over stdio (`add_relation`,
-`claim_next`, `comment`, `create_feature`, `create_issue`, `get_issue`,
-`list_features`, `list_ready`, `mark_blocked`, `release_claim`,
-`remove_relation`, `submit_for_review`), reads `DATABASE_URL` and
-`CURVED_AGENT_TOKEN`, and exits 0 on stdin EOF or a signal. It is the only MCP
-implementation; there is no separate Node adapter to run as a parity oracle.
+`PATH`. `target/release/curved mcp` (installed as `curved mcp`) serves all
+twenty-four tools over stdio (`add_relation`, `claim_next`, `comment`,
+`create_feature`, `create_issue`, `create_project`, `delete_project`,
+`get_issue`, `get_me`, `get_project`, `list_features`, `list_issues`,
+`list_projects`, `list_ready`, `mark_blocked`, `move_feature`, `move_issue`,
+`release_claim`, `remove_relation`, `set_issue_labels`, `submit_for_review`,
+`unblock_issue`, `update_issue`, and `update_project`), reads `DATABASE_URL`
+and `CURVED_AGENT_TOKEN` from the environment (with working-directory `.env`
+fallback), and reads `CURVED_UI_TOKEN` from the process environment only, never
+from a working-directory `.env`, so a repository `.env` cannot escalate an
+agent MCP server to the human actor. A non-empty explicit process-environment
+UI token authenticates as the human actor and takes precedence over
+`CURVED_AGENT_TOKEN`; otherwise the agent token is resolved per call and
+authenticates as that agent. It exits 0 on stdin EOF or a signal. It is the
+only MCP implementation; there is no separate Node adapter to run as a parity
+oracle.
 A client config that starts it, with the same tunnel and token:
 
 ```json

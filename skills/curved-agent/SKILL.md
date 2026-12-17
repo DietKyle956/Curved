@@ -3,14 +3,18 @@ name: curved-agent
 description: >-
   Operate as a worker agent in Curved, an agent-first issue tracker. Use when
   asked to work a Curved issue, list the ready queue, claim the next issue,
-  comment, submit for review, block or release a claim, add or list project
-  features, or when a prompt names the Curved MCP tools (list_ready, claim_next,
-  get_issue, create_issue, create_feature, list_features, add_relation,
-  remove_relation, comment, submit_for_review, mark_blocked, release_claim).
-  Covers the one active issue per agent per project rule, the status graph and
-  actor permissions, MCP setup, the optional issue-to-feature relation on
-  create_issue, and the claim -> work -> review loop. Use
-  curved-cli for shell commands and curved-api for HTTP integration.
+  comment, submit for review, block or release a claim, plan project features,
+  or when a prompt names any Curved MCP tool. The server exposes twenty-four
+  tools: add_relation, claim_next, comment, create_feature, create_issue,
+  create_project, delete_project, get_issue, get_me, get_project,
+  list_features, list_issues, list_projects, list_ready, mark_blocked,
+  move_feature, move_issue, release_claim, remove_relation, set_issue_labels,
+  submit_for_review, unblock_issue, update_issue, and update_project, with
+  human-only and agent-only actor rules. Covers the one active issue per agent
+  per project rule, the status graph and actor permissions, MCP setup and auth
+  (human UI bearer or agent bearer), the optional issue-to-feature relation,
+  and the claim -> work -> review loop. Use curved-cli for shell commands and
+  curved-api for HTTP integration.
 metadata:
   source: https://github.com/DietKyle956/Curved
 ---
@@ -47,10 +51,15 @@ rows.
   `in_review` for `todo` or `backlog` clears it. Blocking is a reason on a
   `todo` issue, not a status, and blocked issues never appear in the ready
   queue.
-- Agent-only actions: claim, review, release, block. Human-only actions:
-  unblock, arbitrary moves, issue edits, labels, project create/edit/archive,
-  and project delete. Git-only edge: `in_review -> done` on a merged pull
-  request.
+- Agent-only actions: claim, review, release, block (`claim_next`,
+  `mark_blocked`, `release_claim`, `submit_for_review`). Human-only actions:
+  unblock, arbitrary human moves, issue edits/spec changes, labels, project
+  create/edit/archive/delete, and feature moves; the MCP tools for them
+  (`create_project`, `delete_project`, `move_feature`, `set_issue_labels`,
+  `unblock_issue`, `update_issue`, `update_project`) reject an agent
+  credential with `forbidden_transition`. A human UI bearer can call all
+  twenty-four tools; an agent bearer can call only the shared and agent-only
+  tools. Git-only edge: `in_review -> done` on a merged pull request.
 - You may add and remove blocking relations. The two issues may be in any
   projects, including different ones, and neither needs a claim; a spec may sit
   on either side, though you still never move one. Adding an existing edge or
@@ -60,9 +69,10 @@ rows.
   change relations at all.
 - Features are a project's numbered plan list (`F1`, `F2`, ...) with statuses
   `planned`, `in_progress`, and `done`. Agents add and list features, but
-  never move them: every feature move is human-only and there is no
-  `move_feature` tool. A new feature starts `planned`. An issue may be related
-  to at most one feature of its own project, and a spec uses the same relation;
+  never move them: `move_feature` requires a human credential and rejects
+  agents with `forbidden_transition`. A new feature starts `planned`. An issue
+  may be related to at most one feature of its own project, and a spec uses
+  the same relation;
   one feature may have many related issues. You may set the relation when you
   create an issue (`create_issue`'s optional `feature`), but changing or
   clearing it afterwards is human only. The relation is planning metadata: it
@@ -71,18 +81,29 @@ rows.
 ## Connect
 
 MCP is available over streamable HTTP (remote, no direct Postgres access) or
-stdio (local, direct Postgres access). Both authenticate as the agent behind
-`CURVED_AGENT_TOKEN`; the token is minted once with `curved agent add <name>`
-and only its SHA-256 is stored.
+stdio (local, direct Postgres access), and both expose all twenty-four tools.
+The caller's credential selects the actor lane on every call. An agent uses
+`CURVED_AGENT_TOKEN` (minted once with `curved agent add <name>`; only its
+SHA-256 is stored) and can call the shared and agent-only tools. A human
+operator uses the UI token and can call all twenty-four tools, including the
+human-only ones; the actor rules still reject the wrong credential with
+`forbidden_transition`.
 
 For a remote harness, connect to `https://<curved-host>/mcp` with
-`Authorization: Bearer <CURVED_AGENT_TOKEN>` over streamable HTTP
+`Authorization: Bearer <token>` over streamable HTTP
 (`Accept: application/json, text/event-stream`; sessions use
-`Mcp-Session-Id`). This needs no local `curved` binary, `DATABASE_URL`, or SSH
-tunnel. UI tokens are rejected on `/mcp`; only an agent bearer is accepted.
+`Mcp-Session-Id`), where the token is either the agent's `crv_` bearer or the
+human UI bearer. Session cookies are not accepted. This needs no local
+`curved` binary, `DATABASE_URL`, or SSH tunnel.
 
 For MCP over stdio, the server needs direct Postgres access (`DATABASE_URL`)
-and `CURVED_AGENT_TOKEN`. MCP client config, with placeholders:
+and a credential: `CURVED_AGENT_TOKEN` for an agent, or `CURVED_UI_TOKEN` for
+a human operator. For stdio, `CURVED_UI_TOKEN` is read from the process
+environment only and never from a working-directory `.env`, so a repository
+`.env` cannot escalate an agent MCP server to the human actor. A non-empty
+explicit process-environment `CURVED_UI_TOKEN` takes precedence over
+`CURVED_AGENT_TOKEN` on every call, so remove it to work as the agent. MCP
+client config for an agent, with placeholders:
 
 ```json
 {
@@ -117,19 +138,23 @@ A remote harness config uses a URL instead:
 The config holds secrets: keep it mode 600 or let the runtime inject the token.
 The stdio server is `curved mcp`, the Rust binary's stdio subcommand
 (`target/release/curved mcp` in a checkout, or the installed `curved` on
-`PATH`); it talks to Postgres directly. `curved serve` mounts the same twelve
-tools at exact `/mcp` for streamable HTTP. There is no Node adapter. stdout
-belongs to JSON-RPC; logs go to stderr.
+`PATH`); it talks to Postgres directly. `curved serve` mounts the same
+twenty-four tools at exact `/mcp` for streamable HTTP. There is no Node
+adapter. stdout belongs to JSON-RPC; logs go to stderr.
 
 Direct HTTP calls without MCP are covered by `curved-api`. If a shell is
 reachable, use `curved-cli` (its API-backed mode also needs only
 `CURVED_API_URL` and a bearer token); there, `curved issue add --as-agent`,
-`curved issue list --as-agent`, and `curved issue show --as-agent` attribute
-the create to actor `agent` and make caller-relative data such as
-`allowedTransitions` agent-relative, matching what the MCP tools see.
+`curved issue list --as-agent`, `curved issue show --as-agent`, and the hidden
+`--as-agent` reads on `project list`, `project show`, and `feature list`
+authenticate as the agent behind `CURVED_AGENT_TOKEN`, matching what the MCP
+tools see.
 
-Health check: call `list_ready`. A `not_authenticated` text result means
-`CURVED_AGENT_TOKEN` is missing, empty, or not a `crv_` agent token.
+Health check: call `get_me` or `list_ready`. A `not_authenticated` text result
+means the stdio credential is missing or empty (set `CURVED_AGENT_TOKEN`, or
+explicitly export `CURVED_UI_TOKEN` in the process environment for a human;
+a working-directory `.env` UI token is ignored for stdio), or the agent token
+is not a valid `crv_` token.
 
 ## The loop
 
@@ -178,9 +203,11 @@ Health check: call `list_ready`. A `not_authenticated` text result means
    defaults to 3, and a parent must be in the same project. `feature` is
    optional and is the feature number in that project (an integer, minimum 1);
    an unknown feature is `not_found` with `feature F<n> not found in project
-   "KEY"`. MCP cannot set status or the spec flag, so a new issue starts in
-   `backlog`; a human moves it to `todo` before it becomes claimable, and only
-   a human creates a spec.
+   "KEY"`. The schema also accepts optional `status` and `spec`: with no
+   status a new issue starts in `backlog` (a human moves it to `todo` before it
+   becomes claimable), and `spec: true` is human-only, so an agent sending it
+   gets `forbidden_transition`; a spec must start in `todo` and only a human
+   creates one.
 9. Read or extend a project's plan with `list_features` `{ "project": "KEY",
    "status"? }` and `create_feature` `{ "project": "KEY", "title": "...",
    "description"? }`. A new feature takes the next number (`F1`, `F2`, ...)
@@ -197,20 +224,45 @@ Health check: call `list_ready`. A `not_authenticated` text result means
 
 ## MCP tools
 
-|Tool|Input|Result and notes|
-|---|---|---|
-|`list_ready`|`{ project?: string }`|`{ ready, busy }`. `busy` is a string array of held keys, one per occupied project; `[]` means idle.|
-|`claim_next`|`{ project?: string }`|`{ issue, events, children }`. Errors: `agent_busy`, `no_ready_issue`.|
-|`get_issue`|`{ key: string }`|`{ issue, events, children }`.|
-|`create_issue`|`{ project, title, description?, priority?, parent?, feature? }`|Issue. Defaults: status `backlog`, priority 3; `feature` is a feature number in the same project; no spec field, so agents cannot create a spec.|
-|`create_feature`|`{ project, title, description? }`|Feature with the next number and status `planned`; title 1..200.|
-|`add_relation`|`{ blocked, blocking }`|Adds the edge `blocking` blocks `blocked`; idempotent; returns the blocked issue.|
-|`remove_relation`|`{ blocked, blocking }`|Removes the edge `blocking` blocks `blocked`; idempotent; returns the blocked issue.|
-|`list_features`|`{ project, status? }`|`{ features }` in number order; `status` is `planned`, `in_progress`, or `done`.|
-|`comment`|`{ key, body }`|The appended event; `body` must not be empty.|
-|`submit_for_review`|`{ key, summary }`|Issue in `in_review`; summary must not be empty.|
-|`mark_blocked`|`{ key, reason }`|Issue in `todo`; claim cleared; reason 1..2000.|
-|`release_claim`|`{ key }`|Issue in `todo`; claim cleared; only from `in_progress`.|
+|Tool|Actor|Input|Result and notes|
+|---|---|---|---|
+|`add_relation`|H+A|`{ blocked, blocking }`|Adds the edge `blocking` blocks `blocked`; idempotent; returns the blocked issue.|
+|`claim_next`|A|`{ project?: string }`|`{ issue, events, children }`. Errors: `agent_busy`, `no_ready_issue`.|
+|`comment`|H+A|`{ key, body }`|The appended event; `body` must not be empty.|
+|`create_feature`|H+A|`{ project, title, description? }`|Feature with the next number and status `planned`; title 1..200.|
+|`create_issue`|H+A|`{ project, title, description?, priority?, parent?, feature?, status?, spec? }`|Issue. Defaults: status `backlog`, priority 3; `feature` is a feature number in the same project; `spec: true` is human-only and must start in `todo`.|
+|`create_project`|H|`{ key, name, summary?, description?, status?, priority?, startDate?, targetDate? }`|Created project with progress; human credential required.|
+|`delete_project`|H|`{ key, confirmKey }`|`{ key }`; permanently deletes the project; `confirmKey` must repeat the key.|
+|`get_issue`|H+A|`{ key: string }`|`{ issue, events, children }`.|
+|`get_me`|H+A|`{}`|`{ actor: { type, name } }`.|
+|`get_project`|H+A|`{ key: string }`|`{ project }` with progress.|
+|`list_features`|H+A|`{ project, status? }`|`{ features }` in number order; `status` is `planned`, `in_progress`, or `done`.|
+|`list_issues`|H+A|`{ project?, status?, feature? }`|`{ issues }` with optional filters; `feature` requires `project`.|
+|`list_projects`|H+A|`{ includeArchived? }`|`{ projects }` with progress; archived rows excluded unless true.|
+|`list_ready`|H+A|`{ project?: string }`|`{ ready, busy }`. `busy` is a string array of held keys, one per occupied project; `[]` means idle.|
+|`mark_blocked`|A|`{ key, reason }`|Issue in `todo`; claim cleared; reason 1..2000.|
+|`move_feature`|H|`{ project, number, status }`|Moves along the closed feature graph; human credential required.|
+|`move_issue`|H+A|`{ key, to, body? }`|Moves along a legal edge for the caller and returns the issue.|
+|`release_claim`|A|`{ key }`|Issue in `todo`; claim cleared; only from `in_progress`.|
+|`remove_relation`|H+A|`{ blocked, blocking }`|Removes the edge `blocking` blocks `blocked`; idempotent; returns the blocked issue.|
+|`set_issue_labels`|H|`{ key, labels }`|Replaces the label set and returns the issue; human credential required.|
+|`submit_for_review`|A|`{ key, summary }`|Issue in `in_review`; summary must not be empty.|
+|`unblock_issue`|H|`{ key }`|Clears the blocked reason, appends `unblocked`, and returns the issue; human credential required.|
+|`update_issue`|H|`{ key, title?, description?, priority?, spec?, feature? }`|Edits the issue and returns it; `feature: null` clears the link; human credential required.|
+|`update_project`|H|`{ key, name?, summary?, description?, status?, priority?, startDate?, targetDate?, archived? }`|Edits the project and returns it; `null` clears priority or a date; human credential required.|
+
+The shared tools are `add_relation`, `comment`, `create_feature`,
+`create_issue`, `get_issue`, `get_me`, `get_project`, `list_features`,
+`list_issues`, `list_projects`, `list_ready`, `move_issue`, and
+`remove_relation`. The agent-only tools are `claim_next`, `mark_blocked`,
+`release_claim`, and `submit_for_review`. The human-only tools are
+`create_project`, `delete_project`, `move_feature`, `set_issue_labels`,
+`unblock_issue`, `update_issue`, and `update_project`; an agent credential
+calling one of them gets `forbidden_transition`, while a human operator with
+the UI token can call any of the twenty-four tools. The human-only tools mirror
+their CLI and HTTP semantics: project create/edit/archive/restore/delete, issue
+edit including spec and feature-link changes, label replacement, unblock, and
+feature moves.
 
 A successful result is pretty-printed JSON in one text content block. A service
 error is `<code>: <message>` with `isError: true`. Invalid input fails zod
@@ -248,19 +300,21 @@ Use it to correct an edge you added.
 
 ## Ask a human instead
 
-Surface the issue key, the action, and the reason. Ask a human to:
+Surface the issue key, the action, and the reason. A human with a UI token can
+use the human-only MCP tools directly, or the UI, CLI, or HTTP API. Ask a human
+to:
 
 - unblock a blocked issue;
 - move a feature between `planned`, `in_progress`, and `done`;
 - change or clear an issue's feature link after it exists;
 - move `in_review -> done` without a merge;
 - reopen `in_review -> in_progress`;
-- edit an issue's title, description, or priority;
+- edit an issue's title, description, priority, or spec flag;
 - set labels;
-- create, edit, archive, or restore projects.
+- create, edit, archive, restore, or delete projects.
 
 An agent must not use the CLI's default human actor or `--actor human` to take
-these paths.
+these paths, and must not present a human UI token as an agent credential.
 
 ## Completion check
 

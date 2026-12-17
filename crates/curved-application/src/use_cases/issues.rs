@@ -11,8 +11,8 @@ use curved_domain::{
 use crate::error::{AppError, AppResult, PortError};
 use crate::ports::{
     AppendIssueEventInput, CreateIssueRecordInput, ListIssuesFilter, LockedIssueRecord, Ports,
-    Store, UpdateIssueFeatureInput, UpdateIssueFieldsInput, UpdateIssueSpecInput,
-    UpdateIssueStatusInput,
+    Store, UpdateIssueFeatureInput, UpdateIssueFieldsInput, UpdateIssueParentInput,
+    UpdateIssueSpecInput, UpdateIssueStatusInput,
 };
 use crate::read_model::{hydrate_issue, to_issue};
 use crate::use_cases::map_port;
@@ -79,6 +79,14 @@ pub async fn create_issue(ports: &dyn Ports, input: CreateIssueInput) -> AppResu
 
     let tx = ports.begin().await.map_err(map_port)?;
     let result: AppResult<Issue> = async {
+        // Keep the hierarchy lock ahead of the parent row lock so create and
+        // reparent/spec moves share one project-then-issue lock order.
+        if input.parent.is_some() {
+            tx.issues()
+                .lock_project_hierarchy(&project)
+                .await
+                .map_err(map_port)?;
+        }
         let mut parent_id: Option<i32> = None;
         if let Some(raw_parent) = input.parent.as_deref() {
             let parent_key = parse_issue_key(raw_parent)?.key;
@@ -432,6 +440,9 @@ pub struct UpdateIssueInput {
     /// `None` leaves the link alone, `Some(None)` clears it,
     /// `Some(Some(n))` sets feature F<n>.
     pub feature: Option<Option<i64>>,
+    /// `None` leaves the parent alone, `Some(None)` clears it,
+    /// `Some(Some(key))` sets the canonical parent key.
+    pub parent: Option<Option<String>>,
     pub actor: Option<String>,
     pub agent: Option<String>,
 }
@@ -456,10 +467,11 @@ pub async fn update_issue(ports: &dyn Ports, input: UpdateIssueInput) -> AppResu
         && input.priority.is_none()
         && input.spec.is_none()
         && input.feature.is_none()
+        && input.parent.is_none()
     {
         return Err(AppError::Service(ServiceError::new(
             ErrorCode::Validation,
-            "at least one of title, description, priority, spec, or feature is required",
+            "at least one of title, description, priority, spec, feature, or parent is required",
         )));
     }
 
@@ -477,16 +489,102 @@ pub async fn update_issue(ports: &dyn Ports, input: UpdateIssueInput) -> AppResu
         Some(None) => Some(None),
         Some(Some(raw)) => Some(Some(feature_reference(raw)?)),
     };
+    let parent = match input.parent {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(raw)) => Some(Some(parse_issue_key(&raw)?.key)),
+    };
     let key = parse_issue_key(&input.key)?.key;
 
     let tx = ports.begin().await.map_err(map_port)?;
     let result: AppResult<Issue> = async {
+        // Hierarchy mutations and spec completion/reopening serialize on the
+        // project row before any issue row lock, so a concurrent reparent
+        // cannot form a cycle or slip under a spec that is becoming sealed.
+        if parent.is_some() || input.spec.is_some() {
+            let existing = tx.issues().find_by_key(&key).await.map_err(map_port)?;
+            let Some(existing) = existing else {
+                return Err(AppError::Service(ServiceError::new(
+                    ErrorCode::NotFound,
+                    format!("issue \"{key}\" not found"),
+                )));
+            };
+            tx.issues()
+                .lock_project_hierarchy(&existing.project_key)
+                .await
+                .map_err(map_port)?;
+        }
         let locked = tx.issues().lock_by_key(&key).await.map_err(map_port)?;
         let Some(locked) = locked else {
             return Err(AppError::Service(ServiceError::new(
                 ErrorCode::NotFound,
                 format!("issue \"{key}\" not found"),
             )));
+        };
+
+        let parent_update: Option<Option<i32>> = match parent.as_ref() {
+            None => None,
+            Some(None) => {
+                if locked.parent_id.is_none() {
+                    None
+                } else {
+                    Some(None)
+                }
+            }
+            Some(Some(parent_key)) => {
+                if parent_key == &key {
+                    return Err(AppError::Service(ServiceError::new(
+                        ErrorCode::Validation,
+                        format!("issue \"{key}\" cannot be its own parent"),
+                    )));
+                }
+                let found = tx
+                    .issues()
+                    .find_by_key(parent_key)
+                    .await
+                    .map_err(map_port)?;
+                let Some(found) = found else {
+                    return Err(AppError::Service(ServiceError::new(
+                        ErrorCode::NotFound,
+                        format!("parent issue \"{parent_key}\" not found"),
+                    )));
+                };
+                if found.project_key != locked.project_key {
+                    return Err(AppError::Service(ServiceError::new(
+                        ErrorCode::Validation,
+                        format!(
+                            "parent issue \"{parent_key}\" is in project \"{}\", not \"{}\"",
+                            found.project_key, locked.project_key
+                        ),
+                    )));
+                }
+                if locked.parent_id == Some(found.id) {
+                    // Repeating the current parent is a no-op, even when that
+                    // parent is now a done spec.
+                    None
+                } else {
+                    let descendant = tx
+                        .issues()
+                        .is_in_subtree(locked.id, found.id)
+                        .await
+                        .map_err(map_port)?;
+                    if descendant {
+                        return Err(AppError::Service(ServiceError::new(
+                            ErrorCode::Validation,
+                            format!(
+                                "parent issue \"{parent_key}\" is a descendant of issue \"{key}\""
+                            ),
+                        )));
+                    }
+                    if is_sealed_spec(found.is_spec, found.status) {
+                        return Err(AppError::Service(ServiceError::new(
+                            ErrorCode::Validation,
+                            format!("cannot add a child to spec \"{parent_key}\" while it is done"),
+                        )));
+                    }
+                    Some(Some(found.id))
+                }
+            }
         };
 
         if input.spec == Some(true) && !locked.is_spec {
@@ -590,6 +688,16 @@ pub async fn update_issue(ports: &dyn Ports, input: UpdateIssueInput) -> AppResu
                     .await
                     .map_err(map_port)?;
             }
+        }
+
+        if let Some(parent_id) = parent_update {
+            tx.issues()
+                .update_parent(UpdateIssueParentInput {
+                    id: locked.id,
+                    parent_id,
+                })
+                .await
+                .map_err(map_port)?;
         }
 
         let updated = tx
@@ -770,6 +878,14 @@ pub async fn move_issue(ports: &dyn Ports, input: MoveIssueInput) -> AppResult<I
                 format!("issue \"{key}\" not found"),
             )));
         };
+        // Spec completion and reopening serialize with reparenting on the
+        // project hierarchy lock before any issue row lock.
+        if to == Status::Done || to == Status::Todo {
+            tx.issues()
+                .lock_project_hierarchy(&pre.project_key)
+                .await
+                .map_err(MoveError::from_port)?;
+        }
         let mut parent_locked: Option<LockedIssueRecord> = None;
         let mut parent_key: Option<String> = None;
         if to == Status::Todo

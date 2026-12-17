@@ -71,7 +71,11 @@ CORS: browser clients run on the same origin.
   minted with `curved agent add <name>`.
 - Send `Authorization: Bearer <token>`. The UI token authenticates a human;
   any other bearer is looked up as an agent token; an invalid bearer is `401`
-  even when a valid session cookie is also present.
+  even when a valid session cookie is also present. The MCP streamable HTTP
+  endpoint at `/mcp` accepts the same two bearer lanes (human UI token or agent
+  `crv_` token) on `POST`, `GET`, and `DELETE`, never the session cookie; an
+  agent bearer can call the shared and agent-only tools, while human-only tools
+  reject it with `403 forbidden_transition`.
 - Mutating requests with a body must send `Content-Type: application/json`. An
   empty body reads as `{}`.
 - `GET /api/me` returns

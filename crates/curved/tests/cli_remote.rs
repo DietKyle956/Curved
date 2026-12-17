@@ -619,3 +619,89 @@ async fn api_backed_cli_covers_human_agent_and_token_lanes() {
     drop(server);
     db.drop().await.expect("drop test database");
 }
+
+#[tokio::test]
+async fn api_backed_cli_project_and_feature_reads_accept_agent_and_human_bearers() {
+    let db = fresh_db("cli_remote_reads").await;
+    let alice = db.seed_agent("alice").await.expect("seed alice");
+    db.seed_project("TAC", "Tactics").await.expect("seed TAC");
+    let server = Server::start(&db);
+    let port = server.port();
+    let dir = empty_dir("cli-remote-reads");
+    let ui = UI_TOKEN;
+
+    assert_eq!(
+        ok(remote_run(
+            &dir,
+            port,
+            "",
+            Some(ui),
+            None,
+            &["feature", "add", "TAC", "Billing"],
+        )),
+        "created feature F1 (Billing)\n"
+    );
+
+    // `--as-agent` selects the agent bearer for the project and feature reads.
+    let agent_projects = json_ok(remote_run(
+        &dir,
+        port,
+        "",
+        None,
+        Some(&alice),
+        &["project", "list", "--as-agent", "--json"],
+    ));
+    assert!(has_project(&agent_projects, "TAC"));
+    let agent_project = json_ok(remote_run(
+        &dir,
+        port,
+        "",
+        None,
+        Some(&alice),
+        &["project", "show", "TAC", "--as-agent", "--json"],
+    ));
+    assert_eq!(agent_project["key"], "TAC");
+    let agent_features = json_ok(remote_run(
+        &dir,
+        port,
+        "",
+        None,
+        Some(&alice),
+        &["feature", "list", "TAC", "--as-agent", "--json"],
+    ));
+    assert_eq!(agent_features.as_array().expect("features array").len(), 1);
+    assert_eq!(agent_features[0]["number"], 1);
+
+    // Without `--as-agent`, the human UI token still drives the same reads.
+    let human_projects = json_ok(remote_run(
+        &dir,
+        port,
+        "",
+        Some(ui),
+        None,
+        &["project", "list", "--json"],
+    ));
+    assert!(has_project(&human_projects, "TAC"));
+    let human_project = json_ok(remote_run(
+        &dir,
+        port,
+        "",
+        Some(ui),
+        None,
+        &["project", "show", "TAC", "--json"],
+    ));
+    assert_eq!(human_project["key"], "TAC");
+    let human_features = json_ok(remote_run(
+        &dir,
+        port,
+        "",
+        Some(ui),
+        None,
+        &["feature", "list", "TAC", "--json"],
+    ));
+    assert_eq!(human_features.as_array().expect("features array").len(), 1);
+    assert_eq!(human_features[0]["number"], 1);
+
+    drop(server);
+    db.drop().await.expect("drop test database");
+}

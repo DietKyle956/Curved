@@ -10,7 +10,7 @@ use curved_application::ports::{
     ActiveClaim, BlockIssueInput, ClaimCandidate, CreateIssueRecordInput, IssueId, IssueRecord,
     IssueRepository, ListIssuesFilter, ListReadyFilter, LockClaimCandidateInput, LockedIssueRecord,
     PortError, UnblockIssueInput, UpdateIssueFeatureInput, UpdateIssueFieldsInput,
-    UpdateIssueSpecInput, UpdateIssueStatusInput,
+    UpdateIssueParentInput, UpdateIssueSpecInput, UpdateIssueStatusInput,
 };
 use curved_domain::{FeatureStatus, IssueRef, Priority, Status};
 use sqlx::FromRow;
@@ -74,11 +74,22 @@ const LIST_CHILDREN_SQL: &str = "select i.key, i.title, i.status
      order by i.number asc";
 
 const LOCK_BY_KEY_SQL: &str =
-    "select i.id, i.key, p.key as project_key, i.status, i.is_spec, i.claimed_by, i.blocked_reason, i.feature_id
+    "select i.id, i.key, p.key as project_key, i.status, i.is_spec, i.parent_id, i.claimed_by, i.blocked_reason, i.feature_id
      from issues i
      join projects p on p.id = i.project_id
      where i.key = $1
      for update of i";
+
+const LOCK_PROJECT_HIERARCHY_SQL: &str = "select id from projects where key = $1 for update";
+
+const IS_IN_SUBTREE_SQL: &str = "with recursive subtree as (
+       select id from issues where id = $1
+       union
+       select i.id
+       from issues i
+       join subtree s on i.parent_id = s.id
+     )
+     select exists(select 1 from subtree where id = $2) as in_subtree";
 
 const UPDATE_FIELDS_SQL: &str = "update issues i
        set title = coalesce($2, i.title),
@@ -92,6 +103,9 @@ const UPDATE_SPEC_SQL: &str = "update issues set is_spec = $2, updated_at = now(
 
 const UPDATE_FEATURE_SQL: &str =
     "update issues set feature_id = $2, updated_at = now() where id = $1";
+
+const UPDATE_PARENT_SQL: &str =
+    "update issues set parent_id = $2, updated_at = now() where id = $1";
 
 const UPDATE_STATUS_SQL: &str =
     "update issues set status = $2, claimed_by = $3, updated_at = now() where id = $1";
@@ -198,6 +212,7 @@ struct LockedIssueRow {
     project_key: String,
     status: String,
     is_spec: bool,
+    parent_id: Option<i32>,
     claimed_by: Option<String>,
     blocked_reason: Option<String>,
     feature_id: Option<i32>,
@@ -211,6 +226,7 @@ impl LockedIssueRow {
             project_key: self.project_key,
             status: status(&self.status)?,
             is_spec: self.is_spec,
+            parent_id: self.parent_id,
             claimed_by: self.claimed_by,
             blocked_reason: self.blocked_reason,
             feature_id: self.feature_id,
@@ -233,6 +249,11 @@ struct ActiveClaimRow {
 struct ClaimCandidateRow {
     id: i32,
     project_key: String,
+}
+
+#[derive(Debug, FromRow)]
+struct ExistsRow {
+    in_subtree: bool,
 }
 
 fn status(raw: &str) -> Result<Status, PortError> {
@@ -316,6 +337,28 @@ impl IssueRepository for PgStore {
             .collect()
     }
 
+    async fn lock_project_hierarchy(&self, project_key: &str) -> Result<bool, PortError> {
+        let row = self
+            .fetch_optional(
+                sqlx::query_as::<_, IdRow>(LOCK_PROJECT_HIERARCHY_SQL).bind(project_key),
+            )
+            .await
+            .map_err(backend)?;
+        Ok(row.is_some())
+    }
+
+    async fn is_in_subtree(&self, ancestor_id: i32, candidate_id: i32) -> Result<bool, PortError> {
+        let row = self
+            .fetch_one(
+                sqlx::query_as::<_, ExistsRow>(IS_IN_SUBTREE_SQL)
+                    .bind(ancestor_id)
+                    .bind(candidate_id),
+            )
+            .await
+            .map_err(backend)?;
+        Ok(row.in_subtree)
+    }
+
     async fn lock_by_key(&self, key: &str) -> Result<Option<LockedIssueRecord>, PortError> {
         let row = self
             .fetch_optional(sqlx::query_as::<_, LockedIssueRow>(LOCK_BY_KEY_SQL).bind(key))
@@ -370,6 +413,17 @@ impl IssueRepository for PgStore {
             sqlx::query(UPDATE_FEATURE_SQL)
                 .bind(input.id)
                 .bind(input.feature_id),
+        )
+        .await
+        .map_err(backend)?;
+        Ok(())
+    }
+
+    async fn update_parent(&self, input: UpdateIssueParentInput) -> Result<(), PortError> {
+        self.execute(
+            sqlx::query(UPDATE_PARENT_SQL)
+                .bind(input.id)
+                .bind(input.parent_id),
         )
         .await
         .map_err(backend)?;

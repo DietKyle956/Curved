@@ -102,7 +102,11 @@ test("the capability matrix MCP table matches the registered tools", () => {
   const tools = [...server.matchAll(/\bname:\s*"([a-z_]+)"/g)].map(
     (match) => match[1]!,
   );
-  assert.equal(tools.length, 12, "the MCP server no longer registers twelve tools");
+  assert.equal(
+    tools.length,
+    24,
+    "the MCP server no longer registers twenty-four tools",
+  );
 
   const matrix = readRepoFile("docs/capability-matrix.md");
   assertExactSet(sectionRows(matrix, "MCP tools"), tools, "MCP tools");

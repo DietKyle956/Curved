@@ -29,6 +29,18 @@ const TOOL_NAMES = [
   "release_claim",
   "remove_relation",
   "submit_for_review",
+  "create_project",
+  "delete_project",
+  "get_me",
+  "get_project",
+  "list_issues",
+  "list_projects",
+  "move_feature",
+  "move_issue",
+  "set_issue_labels",
+  "unblock_issue",
+  "update_issue",
+  "update_project",
 ] as const;
 
 const TOOL_TITLES: Record<string, string> = {
@@ -44,6 +56,18 @@ const TOOL_TITLES: Record<string, string> = {
   release_claim: "Release Claim",
   remove_relation: "Remove Blocking Relation",
   submit_for_review: "Submit for Review",
+  create_project: "Create Project",
+  delete_project: "Delete Project",
+  get_me: "Get Me",
+  get_project: "Get Project",
+  list_issues: "List Issues",
+  list_projects: "List Projects",
+  move_feature: "Move Feature",
+  move_issue: "Move Issue",
+  set_issue_labels: "Set Issue Labels",
+  unblock_issue: "Unblock Issue",
+  update_issue: "Update Issue",
+  update_project: "Update Project",
 };
 
 const TOOL_DESCRIPTIONS: Record<string, string> = {
@@ -67,6 +91,26 @@ const TOOL_DESCRIPTIONS: Record<string, string> = {
     "Remove the blocking relation from the blocking issue to the blocked issue and return the blocked issue.",
   submit_for_review:
     "Submit the authenticated agent's claimed issue for review with a summary.",
+  create_project: "Create a project and return it. Requires a human credential.",
+  delete_project:
+    "Permanently delete a project with its issues, events, labels, relations, and features. Requires a human credential and the exact project key as confirmKey.",
+  get_me: "Return the authenticated caller's actor.",
+  get_project: "Read one project by key with its progress.",
+  list_issues:
+    "List issues with optional project, status, and feature filters; the feature filter requires a project.",
+  list_projects:
+    "List projects with progress, excluding archived projects unless includeArchived is true.",
+  move_feature:
+    "Move a feature along the closed planned, in_progress, and done graph. Requires a human credential.",
+  move_issue:
+    "Move an issue along a legal status edge for the authenticated caller.",
+  set_issue_labels: "Replace an issue's label set. Requires a human credential.",
+  unblock_issue:
+    "Clear an issue's blocked reason and append an unblocked event. Requires a human credential.",
+  update_issue:
+    "Edit an issue's title, description, priority, spec flag, or feature relation. Requires a human credential.",
+  update_project:
+    "Edit project fields, archive state, priority, or dates. Requires a human credential.",
 };
 
 const DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema";
@@ -121,6 +165,11 @@ const TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
       priority: { type: "integer", minimum: 1, maximum: 4 },
       parent: { type: "string", pattern: ISSUE_KEY_PATTERN },
       feature: { type: "integer", minimum: 1 },
+      status: {
+        type: "string",
+        enum: ["backlog", "todo", "in_progress", "in_review", "done"],
+      },
+      spec: { type: "boolean" },
     },
     required: ["project", "title"],
   },
@@ -186,11 +235,164 @@ const TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
     },
     required: ["key", "summary"],
   },
+  create_project: {
+    type: "object",
+    $schema: DRAFT_2020_12,
+    properties: {
+      key: { type: "string", pattern: PROJECT_KEY_PATTERN },
+      name: { type: "string", minLength: 1, maxLength: 200 },
+      summary: { type: "string", maxLength: 255 },
+      description: { type: "string", maxLength: 20000 },
+      status: {
+        type: "string",
+        enum: ["backlog", "planned", "in_progress", "paused", "completed", "canceled"],
+      },
+      priority: {
+        anyOf: [
+          { type: "integer", minimum: 1, maximum: 4 },
+          { type: "null" },
+        ],
+      },
+      startDate: { anyOf: [{ type: "string" }, { type: "null" }] },
+      targetDate: { anyOf: [{ type: "string" }, { type: "null" }] },
+    },
+    required: ["key", "name"],
+  },
+  delete_project: {
+    type: "object",
+    $schema: DRAFT_2020_12,
+    properties: {
+      key: { type: "string", pattern: PROJECT_KEY_PATTERN },
+      confirmKey: { type: "string" },
+    },
+    required: ["key", "confirmKey"],
+  },
+  get_me: {
+    type: "object",
+    $schema: DRAFT_2020_12,
+    properties: {},
+  },
+  get_project: {
+    type: "object",
+    $schema: DRAFT_2020_12,
+    properties: {
+      key: { type: "string", pattern: PROJECT_KEY_PATTERN },
+    },
+    required: ["key"],
+  },
+  list_issues: {
+    type: "object",
+    $schema: DRAFT_2020_12,
+    properties: {
+      project: { type: "string", pattern: PROJECT_KEY_PATTERN },
+      status: {
+        type: "string",
+        enum: ["backlog", "todo", "in_progress", "in_review", "done"],
+      },
+      feature: { type: "integer", minimum: 1 },
+    },
+  },
+  list_projects: {
+    type: "object",
+    $schema: DRAFT_2020_12,
+    properties: {
+      includeArchived: { type: "boolean" },
+    },
+  },
+  move_feature: {
+    type: "object",
+    $schema: DRAFT_2020_12,
+    properties: {
+      project: { type: "string", pattern: PROJECT_KEY_PATTERN },
+      number: { type: "integer", minimum: 1 },
+      status: {
+        type: "string",
+        enum: ["planned", "in_progress", "done"],
+      },
+    },
+    required: ["project", "number", "status"],
+  },
+  move_issue: {
+    type: "object",
+    $schema: DRAFT_2020_12,
+    properties: {
+      key: { type: "string", pattern: ISSUE_KEY_PATTERN },
+      to: {
+        type: "string",
+        enum: ["backlog", "todo", "in_progress", "in_review", "done"],
+      },
+      body: { type: "string" },
+    },
+    required: ["key", "to"],
+  },
+  set_issue_labels: {
+    type: "object",
+    $schema: DRAFT_2020_12,
+    properties: {
+      key: { type: "string", pattern: ISSUE_KEY_PATTERN },
+      labels: {
+        type: "array",
+        items: { type: "string" },
+      },
+    },
+    required: ["key", "labels"],
+  },
+  unblock_issue: {
+    type: "object",
+    $schema: DRAFT_2020_12,
+    properties: {
+      key: { type: "string", pattern: ISSUE_KEY_PATTERN },
+    },
+    required: ["key"],
+  },
+  update_issue: {
+    type: "object",
+    $schema: DRAFT_2020_12,
+    properties: {
+      key: { type: "string", pattern: ISSUE_KEY_PATTERN },
+      title: { type: "string", minLength: 1, maxLength: 500 },
+      description: { type: "string" },
+      priority: { type: "integer", minimum: 1, maximum: 4 },
+      spec: { type: "boolean" },
+      feature: {
+        anyOf: [
+          { type: "integer", minimum: 1 },
+          { type: "null" },
+        ],
+      },
+    },
+    required: ["key"],
+  },
+  update_project: {
+    type: "object",
+    $schema: DRAFT_2020_12,
+    properties: {
+      key: { type: "string", pattern: PROJECT_KEY_PATTERN },
+      name: { type: "string", minLength: 1, maxLength: 200 },
+      summary: { type: "string", maxLength: 255 },
+      description: { type: "string", maxLength: 20000 },
+      status: {
+        type: "string",
+        enum: ["backlog", "planned", "in_progress", "paused", "completed", "canceled"],
+      },
+      priority: {
+        anyOf: [
+          { type: "integer", minimum: 1, maximum: 4 },
+          { type: "null" },
+        ],
+      },
+      startDate: { anyOf: [{ type: "string" }, { type: "null" }] },
+      targetDate: { anyOf: [{ type: "string" }, { type: "null" }] },
+      archived: { type: "boolean" },
+    },
+    required: ["key"],
+  },
 };
 
 const BLANK_TOKEN_TEXT =
   'not_authenticated: no agent token: set CURVED_AGENT_TOKEN to a token created with "curved agent add <name>"';
 const UNKNOWN_TOKEN = `crv_${"A".repeat(32)}`;
+const HUMAN_UI_TOKEN = "human-ui-parity-token";
 
 interface JsonRpcMessage {
   jsonrpc: string;
@@ -216,7 +418,10 @@ function runSession(
   input: string[],
   env: Record<string, string>,
 ): Promise<McpRunResult> {
-  return runMcpSerialized(input, { env, timeoutMs: 60_000 });
+  return runMcpSerialized(input, {
+    env: { CURVED_UI_TOKEN: "", ...env },
+    timeoutMs: 60_000,
+  });
 }
 
 interface TextBlock {
@@ -516,6 +721,47 @@ test(
       assert.equal(main.stderr, "");
       assert.equal(main.code, 0);
 
+      const humanInput = [
+        initialize(1, "2025-06-18"),
+        JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+        toolCall(2, "get_me", {}),
+        toolCall(3, "update_issue", {
+          key: "TAC-1",
+          description: "human edited",
+        }),
+      ];
+      await resetParityDatabase(database);
+      const humanSeed = await seedMain(database);
+      const human = await runSession(humanInput, {
+        DATABASE_URL: database.url,
+        CURVED_UI_TOKEN: HUMAN_UI_TOKEN,
+        CURVED_AGENT_TOKEN: humanSeed.token,
+      });
+      const humanCanonical = canonicalSession(human);
+      humanCanonical.input = humanInput;
+      sessions["human-token"] = humanCanonical;
+      assertFraming(human, [1, 2, 3]);
+      assert.equal(human.stderr, "");
+      assert.equal(human.code, 0);
+
+      const humanMessages = human.lines.map(parseMessage);
+      assert.equal(
+        human.lines.length,
+        3,
+        "human session must emit initialize, get_me, and update_issue lines",
+      );
+      assert.deepEqual(successPayload(messageAt(humanMessages, 1)), {
+        actor: { type: "human", name: null },
+      });
+      const humanUpdated = successPayload(messageAt(humanMessages, 2));
+      assert.equal(humanUpdated.key, "TAC-1");
+      assert.equal(humanUpdated.projectKey, "TAC");
+      assert.equal(humanUpdated.number, 1);
+      assert.equal(humanUpdated.title, "alpha ready");
+      assert.equal(humanUpdated.description, "human edited");
+      assert.equal(humanUpdated.status, "todo");
+      assert.equal(humanUpdated.priority, 1);
+
       const blankInput = [
         initialize(1, "2025-06-18"),
         toolCall(2, "get_issue", { key: "TAC-1" }),
@@ -621,7 +867,7 @@ test(
       assert.ok(Array.isArray(rawTools));
       // Each entry is asserted field by field below.
       const tools = rawTools as Record<string, unknown>[];
-      assert.equal(tools.length, 12);
+      assert.equal(tools.length, 24);
       assert.deepEqual(
         tools.map((tool) => tool.name),
         [...TOOL_NAMES],

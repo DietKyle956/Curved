@@ -183,7 +183,7 @@ fn rule_for(crate_name: &str) -> Option<Rule> {
             dev_external: &["async-trait", "tokio"],
         },
         "curved-mcp" => Rule {
-            internal: &["curved-application", "curved-domain"],
+            internal: &["curved-application", "curved-crypto", "curved-domain"],
             external: &["axum", "rmcp", "serde", "serde_json", "tokio", "tokio-util", "tower", "tracing"],
             dev_external: &[],
         },

@@ -46,20 +46,30 @@ fn parse_feature_add_args(rest: &[String]) -> CliResult<(Vec<&str>, FeatureAddFl
     Ok((positionals, flags))
 }
 
-/// Collects positionals plus `--status <value>`.
-fn parse_feature_list_args(rest: &[String]) -> CliResult<(Vec<&str>, Option<&str>)> {
+struct FeatureListFlags<'a> {
+    status: Option<&'a str>,
+    as_agent: bool,
+}
+
+/// Collects positionals plus `--status <value>` and `--as-agent`.
+fn parse_feature_list_args(rest: &[String]) -> CliResult<(Vec<&str>, FeatureListFlags<'_>)> {
     let mut positionals = Vec::new();
-    let mut status = None;
+    let mut flags = FeatureListFlags {
+        status: None,
+        as_agent: false,
+    };
 
     let mut index = 0;
     while index < rest.len() {
         let arg = rest[index].as_str();
-        if arg == "--status" {
+        if arg == "--as-agent" {
+            flags.as_agent = true;
+        } else if arg == "--status" {
             let Some(value) = rest.get(index + 1) else {
                 return Err(CliError::Usage("--status requires a value".to_string()));
             };
             index += 1;
-            status = Some(value.as_str());
+            flags.status = Some(value.as_str());
         } else if arg.starts_with("--") {
             return Err(CliError::Usage(format!("unknown option \"{arg}\"")));
         } else {
@@ -68,7 +78,7 @@ fn parse_feature_list_args(rest: &[String]) -> CliResult<(Vec<&str>, Option<&str
         index += 1;
     }
 
-    Ok((positionals, status))
+    Ok((positionals, flags))
 }
 
 fn bad_feature_number() -> CliError {
@@ -149,7 +159,7 @@ pub fn run(
             Ok(())
         }
         Some("list") => {
-            let (positionals, status) = parse_feature_list_args(rest)?;
+            let (positionals, flags) = parse_feature_list_args(rest)?;
             let Some((project, extra)) = positionals.split_first() else {
                 return Err(CliError::Usage(
                     "feature list requires <PROJECT>".to_string(),
@@ -160,10 +170,21 @@ pub fn run(
                     "feature list accepts exactly one PROJECT argument".to_string(),
                 ));
             }
-            let features = deps.backend.list_features(ListFeaturesInput {
-                project: (*project).to_string(),
-                status: status.map(str::to_string),
-            })?;
+            let agent_name = if flags.as_agent {
+                deps.require_agent_token()?;
+                Some(deps.backend.authenticate_agent()?)
+            } else {
+                None
+            };
+            let actor = if flags.as_agent { Some("agent") } else { None };
+            let features = deps.backend.list_features(
+                ListFeaturesInput {
+                    project: (*project).to_string(),
+                    status: flags.status.map(str::to_string),
+                },
+                actor,
+                agent_name.as_deref(),
+            )?;
             if json {
                 output::print_json(&features)?;
             } else {
@@ -316,10 +337,11 @@ mod tests {
     #[test]
     fn list_parser_reads_status_and_positionals() {
         let input = strings(&["CRV", "--status", "done"]);
-        let (positionals, status) = parse_feature_list_args(&input).expect("parses");
+        let (positionals, flags) = parse_feature_list_args(&input).expect("parses");
 
         assert_eq!(positionals, vec!["CRV"]);
-        assert_eq!(status, Some("done"));
+        assert_eq!(flags.status, Some("done"));
+        assert!(!flags.as_agent);
     }
 
     #[test]

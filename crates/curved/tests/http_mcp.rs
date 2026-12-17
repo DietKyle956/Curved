@@ -1,8 +1,9 @@
 //! Binary-level contract for the streamable HTTP MCP endpoint at `/mcp`.
 //!
-//! Drives the real `curved serve` child over loopback, proving the
-//! agent-bearer gate, exact route matching, the initialize/tools flow, the
-//! twelve-tool surface, and per-request token identity across one MCP session.
+//! Drives the real `curved serve` child over loopback, proving the human-or-
+//! agent bearer gate, exact route matching, the initialize/tools flow, the
+//! twenty-four-tool surface, and per-request token identity across one MCP
+//! session.
 
 mod http_support;
 
@@ -129,6 +130,24 @@ fn rpc_call(
     value["result"].clone()
 }
 
+fn call_tool_result(
+    server: &Server,
+    token: &str,
+    session: &str,
+    id: u64,
+    name: &str,
+    arguments: Value,
+) -> Value {
+    rpc_call(
+        server,
+        token,
+        session,
+        id,
+        "tools/call",
+        json!({ "name": name, "arguments": arguments }),
+    )
+}
+
 fn call_tool(
     server: &Server,
     token: &str,
@@ -137,14 +156,7 @@ fn call_tool(
     name: &str,
     arguments: Value,
 ) -> Value {
-    let result = rpc_call(
-        server,
-        token,
-        session,
-        id,
-        "tools/call",
-        json!({ "name": name, "arguments": arguments }),
-    );
+    let result = call_tool_result(server, token, session, id, name, arguments);
     assert_ne!(
         result["isError"], true,
         "tool {name} returned an error result: {result}"
@@ -156,8 +168,27 @@ fn call_tool(
         .unwrap_or_else(|error| panic!("tool {name} text was not JSON ({error}): {text:?}"))
 }
 
+fn call_tool_error(
+    server: &Server,
+    token: &str,
+    session: &str,
+    id: u64,
+    name: &str,
+    arguments: Value,
+) -> String {
+    let result = call_tool_result(server, token, session, id, name, arguments);
+    assert_eq!(
+        result["isError"], true,
+        "tool {name} was expected to fail but returned: {result}"
+    );
+    result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("tool {name} returned no error text: {result}"))
+        .to_owned()
+}
+
 #[tokio::test]
-async fn mcp_http_requires_agent_bearer_and_serves_tools_with_per_request_identity() {
+async fn mcp_http_accepts_human_or_agent_bearer_and_serves_tools_with_per_request_identity() {
     let db = fresh_db("http_mcp").await;
     let alice = db.seed_agent("alice").await.expect("seed alice");
     let bob = db.seed_agent("bob").await.expect("seed bob");
@@ -180,15 +211,6 @@ async fn mcp_http_requires_agent_bearer_and_serves_tools_with_per_request_identi
     let missing = mcp_request(&server, "POST", None, None, Some(&initialize_payload));
     assert_json(&missing, 401, &not_authenticated("authentication required"));
 
-    let ui = mcp_request(
-        &server,
-        "POST",
-        Some(UI_TOKEN),
-        None,
-        Some(&initialize_payload),
-    );
-    assert_json(&ui, 403, &forbidden("this action is restricted to agents"));
-
     let unknown = mcp_request(
         &server,
         "POST",
@@ -199,6 +221,10 @@ async fn mcp_http_requires_agent_bearer_and_serves_tools_with_per_request_identi
     assert_eq!(unknown.status, 401);
     let unknown_body: Value = serde_json::from_str(&unknown.body).expect("auth error is JSON");
     assert_eq!(unknown_body["error"]["code"], "not_authenticated");
+    assert_eq!(
+        unknown_body["error"]["message"], "agent token is not valid",
+        "unexpected invalid-token body: {unknown_body}"
+    );
 
     let get_missing = mcp_request(&server, "GET", None, None, None);
     assert_json(
@@ -223,6 +249,7 @@ async fn mcp_http_requires_agent_bearer_and_serves_tools_with_per_request_identi
     );
     assert_json(&slash, 404, &route_not_found());
 
+    let (human_session, _) = initialize(&server, UI_TOKEN);
     let (session, _) = initialize(&server, &alice);
 
     let tools = rpc_call(&server, &alice, &session, 2, "tools/list", json!({}));
@@ -236,8 +263,129 @@ async fn mcp_http_requires_agent_bearer_and_serves_tools_with_per_request_identi
         names.join(", "),
         "add_relation, claim_next, comment, create_feature, create_issue, get_issue, \
          list_features, list_ready, mark_blocked, release_claim, remove_relation, \
-         submit_for_review"
+         submit_for_review, create_project, delete_project, get_me, get_project, \
+         list_issues, list_projects, move_feature, move_issue, set_issue_labels, \
+         unblock_issue, update_issue, update_project"
     );
+    assert_eq!(names.len(), 24, "tools/list must return all 24 tools");
+
+    // A UI bearer authenticates as the human operator: get_me has no name, the
+    // human-only writes succeed, and agent-only tools are rejected.
+    let human_me = call_tool(&server, UI_TOKEN, &human_session, 2, "get_me", json!({}));
+    assert_eq!(human_me, json!({"actor": {"type": "human", "name": null}}));
+
+    let created_project = call_tool(
+        &server,
+        UI_TOKEN,
+        &human_session,
+        3,
+        "create_project",
+        json!({ "key": "NEW", "name": "New Project" }),
+    );
+    assert_eq!(created_project["key"], "NEW");
+    assert_eq!(created_project["name"], "New Project");
+    assert_eq!(created_project["status"], "planned");
+    assert_eq!(created_project["priority"], Value::Null);
+    assert_eq!(created_project["progress"]["total"], 0);
+
+    let updated_issue = call_tool(
+        &server,
+        UI_TOKEN,
+        &human_session,
+        4,
+        "update_issue",
+        json!({ "key": "TAC-1", "title": "First updated by human", "priority": 2 }),
+    );
+    assert_eq!(updated_issue["key"], "TAC-1");
+    assert_eq!(updated_issue["title"], "First updated by human");
+    assert_eq!(updated_issue["priority"], 2);
+    assert_eq!(updated_issue["status"], "todo");
+
+    let human_claim = call_tool_error(
+        &server,
+        UI_TOKEN,
+        &human_session,
+        5,
+        "claim_next",
+        json!({ "project": "TAC" }),
+    );
+    assert_eq!(
+        human_claim,
+        "forbidden_transition: this action is restricted to agents"
+    );
+
+    // The agent session still carries its own identity on every request:
+    // get_me names the agent, human-only writes are rejected, and the shared
+    // project and issue reads return the current payloads.
+    let agent_me = call_tool(&server, &alice, &session, 7, "get_me", json!({}));
+    assert_eq!(
+        agent_me,
+        json!({"actor": {"type": "agent", "name": "alice"}})
+    );
+
+    let agent_create_project = call_tool_error(
+        &server,
+        &alice,
+        &session,
+        8,
+        "create_project",
+        json!({ "key": "AGENT", "name": "Agent Project" }),
+    );
+    assert_eq!(
+        agent_create_project,
+        "forbidden_transition: this action is restricted to humans"
+    );
+
+    let projects = call_tool(&server, &alice, &session, 9, "list_projects", json!({}));
+    let project_keys: Vec<&str> = projects["projects"]
+        .as_array()
+        .expect("projects array")
+        .iter()
+        .map(|project| project["key"].as_str().expect("project key"))
+        .collect();
+    assert_eq!(project_keys, ["NEW", "TAC"]);
+    assert_eq!(projects["projects"][0]["name"], "New Project");
+    assert_eq!(projects["projects"][0]["progress"]["total"], 0);
+    assert_eq!(projects["projects"][1]["name"], "Tactics");
+    assert_eq!(projects["projects"][1]["progress"]["total"], 2);
+
+    let project = call_tool(
+        &server,
+        &alice,
+        &session,
+        10,
+        "get_project",
+        json!({ "key": "TAC" }),
+    );
+    assert_eq!(project["project"]["key"], "TAC");
+    assert_eq!(project["project"]["name"], "Tactics");
+    assert_eq!(project["project"]["progress"]["total"], 2);
+    assert_eq!(project["project"]["progress"]["done"], 0);
+    assert_eq!(project["project"]["progress"]["byStatus"]["todo"], 2);
+
+    let issues = call_tool(
+        &server,
+        &alice,
+        &session,
+        11,
+        "list_issues",
+        json!({ "project": "TAC" }),
+    );
+    let issue_keys: Vec<&str> = issues["issues"]
+        .as_array()
+        .expect("issues array")
+        .iter()
+        .map(|issue| issue["key"].as_str().expect("issue key"))
+        .collect();
+    assert_eq!(issue_keys, ["TAC-1", "TAC-2"]);
+    assert_eq!(issues["issues"][0]["title"], "First updated by human");
+    assert_eq!(issues["issues"][0]["status"], "todo");
+    assert_eq!(
+        issues["issues"][0]["allowedTransitions"],
+        json!(["in_progress"])
+    );
+    assert_eq!(issues["issues"][1]["title"], "Second");
+    assert_eq!(issues["issues"][1]["status"], "todo");
 
     let ready = call_tool(
         &server,
