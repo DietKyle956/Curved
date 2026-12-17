@@ -14,8 +14,8 @@
 // main: setup + projects | main, phase:"validate environment"@1583, phase:"sign in"@1633, phase:"check mobile board"@1639, phase:"archived project hidden from switcher"@1668, phase:"create project"@1763, phase:"edit project status"@1911, phase:"archive project for delete"@2009, phase:"delete project"@2017 | L1582-2033
 // main: project features | phase:"open seeded project overview"@2047, phase:"create throwaway project for feature cascade"@2189, phase:"delete project with feature"@2219, phase:"return to board"@2265 | L2034-2267
 // main: palette + issue | phase:"palette key search"@2273, phase:"close new issue dialog from new route"@2397, phase:"create issue"@2462, phase:"add block through relations dialog"@2607, phase:"remove blocker through relations dialog"@2657 | L2268-2699
-// main: realtime + passkeys | phase:"comment propagation"@2728, phase:"open parent from hierarchy"@2785, phase:"reject self parent through selector"@2805, phase:"change parent through selector"@2869, phase:"clear parent through selector"@2946, phase:"check spec detail"@2984, phase:"register passkey"@3042, phase:"passkey sign-in"@3102, phase:"delete passkey"@3115 | L2700-3197
-// entry point | line:"hard timeout after"@3204, line:"main().catch"@3207 | L3199-3209
+// main: realtime + passkeys | phase:"comment propagation"@2728, phase:"open parent from hierarchy"@2785, phase:"reject self parent through selector"@2805, phase:"change parent through selector"@2869, phase:"clear parent through selector"@2967, phase:"check spec detail"@3019, phase:"register passkey"@3077, phase:"passkey sign-in"@3137, phase:"delete passkey"@3150 | L2700-3232
+// entry point | line:"hard timeout after"@3239, line:"main().catch"@3242 | L3234-3244
 // Browser leg of the LAS-155 acceptance gate.
 //
 // A dependency-free Chromium driver over the DevTools Protocol. It signs in,
@@ -2867,6 +2867,14 @@ async function main() {
   );
 
   state.phase = "change parent through selector";
+  const expectedIssueDetailPath = `/p/${encodeURIComponent(projectKey)}/i/${encodeURIComponent(issueKey)}`;
+  const routeBeforeChange = String(
+    await tabA.evaluate("window.location.pathname"),
+  );
+  assert(
+    routeBeforeChange === expectedIssueDetailPath,
+    `issue detail before reparent was at ${JSON.stringify(routeBeforeChange)}, expected ${JSON.stringify(expectedIssueDetailPath)} for project ${projectKey}`,
+  );
   const parentOptions = await tabA.evaluate(
     `(() => {
       const select = document.querySelector(${JSON.stringify(ISSUE_PARENT_SELECT)});
@@ -2933,7 +2941,20 @@ async function main() {
     `parent row naming ${newParentKey} instead of ${creationParentKey}`,
     10_000,
   );
+  const routeAfterChange = String(
+    await tabA.evaluate("window.location.pathname"),
+  );
+  assert(
+    routeAfterChange === routeBeforeChange,
+    `reparenting ${issueKey} changed the route from ${JSON.stringify(routeBeforeChange)} to ${JSON.stringify(routeAfterChange)}, expected it to stay in project ${projectKey}`,
+  );
   await openIssueByKey(tabA, newParentKey);
+  const newParentPath = String(await tabA.evaluate("window.location.pathname"));
+  const expectedNewParentPath = `/p/${encodeURIComponent(projectKey)}/i/${encodeURIComponent(newParentKey)}`;
+  assert(
+    newParentPath === expectedNewParentPath,
+    `new parent ${newParentKey} opened at ${JSON.stringify(newParentPath)}, expected ${JSON.stringify(expectedNewParentPath)} in project ${projectKey}`,
+  );
   await tabA.waitFor(ISSUE_CHILDREN_ROW, 10_000);
   const childRowSelector = `[data-testid="issue-child-${issueKey}"]`;
   await tabA.waitFor(childRowSelector, 10_000);
@@ -2945,6 +2966,13 @@ async function main() {
 
   state.phase = "clear parent through selector";
   await openIssueByKey(tabA, issueKey);
+  const routeBeforeClear = String(
+    await tabA.evaluate("window.location.pathname"),
+  );
+  assert(
+    routeBeforeClear === expectedIssueDetailPath,
+    `issue detail before clearing parent was at ${JSON.stringify(routeBeforeClear)}, expected ${JSON.stringify(expectedIssueDetailPath)} for project ${projectKey}`,
+  );
   await tabA.evaluate(
     `(() => {
       const select = document.querySelector(${JSON.stringify(ISSUE_PARENT_SELECT)});
@@ -2962,6 +2990,13 @@ async function main() {
     (text) => !text.includes(newParentKey) && text.includes("None"),
     "parent row cleared to None",
     10_000,
+  );
+  const routeAfterClear = String(
+    await tabA.evaluate("window.location.pathname"),
+  );
+  assert(
+    routeAfterClear === routeBeforeClear,
+    `clearing ${issueKey} parent changed the route from ${JSON.stringify(routeBeforeClear)} to ${JSON.stringify(routeAfterClear)}, expected it to stay in project ${projectKey}`,
   );
   const clearedSelectValue = String(
     await tabA.evaluate(
