@@ -116,9 +116,9 @@ each capability to its surface.
   it: `curved serve --help` and `curved help serve` exit 2 with `unknown
   command "serve"` plus the top-level usage. Help text is frozen to the parity
   goldens, so the `--feature` flags on `issue add`, `issue edit`, and `issue
-  list` and the hidden `--as-agent` read flag on `project list`, `project
-  show`, and `feature list` are documented in this skill and `docs/cli.md`,
-  not in `--help`.
+  list`, the `--parent` flag on `issue edit`, and the hidden `--as-agent` read
+  flag on `project list`, `project show`, and `feature list` are documented in
+  this skill and `docs/cli.md`, not in `--help`.
 - `--json` is position-independent: it may appear before or after the command
   word, except after `curved hmac`, which rejects it. It prints JSON on stdout;
   `project list` prints an array, `project show`, `feature move`, `agent add`,
@@ -195,17 +195,23 @@ array, or the moved feature, respectively.
   `create_issue`, so the new issue's transitions are agent-relative; `--spec
   --as-agent` is `forbidden_transition`.
 - `issue edit <KEY> [--title <text>] [--description <text>]
-  [--priority <1-4>] [--feature <F<n>|n|none>] [--actor <agent|human|git|system>]
-  [--agent <name>]` edits title, description, priority, or the related feature;
-  humans only. At least one field flag is required, or the command exits 1 with
+  [--priority <1-4>] [--feature <F<n>|n|none>] [--parent <KEY|none>]
+  [--actor <agent|human|git|system>] [--agent <name>]` edits title, description,
+  priority, the related feature, or the parent; humans only. At least one field
+  flag is required, or the command exits 1 with
   `validation: at least one of title, description, priority, spec, feature, or
   parent is required` (`--feature` alone also satisfies the rule). `--feature none`
   clears the link and a number sets it; the change appends one `feature` event
   (`linked to F<n>` or `unlinked`), while repeating the current link writes no
   event, and a bad value is the usage error `--feature expects F<n>, got
-  "<raw>"` (exit 2). The project cannot change and `--project` is an unknown
-  option (exit 2). The edit appends no other timeline event and prints
-  `updated issue <KEY>`; `--json` prints the issue.
+  "<raw>"` (exit 2). `--parent <KEY>` sets the parent and `--parent none` clears
+  it, while omitting `--parent` leaves it unchanged; the service parses the key
+  and enforces the hierarchy guards, so malformed or unknown keys,
+  cross-project parents, self-parents, descendants or cycles, and done-spec
+  parents fail with `validation` or `not_found` and no write. The project
+  cannot change and `--project` is an unknown option (exit 2). The edit appends
+  no other timeline event and prints `updated issue <KEY>`; `--json` prints the
+  issue.
 - `issue label <KEY> [label...] [--actor <agent|human|git|system>]
   [--agent <name>]` replaces the issue's whole label set; humans only. Each
   positional after the key is one label, and no labels clears the set. Labels

@@ -32,9 +32,10 @@ positional arguments, and flags. The deepest recognised command wins, so
 `issue move`; positionals before the flag are ignored. Both forms print the same
 listing, so `curved issue comment --help` documents its `--body-file` and
 `--as-agent` flags. Help text is frozen to the parity goldens, so the newer
-`--feature` flags on `issue add`, `issue edit`, and `issue list` and the hidden
-`--as-agent` read flag on `project list`, `project show`, and `feature list`
-are documented here and in the skills rather than in `--help`.
+`--feature` flags on `issue add`, `issue edit`, and `issue list`, the `--parent`
+flag on `issue edit`, and the hidden `--as-agent` read flag on `project list`,
+`project show`, and `feature list` are documented here and in the skills rather
+than in `--help`.
 
 The binary-only `serve`, `mcp`, `healthcheck`, `version`, and `hmac` words are
 dispatched before help resolution, so `curved serve --help` and
@@ -155,17 +156,22 @@ unchanged and the CLI talks to Postgres directly via `DATABASE_URL`.
   `allowedTransitions` are agent-relative; `--spec` with `--as-agent` is
   `forbidden_transition`.
 - `curved issue edit <KEY> [--title <text>] [--description <text>]
-  [--priority <1-4>] [--feature <F<n>|n|none>] [--actor <type>]
-  [--agent <name>]` - edit an issue's title, description, priority, or related
-  feature; humans only. At least one field flag is required, otherwise the
-  command exits 1 with
+  [--priority <1-4>] [--feature <F<n>|n|none>] [--parent <KEY|none>]
+  [--actor <type>] [--agent <name>]` - edit an issue's title, description,
+  priority, related feature, or parent; humans only. At least one field flag is
+  required, otherwise the command exits 1 with
   `validation: at least one of title, description, priority, spec, feature, or
   parent is required`. `--feature` alone also satisfies the rule. `--feature none`
   clears the link and a number sets it, appending one `feature` event
   (`linked to F<n>` or `unlinked`); repeating the current link writes no event.
   A bad value is the usage error `--feature expects F<n>, got "<raw>"` (exit
-  2). The project cannot change, and `--project` is an unknown option (exit
-  2). Title, description, and priority edits append no timeline event. Prints
+  2). `--parent <KEY>` sets the parent and `--parent none` clears it; omitting
+  `--parent` leaves the parent unchanged. The service parses the key and
+  enforces the hierarchy guards (malformed or unknown keys, cross-project
+  parents, self-parents, descendants or cycles, and done-spec parents fail with
+  `validation` or `not_found` and no write). The project cannot change, and
+  `--project` is an unknown option (exit 2). Title, description, priority, and
+  parent edits append no timeline event. Prints
   `updated issue <KEY>`; `--json` prints the issue.
 - `curved issue label <KEY> [label...] [--actor <type>] [--agent <name>]` -
   replace the issue's label set; humans only. Each positional after the key is
