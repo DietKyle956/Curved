@@ -124,7 +124,7 @@ agent-only tools reject a human credential with `forbidden_transition`.
 | `GET /api/issues` | H+A | Lists issues with optional project, status, and feature filters; `feature` requires `project`. | `issue list` | `list_issues` |
 | `POST /api/issues` | H+A | Creates an issue; `spec: true` is human-only and forces Todo, and `feature` relates it to a feature in the same project. | `issue add` | `create_issue` |
 | `GET /api/issues/:key` | H+A | Returns the issue with its events and children. | `issue show` | `get_issue` |
-| `PATCH /api/issues/:key` | H | Edits title, description, priority, spec, or the related feature; `spec` and `feature` each append an event and `project` is rejected. | `issue edit`, `issue spec`, `issue unspec` | `update_issue` |
+| `PATCH /api/issues/:key` | H | Edits title, description, priority, spec, parent, or the related feature; `spec` and `feature` each append an event, parent changes append no event, and `project` is rejected. | `issue edit`, `issue spec`, `issue unspec` | `update_issue` |
 | `POST /api/issues/:key/transition` | H+A | Moves the issue along a legal edge for the actor. | `issue move` | `move_issue` |
 | `POST /api/issues/:key/review` | A | Submits a claimed issue for review with a summary, retains the claim, and appends a `review_submitted` event. | `review` | `submit_for_review` |
 | `POST /api/issues/:key/comments` | H+A | Appends a comment event and returns it. | `issue comment` | `comment` |

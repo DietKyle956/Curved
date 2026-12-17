@@ -159,8 +159,8 @@ unchanged and the CLI talks to Postgres directly via `DATABASE_URL`.
   [--agent <name>]` - edit an issue's title, description, priority, or related
   feature; humans only. At least one field flag is required, otherwise the
   command exits 1 with
-  `validation: at least one of title, description, priority, spec, or feature
-  is required`. `--feature` alone also satisfies the rule. `--feature none`
+  `validation: at least one of title, description, priority, spec, feature, or
+  parent is required`. `--feature` alone also satisfies the rule. `--feature none`
   clears the link and a number sets it, appending one `feature` event
   (`linked to F<n>` or `unlinked`); repeating the current link writes no event.
   A bad value is the usage error `--feature expects F<n>, got "<raw>"` (exit

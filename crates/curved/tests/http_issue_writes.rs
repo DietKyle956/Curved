@@ -465,7 +465,9 @@ async fn patch_edits_fields_without_timeline_noise() {
     assert_json(
         &human_call(&server, "PATCH", "/api/issues/TAC-1", "{}"),
         400,
-        &validation("at least one of title, description, priority, spec, or feature is required"),
+        &validation(
+            "at least one of title, description, priority, spec, feature, or parent is required",
+        ),
     );
 
     // Present non-strings, including null for a non-nullable field, are the
@@ -1212,6 +1214,206 @@ async fn patch_sets_switches_and_clears_the_feature_link() {
                 event_json(4, 1, "feature", "human", None, None, Some("unlinked"))
             ],
             "children": []
+        }),
+    );
+
+    drop(server);
+    db.drop().await.expect("drop test database");
+}
+
+#[tokio::test]
+async fn patch_sets_switches_and_clears_the_parent() {
+    let db = fresh_db("http_issue_writes_patch_parent").await;
+    db.execute(
+        "insert into projects (key, name, next_number) values\n\
+         ('TAC', 'Tactics', 6), ('OPS', 'Operations', 2);\n\
+         insert into issues (project_id, number, key, title, status, priority)\n\
+         values (1, 1, 'TAC-1', 'Parent A', 'todo', 3),\n\
+                (1, 2, 'TAC-2', 'Parent B', 'todo', 3),\n\
+                (1, 3, 'TAC-3', 'Mover', 'todo', 3),\n\
+                (2, 1, 'OPS-1', 'Other project', 'todo', 3);\n\
+         insert into issues (project_id, number, key, title, status, priority, is_spec)\n\
+         values (1, 4, 'TAC-4', 'Sealed spec', 'done', 3, true);\n\
+         insert into issues (project_id, number, key, title, status, priority, parent_id)\n\
+         values (1, 5, 'TAC-5', 'Descendant', 'todo', 3, 3);\n\
+         insert into issue_events (issue_id, kind, actor_type, from_status, to_status)\n\
+         values (3, 'created', 'human', null, 'todo');",
+    )
+    .await
+    .expect("seed parent hierarchy");
+    let server = Server::start(&db);
+    let human = bearer(UI_TOKEN);
+    let agent_token = db.seed_agent("alice").await.expect("seed agent alice");
+
+    assert_json(
+        &agent_call(
+            &server,
+            &agent_token,
+            "PATCH",
+            "/api/issues/TAC-3",
+            r#"{"parent":"TAC-1"}"#,
+        ),
+        403,
+        &forbidden("this action is restricted to humans"),
+    );
+
+    for (body, message) in [
+        (r#"{"parent":1}"#, "\"parent\" must be a string"),
+        (
+            r#"{"parent":"TAC-3"}"#,
+            "issue \"TAC-3\" cannot be its own parent",
+        ),
+        (
+            r#"{"parent":"TAC-5"}"#,
+            "parent issue \"TAC-5\" is a descendant of issue \"TAC-3\"",
+        ),
+        (
+            r#"{"parent":"OPS-1"}"#,
+            "parent issue \"OPS-1\" is in project \"OPS\", not \"TAC\"",
+        ),
+        (
+            r#"{"parent":"TAC-4"}"#,
+            "cannot add a child to spec \"TAC-4\" while it is done",
+        ),
+    ] {
+        assert_json(
+            &human_call(&server, "PATCH", "/api/issues/TAC-3", body),
+            400,
+            &validation(message),
+        );
+    }
+    assert_json(
+        &human_call(
+            &server,
+            "PATCH",
+            "/api/issues/TAC-3",
+            r#"{"parent":"TAC-99"}"#,
+        ),
+        404,
+        &not_found("parent issue \"TAC-99\" not found"),
+    );
+
+    let mover = |title: &str, parent: Option<(i32, &str)>| {
+        issue_json(
+            3,
+            "TAC-3",
+            3,
+            title,
+            "",
+            "todo",
+            false,
+            &["backlog", "in_progress"],
+            3,
+            parent,
+            None,
+            &[],
+        )
+    };
+    assert_json(
+        &server.call("GET", "/api/issues/TAC-3", Some(&human), None),
+        200,
+        &json!({
+            "issue": mover("Mover", None),
+            "events": [event_json(1, 3, "created", "human", None, Some("todo"), None)],
+            "children": [{"key": "TAC-5", "title": "Descendant", "status": "todo"}]
+        }),
+    );
+
+    assert_json(
+        &human_call(
+            &server,
+            "PATCH",
+            "/api/issues/TAC-3",
+            r#"{"parent":"TAC-1"}"#,
+        ),
+        200,
+        &json!({"issue": mover("Mover", Some((1, "TAC-1")))}),
+    );
+    assert_json(
+        &server.call("GET", "/api/issues/TAC-1", Some(&human), None),
+        200,
+        &json!({
+            "issue": issue_json(
+                1, "TAC-1", 1, "Parent A", "", "todo", false, &["backlog", "in_progress"],
+                3, None, None, &[],
+            ),
+            "events": [],
+            "children": [{"key": "TAC-3", "title": "Mover", "status": "todo"}]
+        }),
+    );
+
+    assert_json(
+        &human_call(
+            &server,
+            "PATCH",
+            "/api/issues/TAC-3",
+            r#"{"parent":"TAC-0002"}"#,
+        ),
+        200,
+        &json!({"issue": mover("Mover", Some((2, "TAC-2")))}),
+    );
+    assert_json(
+        &server.call("GET", "/api/issues/TAC-1", Some(&human), None),
+        200,
+        &json!({
+            "issue": issue_json(
+                1, "TAC-1", 1, "Parent A", "", "todo", false, &["backlog", "in_progress"],
+                3, None, None, &[],
+            ),
+            "events": [],
+            "children": []
+        }),
+    );
+    assert_json(
+        &server.call("GET", "/api/issues/TAC-2", Some(&human), None),
+        200,
+        &json!({
+            "issue": issue_json(
+                2, "TAC-2", 2, "Parent B", "", "todo", false, &["backlog", "in_progress"],
+                3, None, None, &[],
+            ),
+            "events": [],
+            "children": [{"key": "TAC-3", "title": "Mover", "status": "todo"}]
+        }),
+    );
+
+    // Omitting `parent` leaves the current parent alone.
+    assert_json(
+        &human_call(
+            &server,
+            "PATCH",
+            "/api/issues/TAC-3",
+            r#"{"title":"Moved"}"#,
+        ),
+        200,
+        &json!({"issue": mover("Moved", Some((2, "TAC-2")))}),
+    );
+
+    // `null` clears the parent; no parent change appends an event.
+    assert_json(
+        &human_call(&server, "PATCH", "/api/issues/TAC-3", r#"{"parent":null}"#),
+        200,
+        &json!({"issue": mover("Moved", None)}),
+    );
+    assert_json(
+        &server.call("GET", "/api/issues/TAC-2", Some(&human), None),
+        200,
+        &json!({
+            "issue": issue_json(
+                2, "TAC-2", 2, "Parent B", "", "todo", false, &["backlog", "in_progress"],
+                3, None, None, &[],
+            ),
+            "events": [],
+            "children": []
+        }),
+    );
+    assert_json(
+        &server.call("GET", "/api/issues/TAC-3", Some(&human), None),
+        200,
+        &json!({
+            "issue": mover("Moved", None),
+            "events": [event_json(1, 3, "created", "human", None, Some("todo"), None)],
+            "children": [{"key": "TAC-5", "title": "Descendant", "status": "todo"}]
         }),
     );
 

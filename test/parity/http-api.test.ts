@@ -766,6 +766,77 @@ async function runHttpApiScenario(): Promise<void> {
         403,
         "forbidden_transition",
       );
+      await call(
+        "issues.patch.parent-set",
+        "PATCH",
+        "/api/issues/TAC-4",
+        "human-bearer",
+        { parent: "TAC-1" },
+        200,
+      );
+      await call(
+        "issues.patch.parent-cycle",
+        "PATCH",
+        "/api/issues/TAC-1",
+        "human-bearer",
+        { parent: "TAC-4" },
+        400,
+        "validation",
+      );
+      await call(
+        "issues.patch.parent-self",
+        "PATCH",
+        "/api/issues/TAC-4",
+        "human-bearer",
+        { parent: "TAC-4" },
+        400,
+        "validation",
+      );
+      await call(
+        "issues.patch.parent-clear",
+        "PATCH",
+        "/api/issues/TAC-4",
+        "human-bearer",
+        { parent: null },
+        200,
+      );
+      const sealedSpec = await call(
+        "issues.parent-spec.create",
+        "POST",
+        "/api/issues",
+        "human-bearer",
+        { project: "TAC", title: "Sealed parent spec", spec: true },
+        201,
+      );
+      assert.equal(
+        (JSON.parse(sealedSpec.body) as IssueResponse).issue.key,
+        "TAC-6",
+      );
+      await call(
+        "issues.parent-spec.start",
+        "POST",
+        "/api/issues/TAC-6/transition",
+        "human-bearer",
+        { to: "in_progress" },
+        200,
+      );
+      await call(
+        "issues.parent-spec.done",
+        "POST",
+        "/api/issues/TAC-6/transition",
+        "human-bearer",
+        { to: "done" },
+        200,
+      );
+      await call(
+        "issues.patch.parent-sealed",
+        "PATCH",
+        "/api/issues/TAC-4",
+        "human-bearer",
+        { parent: "TAC-6" },
+        400,
+        "validation",
+      );
 
       // Labels.
       await call(

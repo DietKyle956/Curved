@@ -57,12 +57,13 @@ expected = "0001_projects, 0002_issues, 0003_agents, 0004_labels_relations, 0005
 actual = "<version-list>"
 authority = "CRV-53"
 
-# CRV-53: the feature field joins the empty-patch rule, so the message names it.
-# The frozen transcript kept the pre-feature wording; the shape and exit code are unchanged.
+# CRV-53/CRV-57: the feature and parent fields join the empty-patch rule, so the
+# message names them. The frozen transcript kept the pre-feature wording; the shape
+# and exit code are unchanged.
 [[divergence]]
 surface = "cli"
 case = "issue-lifecycle"
 field = "stderr"
 expected = "validation: at least one of title, description, priority, or spec is required\n"
-actual = "validation: at least one of title, description, priority, spec, or feature is required\n"
+actual = "validation: at least one of title, description, priority, spec, feature, or parent is required\n"
 authority = "CRV-53"

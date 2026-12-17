@@ -52,8 +52,8 @@ use serde::Serialize;
 
 use crate::auth::AuthContext;
 use crate::body::{
-    nullable_integer_field, optional_boolean_field, optional_integer_field, optional_string_field,
-    read_json_body, string_array_field, string_field, validation_error,
+    nullable_integer_field, nullable_string_field, optional_boolean_field, optional_integer_field,
+    optional_string_field, read_json_body, string_array_field, string_field, validation_error,
 };
 use crate::error::{json_response, route_not_found};
 use crate::routes::{RequestContext, decode_uri_component};
@@ -246,6 +246,7 @@ async fn patch(ctx: &RequestContext<'_>, auth: &AuthContext, key: &str) -> AppRe
             priority: optional_integer_field(&body, "priority")?,
             spec: optional_boolean_field(&body, "spec")?,
             feature: nullable_integer_field(&body, "feature")?,
+            parent: nullable_string_field(&body, "parent")?,
             actor: Some(auth.service_actor.as_str().to_owned()),
             agent: auth.agent_name.clone(),
         },

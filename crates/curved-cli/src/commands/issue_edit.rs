@@ -130,6 +130,7 @@ pub fn run(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
         priority,
         spec: None,
         feature,
+        parent: None,
         actor: flags.actor,
         agent: flags.agent,
     };

@@ -195,6 +195,7 @@ fn update_input(key: &str) -> UpdateIssueInput {
         priority: None,
         spec: None,
         feature: None,
+        parent: None,
         actor: None,
         agent: None,
     }
@@ -606,6 +607,248 @@ async fn parent_rules_cover_same_project_missing_and_sealed_specs() {
     )
     .await;
     assert_eq!(accepted.parent_key.as_deref(), Some(regular.key.as_str()));
+
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn update_parent_sets_clears_and_guards_hierarchy() {
+    let fixture = Fixture::new("uc_issues_reparent").await;
+    let ports = &fixture.ports;
+    project(ports, "TAC").await;
+    project(ports, "OPS").await;
+
+    let a = create(ports, issue_input("TAC", "Parent A")).await;
+    let b = create(ports, issue_input("TAC", "Parent B")).await;
+    let c = create(
+        ports,
+        CreateIssueInput {
+            parent: Some(a.key.clone()),
+            ..issue_input("TAC", "Child C")
+        },
+    )
+    .await;
+    let other = create(ports, issue_input("OPS", "Other project")).await;
+
+    let set = update_issue(
+        ports.as_ref(),
+        UpdateIssueInput {
+            parent: Some(Some("TAC-0002".to_owned())),
+            ..update_input(&c.key)
+        },
+    )
+    .await
+    .expect("set parent");
+    assert_eq!(set.parent_id, Some(b.id));
+    assert_eq!(set.parent_key.as_deref(), Some(b.key.as_str()));
+    assert_eq!(events(ports, c.id).await.len(), 1);
+
+    let omitted = update_issue(
+        ports.as_ref(),
+        UpdateIssueInput {
+            title: Some("Renamed child".to_owned()),
+            ..update_input(&c.key)
+        },
+    )
+    .await
+    .expect("edit title leaves parent");
+    assert_eq!(omitted.parent_id, Some(b.id));
+    assert_eq!(omitted.parent_key.as_deref(), Some(b.key.as_str()));
+    assert_eq!(events(ports, c.id).await.len(), 1);
+
+    let same = update_issue(
+        ports.as_ref(),
+        UpdateIssueInput {
+            parent: Some(Some(b.key.clone())),
+            ..update_input(&c.key)
+        },
+    )
+    .await
+    .expect("repeat parent is a no-op");
+    assert_eq!(same.parent_id, Some(b.id));
+    assert_eq!(events(ports, c.id).await.len(), 1);
+
+    let cleared = update_issue(
+        ports.as_ref(),
+        UpdateIssueInput {
+            parent: Some(None),
+            ..update_input(&c.key)
+        },
+    )
+    .await
+    .expect("clear parent");
+    assert!(cleared.parent_id.is_none());
+    assert!(cleared.parent_key.is_none());
+
+    let cleared_again = update_issue(
+        ports.as_ref(),
+        UpdateIssueInput {
+            parent: Some(None),
+            ..update_input(&c.key)
+        },
+    )
+    .await
+    .expect("clear absent parent is a no-op");
+    assert!(cleared_again.parent_id.is_none());
+    assert_eq!(events(ports, c.id).await.len(), 1);
+
+    let message = assert_code(
+        update_issue(
+            ports.as_ref(),
+            UpdateIssueInput {
+                parent: Some(Some("TAC-0001".to_owned())),
+                ..update_input(&a.key)
+            },
+        )
+        .await,
+        ErrorCode::Validation,
+    );
+    assert_eq!(message, "issue \"TAC-1\" cannot be its own parent");
+
+    let message = assert_code(
+        update_issue(
+            ports.as_ref(),
+            UpdateIssueInput {
+                parent: Some(Some("TAC-99".to_owned())),
+                ..update_input(&a.key)
+            },
+        )
+        .await,
+        ErrorCode::NotFound,
+    );
+    assert_eq!(message, "parent issue \"TAC-99\" not found");
+
+    let message = assert_code(
+        update_issue(
+            ports.as_ref(),
+            UpdateIssueInput {
+                parent: Some(Some(other.key.clone())),
+                ..update_input(&a.key)
+            },
+        )
+        .await,
+        ErrorCode::Validation,
+    );
+    assert_eq!(
+        message,
+        format!(
+            "parent issue \"{}\" is in project \"OPS\", not \"TAC\"",
+            other.key
+        )
+    );
+
+    assert_code(
+        update_issue(
+            ports.as_ref(),
+            UpdateIssueInput {
+                parent: Some(Some("not-a-key".to_owned())),
+                ..update_input(&a.key)
+            },
+        )
+        .await,
+        ErrorCode::Validation,
+    );
+
+    let reattached = update_issue(
+        ports.as_ref(),
+        UpdateIssueInput {
+            parent: Some(Some(a.key.clone())),
+            ..update_input(&c.key)
+        },
+    )
+    .await
+    .expect("reattach child");
+    assert_eq!(reattached.parent_id, Some(a.id));
+    let message = assert_code(
+        update_issue(
+            ports.as_ref(),
+            UpdateIssueInput {
+                parent: Some(Some(c.key.clone())),
+                ..update_input(&a.key)
+            },
+        )
+        .await,
+        ErrorCode::Validation,
+    );
+    assert_eq!(
+        message,
+        format!(
+            "parent issue \"{}\" is a descendant of issue \"{}\"",
+            c.key, a.key
+        )
+    );
+    assert!(get(ports, &a.key).await.parent_id.is_none());
+    assert_eq!(get(ports, &c.key).await.parent_id, Some(a.id));
+    assert_eq!(events(ports, c.id).await.len(), 1);
+
+    let spec = create(
+        ports,
+        CreateIssueInput {
+            spec: true,
+            ..issue_input("TAC", "Sealed spec")
+        },
+    )
+    .await;
+    let spec_child = create(
+        ports,
+        CreateIssueInput {
+            status: Some("todo".to_owned()),
+            parent: Some(spec.key.clone()),
+            ..issue_input("TAC", "Spec child")
+        },
+    )
+    .await;
+    set_status_raw(ports, spec_child.id, Status::Done, None).await;
+    move_to(ports, &spec.key, "in_progress", Some("human"), None)
+        .await
+        .expect("start spec");
+    move_to(ports, &spec.key, "done", Some("human"), None)
+        .await
+        .expect("finish spec");
+    let spec_events_before = events(ports, spec_child.id).await.len();
+
+    let unchanged = update_issue(
+        ports.as_ref(),
+        UpdateIssueInput {
+            parent: Some(Some(spec.key.clone())),
+            ..update_input(&spec_child.key)
+        },
+    )
+    .await
+    .expect("repeat sealed parent is allowed");
+    assert_eq!(unchanged.parent_id, Some(spec.id));
+    assert_eq!(events(ports, spec_child.id).await.len(), spec_events_before);
+
+    let cleared_sealed = update_issue(
+        ports.as_ref(),
+        UpdateIssueInput {
+            parent: Some(None),
+            ..update_input(&spec_child.key)
+        },
+    )
+    .await
+    .expect("clear sealed parent is allowed");
+    assert!(cleared_sealed.parent_id.is_none());
+
+    let message = assert_code(
+        update_issue(
+            ports.as_ref(),
+            UpdateIssueInput {
+                parent: Some(Some(spec.key.clone())),
+                ..update_input(&spec_child.key)
+            },
+        )
+        .await,
+        ErrorCode::Validation,
+    );
+    assert_eq!(
+        message,
+        format!(
+            "cannot add a child to spec \"{}\" while it is done",
+            spec.key
+        )
+    );
+    assert!(get(ports, &spec_child.key).await.parent_id.is_none());
 
     fixture.finish().await;
 }
@@ -1146,7 +1389,7 @@ async fn update_issue_sets_and_clears_the_feature_link_with_one_event() {
     );
     assert_eq!(
         message,
-        "at least one of title, description, priority, spec, or feature is required"
+        "at least one of title, description, priority, spec, feature, or parent is required"
     );
 
     fixture.finish().await;
@@ -1399,6 +1642,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
             priority: None,
             spec: None,
             feature: None,
+            parent: None,
             actor: None,
             agent: None,
         },
@@ -1420,6 +1664,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
             priority: Some(1),
             spec: None,
             feature: None,
+            parent: None,
             actor: None,
             agent: None,
         },
@@ -1440,6 +1685,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
                 priority: None,
                 spec: None,
                 feature: None,
+                parent: None,
                 actor: Some("agent".to_owned()),
                 agent: Some("bot".to_owned()),
             },
@@ -1457,6 +1703,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
                 priority: None,
                 spec: None,
                 feature: None,
+                parent: None,
                 actor: Some("system".to_owned()),
                 agent: None,
             },
@@ -1474,6 +1721,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
                 priority: None,
                 spec: None,
                 feature: None,
+                parent: None,
                 actor: None,
                 agent: None,
             },
@@ -1491,6 +1739,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
                 priority: None,
                 spec: None,
                 feature: None,
+                parent: None,
                 actor: None,
                 agent: None,
             },
@@ -1517,6 +1766,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
             priority: None,
             spec: Some(true),
             feature: None,
+            parent: None,
             actor: None,
             agent: None,
         },
@@ -1546,6 +1796,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
             priority: None,
             spec: Some(false),
             feature: None,
+            parent: None,
             actor: None,
             agent: None,
         },
@@ -1581,6 +1832,7 @@ async fn update_issue_edits_fields_without_events_and_appends_spec_events() {
                 priority: None,
                 spec: Some(true),
                 feature: None,
+                parent: None,
                 actor: None,
                 agent: None,
             },
@@ -1611,6 +1863,7 @@ async fn marking_a_backlog_issue_normalizes_to_todo_with_the_pre_mark_graph() {
             priority: None,
             spec: Some(true),
             feature: None,
+            parent: None,
             actor: None,
             agent: None,
         },
@@ -1648,6 +1901,7 @@ async fn marking_a_backlog_issue_normalizes_to_todo_with_the_pre_mark_graph() {
             priority: None,
             spec: Some(true),
             feature: None,
+            parent: None,
             actor: None,
             agent: None,
         },
@@ -1675,6 +1929,7 @@ async fn marking_a_backlog_issue_normalizes_to_todo_with_the_pre_mark_graph() {
                 priority: None,
                 spec: Some(true),
                 feature: None,
+                parent: None,
                 actor: None,
                 agent: None,
             },
@@ -3668,6 +3923,130 @@ async fn concurrent_moves_settle_one_success_and_one_illegal_transition() {
     );
     assert_eq!(move_events[1].from_status, Some(Status::Todo));
     assert_eq!(move_events[1].to_status, Some(Status::InProgress));
+
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_opposite_reparents_settle_one_success_and_one_descendant_validation() {
+    let fixture = Fixture::new("uc_issues_reparent_cycle").await;
+    let ports = &fixture.ports;
+    project(ports, "TAC").await;
+
+    let a = create(ports, issue_input("TAC", "A")).await;
+    let b = create(ports, issue_input("TAC", "B")).await;
+
+    let (left, right) = tokio::join!(
+        update_issue(
+            ports.as_ref(),
+            UpdateIssueInput {
+                parent: Some(Some(b.key.clone())),
+                ..update_input(&a.key)
+            },
+        ),
+        update_issue(
+            ports.as_ref(),
+            UpdateIssueInput {
+                parent: Some(Some(a.key.clone())),
+                ..update_input(&b.key)
+            },
+        ),
+    );
+
+    let (_winner, loser) = match (left, right) {
+        (Ok(winner), Err(loser)) | (Err(loser), Ok(winner)) => (winner, loser),
+        (Ok(first), Ok(second)) => {
+            panic!("two successful reparents: {} and {}", first.key, second.key)
+        }
+        (Err(first), Err(second)) => panic!("both reparents failed: {first} / {second}"),
+    };
+    let loser = service_error(&loser).expect("loser service error");
+    assert_eq!(loser.code, ErrorCode::Validation);
+    assert!(
+        loser.message.contains("is a descendant"),
+        "{}",
+        loser.message
+    );
+
+    let a_now = get(ports, &a.key).await;
+    let b_now = get(ports, &b.key).await;
+    assert!(
+        a_now.parent_id.is_some() ^ b_now.parent_id.is_some(),
+        "exactly one parent edge must remain"
+    );
+    assert_eq!(events(ports, a.id).await.len(), 1);
+    assert_eq!(events(ports, b.id).await.len(), 1);
+
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_reparent_under_spec_and_spec_completion_never_both_succeed() {
+    let fixture = Fixture::new("uc_issues_reparent_spec_race").await;
+    let ports = &fixture.ports;
+    project(ports, "TAC").await;
+
+    let spec = create(
+        ports,
+        CreateIssueInput {
+            spec: true,
+            ..issue_input("TAC", "Spec")
+        },
+    )
+    .await;
+    move_to(ports, &spec.key, "in_progress", Some("human"), None)
+        .await
+        .expect("start spec");
+    let child = create(
+        ports,
+        CreateIssueInput {
+            status: Some("todo".to_owned()),
+            ..issue_input("TAC", "Child")
+        },
+    )
+    .await;
+
+    let (left, right) = tokio::join!(
+        update_issue(
+            ports.as_ref(),
+            UpdateIssueInput {
+                parent: Some(Some(spec.key.clone())),
+                ..update_input(&child.key)
+            },
+        ),
+        move_to(ports, &spec.key, "done", Some("human"), None),
+    );
+
+    let (winner, loser) = match (left, right) {
+        (Ok(winner), Err(loser)) | (Err(loser), Ok(winner)) => (winner, loser),
+        (Ok(first), Ok(second)) => {
+            panic!(
+                "reparent and spec completion both succeeded: {} and {}",
+                first.key, second.key
+            )
+        }
+        (Err(first), Err(second)) => panic!("both failed: {first} / {second}"),
+    };
+
+    if winner.key == child.key {
+        assert_eq!(winner.parent_id, Some(spec.id));
+        let loser = service_error(&loser).expect("loser service error");
+        assert_eq!(loser.code, ErrorCode::IllegalTransition);
+        let spec_now = get(ports, &spec.key).await;
+        assert_eq!(spec_now.status, Status::InProgress);
+        assert_eq!(get(ports, &child.key).await.parent_id, Some(spec.id));
+    } else {
+        assert_eq!(winner.key, spec.key);
+        assert_eq!(winner.status, Status::Done);
+        let loser = service_error(&loser).expect("loser service error");
+        assert_eq!(loser.code, ErrorCode::Validation);
+        assert!(
+            loser.message.contains("while it is done"),
+            "{}",
+            loser.message
+        );
+        assert!(get(ports, &child.key).await.parent_id.is_none());
+    }
 
     fixture.finish().await;
 }
