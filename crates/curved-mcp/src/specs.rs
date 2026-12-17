@@ -156,8 +156,8 @@ pub const TOOLS: [ToolSpec; 24] = [
     ToolSpec {
         name: "update_issue",
         title: "Update Issue",
-        description: "Edit an issue's title, description, priority, spec flag, or feature relation. Requires a human credential.",
-        schema: r#"{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"key":{"type":"string","pattern":"^([A-Z][A-Z0-9]{1,9})-([0-9]{1,6})$"},"title":{"type":"string","minLength":1,"maxLength":500},"description":{"type":"string"},"priority":{"type":"integer","minimum":1,"maximum":4},"spec":{"type":"boolean"},"feature":{"anyOf":[{"type":"integer","minimum":1},{"type":"null"}]}},"required":["key"]}"#,
+        description: "Edit an issue's title, description, priority, spec flag, parent, or feature relation. Requires a human credential.",
+        schema: r#"{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"key":{"type":"string","pattern":"^([A-Z][A-Z0-9]{1,9})-([0-9]{1,6})$"},"title":{"type":"string","minLength":1,"maxLength":500},"description":{"type":"string"},"priority":{"type":"integer","minimum":1,"maximum":4},"spec":{"type":"boolean"},"parent":{"anyOf":[{"type":"string","pattern":"^([A-Z][A-Z0-9]{1,9})-([0-9]{1,6})$"},{"type":"null"}]},"feature":{"anyOf":[{"type":"integer","minimum":1},{"type":"null"}]}},"required":["key"]}"#,
     },
     ToolSpec {
         name: "update_project",

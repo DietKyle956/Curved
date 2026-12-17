@@ -351,4 +351,201 @@ async fn issue_edit_contract() {
         fail(&db, &["issue", "edit", "TAC-1", "--feature", "9"], 1),
         "not_found: feature F9 not found in project \"TAC\"\n"
     );
+
+    // 13. Parent edits: set with a canonicalized key, omit, clear with none,
+    //     reject bad keys and hierarchy guards without writing, and append no
+    //     event.
+    assert_usage(
+        &db,
+        &["issue", "edit", "TAC-1", "--parent"],
+        "--parent requires a value",
+    );
+    let parent_a = parse_json(&ok(&db, &["--json", "issue", "add", "TAC", "Parent", "A"]));
+    let parent_b = parse_json(&ok(&db, &["--json", "issue", "add", "TAC", "Parent", "B"]));
+    let mover = parse_json(&ok(
+        &db,
+        &["--json", "issue", "add", "TAC", "Mover", "task"],
+    ));
+    assert_eq!(
+        ok(&db, &["project", "add", "OTH", "Other"]),
+        "created project OTH (Other)\n"
+    );
+    let other_issue = parse_json(&ok(
+        &db,
+        &["--json", "issue", "add", "OTH", "Other", "issue"],
+    ));
+    let done_spec = parse_json(&ok(
+        &db,
+        &["--json", "issue", "add", "TAC", "Sealed", "spec", "--spec"],
+    ));
+    let parent_a_key = parent_a["key"].as_str().expect("parent A key").to_owned();
+    let parent_b_key = parent_b["key"].as_str().expect("parent B key").to_owned();
+    let mover_key = mover["key"].as_str().expect("mover key").to_owned();
+    let other_key = other_issue["key"].as_str().expect("other key").to_owned();
+    let done_spec_key = done_spec["key"].as_str().expect("spec key").to_owned();
+    ok(&db, &["issue", "move", &done_spec_key, "in_progress"]);
+    ok(&db, &["issue", "move", &done_spec_key, "done"]);
+
+    let padded_parent = format!(
+        "TAC-{:03}",
+        parent_a["number"].as_i64().expect("parent A number")
+    );
+    let set = parse_json(&ok(
+        &db,
+        &[
+            "issue",
+            "edit",
+            &mover_key,
+            "--parent",
+            &padded_parent,
+            "--json",
+        ],
+    ));
+    assert_eq!(set["parentKey"], parent_a_key);
+    assert_eq!(set["parentId"], parent_a["id"]);
+
+    // Omitting --parent leaves the stored parent alone.
+    let retitled = parse_json(&ok(
+        &db,
+        &["issue", "edit", &mover_key, "--title", "Mover", "--json"],
+    ));
+    assert_eq!(retitled["parentKey"], parent_a_key);
+
+    // The last --parent occurrence wins; the earlier raw value never reaches
+    // the service.
+    let changed = parse_json(&ok(
+        &db,
+        &[
+            "issue",
+            "edit",
+            &mover_key,
+            "--parent",
+            "TAC-999",
+            "--parent",
+            &parent_b_key,
+            "--json",
+        ],
+    ));
+    assert_eq!(changed["parentKey"], parent_b_key);
+    assert_eq!(changed["parentId"], parent_b["id"]);
+
+    // `none` clears the parent.
+    let cleared = parse_json(&ok(
+        &db,
+        &["issue", "edit", &mover_key, "--parent", "none", "--json"],
+    ));
+    assert!(cleared["parentKey"].is_null());
+    assert!(cleared["parentId"].is_null());
+    let shown = parse_json(&ok(&db, &["--json", "issue", "show", &mover_key]));
+    assert!(shown["parentKey"].is_null());
+    assert!(shown["parentId"].is_null());
+
+    // Put a parent back before checking the failure paths stay no-writes.
+    ok(
+        &db,
+        &["issue", "edit", &mover_key, "--parent", &parent_a_key],
+    );
+    let descendant = parse_json(&ok(
+        &db,
+        &[
+            "--json",
+            "issue",
+            "add",
+            "TAC",
+            "Descendant",
+            "--parent",
+            &mover_key,
+        ],
+    ));
+    let descendant_key = descendant["key"].as_str().expect("descendant key");
+    let mover_events = parse_json(&ok(&db, &["--json", "issue", "show", &mover_key]));
+    assert_eq!(
+        mover_events["events"]
+            .as_array()
+            .expect("events is an array")
+            .len(),
+        1,
+        "parent edits append no event"
+    );
+
+    assert_eq!(
+        fail(&db, &["issue", "edit", &mover_key, "--parent", "nope"], 1,),
+        "validation: issue key \"nope\" must match ^([A-Z][A-Z0-9]{1,9})-([0-9]{1,6})$\n"
+    );
+    assert_eq!(
+        fail(
+            &db,
+            &["issue", "edit", &mover_key, "--parent", "TAC-999"],
+            1,
+        ),
+        "not_found: parent issue \"TAC-999\" not found\n"
+    );
+    assert_eq!(
+        fail(
+            &db,
+            &["issue", "edit", &mover_key, "--parent", &other_key],
+            1,
+        ),
+        format!("validation: parent issue \"{other_key}\" is in project \"OTH\", not \"TAC\"\n")
+    );
+    assert_eq!(
+        fail(
+            &db,
+            &["issue", "edit", &mover_key, "--parent", &mover_key],
+            1,
+        ),
+        format!("validation: issue \"{mover_key}\" cannot be its own parent\n")
+    );
+    assert_eq!(
+        fail(
+            &db,
+            &["issue", "edit", &parent_a_key, "--parent", descendant_key],
+            1,
+        ),
+        format!(
+            "validation: parent issue \"{descendant_key}\" is a descendant of issue \"{parent_a_key}\"\n"
+        )
+    );
+    assert_eq!(
+        fail(
+            &db,
+            &["issue", "edit", &mover_key, "--parent", &done_spec_key],
+            1,
+        ),
+        format!("validation: cannot add a child to spec \"{done_spec_key}\" while it is done\n")
+    );
+    assert_eq!(
+        fail(
+            &db,
+            &[
+                "issue",
+                "edit",
+                &mover_key,
+                "--parent",
+                &parent_b_key,
+                "--actor",
+                "agent",
+                "--agent",
+                "bot",
+            ],
+            1,
+        ),
+        format!("forbidden_transition: actor \"agent\" may not edit issue \"{mover_key}\"\n")
+    );
+
+    // None of the failed edits wrote anything or appended an event.
+    let unchanged = parse_json(&ok(&db, &["--json", "issue", "show", &mover_key]));
+    assert_eq!(unchanged["parentKey"], parent_a_key);
+    assert_eq!(unchanged["parentId"], parent_a["id"]);
+    assert_eq!(unchanged["title"], "Mover");
+    assert_eq!(
+        unchanged["events"]
+            .as_array()
+            .expect("events is an array")
+            .len(),
+        1,
+        "failed parent edits append no event"
+    );
+    let untouched_parent = parse_json(&ok(&db, &["--json", "issue", "show", &parent_a_key]));
+    assert!(untouched_parent["parentKey"].is_null());
 }

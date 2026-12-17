@@ -248,7 +248,7 @@ Tools:
 | `set_issue_labels` | H | `{ key, labels }` | Replaces the label set, upserting project labels, and returns the issue. |
 | `submit_for_review` | A | `{ key, summary }` | Submits the claimed issue for review and returns it. |
 | `unblock_issue` | H | `{ key }` | Clears an issue's blocked reason, appends an `unblocked` event, and returns the issue. |
-| `update_issue` | H | `{ key, title?, description?, priority?, spec?, feature? }` | Edits the issue and returns it; `feature: null` clears the link. |
+| `update_issue` | H | `{ key, title?, description?, priority?, spec?, parent?, feature? }` | Edits the issue and returns it; `parent: null` clears the parent and `feature: null` clears the link. |
 | `update_project` | H | `{ key, name?, summary?, description?, status?, priority?, startDate?, targetDate?, archived? }` | Edits the project and returns it; `null` clears priority or a date. |
 
 All twenty-four tools are available on both transports; actor rules are still

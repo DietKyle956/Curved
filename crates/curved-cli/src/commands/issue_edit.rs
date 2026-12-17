@@ -20,6 +20,7 @@ struct IssueEditFlags {
     description: Option<String>,
     priority: Option<String>,
     feature: Option<String>,
+    parent: Option<String>,
     actor: Option<String>,
     agent: Option<String>,
 }
@@ -36,7 +37,8 @@ fn parse_issue_edit_args(rest: &[String]) -> CliResult<(Vec<String>, IssueEditFl
     while index < rest.len() {
         let arg = rest[index].as_str();
         match arg {
-            "--title" | "--description" | "--priority" | "--feature" | "--actor" | "--agent" => {
+            "--title" | "--description" | "--priority" | "--feature" | "--parent" | "--actor"
+            | "--agent" => {
                 let Some(value) = rest.get(index + 1) else {
                     return Err(CliError::Usage(format!("{arg} requires a value")));
                 };
@@ -46,6 +48,7 @@ fn parse_issue_edit_args(rest: &[String]) -> CliResult<(Vec<String>, IssueEditFl
                     "--description" => flags.description = Some(value.clone()),
                     "--priority" => flags.priority = Some(value.clone()),
                     "--feature" => flags.feature = Some(value.clone()),
+                    "--parent" => flags.parent = Some(value.clone()),
                     "--actor" => flags.actor = Some(value.clone()),
                     _ => flags.agent = Some(value.clone()),
                 }
@@ -123,6 +126,11 @@ pub fn run(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
         Some(raw) => Some(issue_feature(raw)?),
         None => None,
     };
+    let parent = match flags.parent {
+        Some(raw) if raw == "none" => Some(None),
+        Some(raw) => Some(Some(raw)),
+        None => None,
+    };
     let input = UpdateIssueInput {
         key: key.clone(),
         title: flags.title,
@@ -130,7 +138,7 @@ pub fn run(rest: &[String], json: bool, deps: &CliDeps<'_>) -> CliResult<()> {
         priority,
         spec: None,
         feature,
-        parent: None,
+        parent,
         actor: flags.actor,
         agent: flags.agent,
     };

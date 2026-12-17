@@ -620,6 +620,7 @@ impl CliBackend for RemoteBackend<'_> {
         insert_opt(&mut map, "priority", input.priority);
         insert_opt(&mut map, "spec", input.spec);
         insert_nullable(&mut map, "feature", input.feature);
+        insert_nullable(&mut map, "parent", input.parent);
         let body = body_object(map);
         let envelope: IssueEnvelope = self.runtime.block_on(self.send_json(
             Method::PATCH,

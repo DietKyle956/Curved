@@ -67,6 +67,7 @@ export interface ApiPort {
       title?: string;
       description?: string;
       priority?: number;
+      parent?: string | null;
       spec?: boolean;
       feature?: number | null;
     },

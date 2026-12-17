@@ -307,6 +307,124 @@ async fn api_backed_cli_covers_human_agent_and_token_lanes() {
     ));
     assert_eq!(agent_issue["key"], "REM-2");
 
+    // Parent edits travel through PATCH: set, guard failures leave the stored
+    // parent untouched, omit keeps it, and `none` clears it.
+    let parented = json_ok(remote_run(
+        &dir,
+        port,
+        "",
+        Some(ui),
+        None,
+        &["issue", "edit", "REM-2", "--parent", "REM-001", "--json"],
+    ));
+    assert_eq!(parented["key"], "REM-2");
+    assert_eq!(parented["parentKey"], "REM-1");
+    assert_eq!(parented["parentId"], created["id"]);
+    let persisted = json_ok(remote_run(
+        &dir,
+        port,
+        "",
+        Some(ui),
+        None,
+        &["issue", "show", "REM-2", "--json"],
+    ));
+    assert_eq!(persisted["parentKey"], "REM-1");
+    assert_eq!(persisted["parentId"], created["id"]);
+
+    // A cross-project parent and a cycle are service guard failures with no
+    // write.
+    assert_eq!(
+        fail(
+            remote_run(
+                &dir,
+                port,
+                "",
+                Some(ui),
+                None,
+                &["issue", "edit", "REM-2", "--parent", "TAC-1"],
+            ),
+            1,
+        ),
+        "validation: parent issue \"TAC-1\" is in project \"TAC\", not \"REM\"\n"
+    );
+    assert_eq!(
+        fail(
+            remote_run(
+                &dir,
+                port,
+                "",
+                Some(ui),
+                None,
+                &["issue", "edit", "REM-1", "--parent", "REM-2"],
+            ),
+            1,
+        ),
+        "validation: parent issue \"REM-2\" is a descendant of issue \"REM-1\"\n"
+    );
+    let guarded = json_ok(remote_run(
+        &dir,
+        port,
+        "",
+        Some(ui),
+        None,
+        &["issue", "show", "REM-2", "--json"],
+    ));
+    assert_eq!(guarded["parentKey"], "REM-1");
+    let guarded_parent = json_ok(remote_run(
+        &dir,
+        port,
+        "",
+        Some(ui),
+        None,
+        &["issue", "show", "REM-1", "--json"],
+    ));
+    assert!(guarded_parent["parentKey"].is_null());
+    assert_eq!(
+        guarded["events"].as_array().expect("events array").len(),
+        1,
+        "parent edits append no event"
+    );
+
+    // Omitting --parent leaves the current parent alone.
+    let omitted = json_ok(remote_run(
+        &dir,
+        port,
+        "",
+        Some(ui),
+        None,
+        &[
+            "issue",
+            "edit",
+            "REM-2",
+            "--title",
+            "Agent issue renamed",
+            "--json",
+        ],
+    ));
+    assert_eq!(omitted["parentKey"], "REM-1");
+
+    // `none` sends JSON null and clears the stored parent.
+    let cleared = json_ok(remote_run(
+        &dir,
+        port,
+        "",
+        Some(ui),
+        None,
+        &["issue", "edit", "REM-2", "--parent", "none", "--json"],
+    ));
+    assert!(cleared["parentKey"].is_null());
+    assert!(cleared["parentId"].is_null());
+    let cleared_show = json_ok(remote_run(
+        &dir,
+        port,
+        "",
+        Some(ui),
+        None,
+        &["issue", "show", "REM-2", "--json"],
+    ));
+    assert!(cleared_show["parentKey"].is_null());
+    assert!(cleared_show["parentId"].is_null());
+
     // Agent queue flow on TAC: ready, claim, show, review, busy fence, release,
     // block, and unblock.
     let ready = json_ok(remote_run(

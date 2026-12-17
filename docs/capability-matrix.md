@@ -36,7 +36,7 @@ human actor unless they accept `--as-agent` or read `CURVED_AGENT_TOKEN`, as the
 | `project restore` | H | Restores an archived project. | `PATCH /api/projects/:key` | `update_project` |
 | `project delete` | H | Permanently deletes a project and its issues, events, labels, relations, and features; requires `--yes`. | `DELETE /api/projects/:key` | `delete_project` |
 | `issue add` | H+A | Creates an issue; `--spec` creates a human-owned spec in Todo, `--feature` relates it to a feature in the same project, and `--as-agent` creates as the token's agent. | `POST /api/issues` | `create_issue` |
-| `issue edit` | H | Edits title, description, priority, or the related feature; a title, description, or priority edit appends no event, while a changed feature link appends one `feature` event. | `PATCH /api/issues/:key` | `update_issue` |
+| `issue edit` | H | Edits title, description, priority, related feature, or parent; title, description, priority, and parent edits append no event, while a changed feature link appends one `feature` event. | `PATCH /api/issues/:key` | `update_issue` |
 | `issue list` | H+A | Lists issues with the blocked reason and spec flag; `--status` and `--feature` filter, the latter requiring a project; `--as-agent` makes transitions agent-relative. | `GET /api/issues` | `list_issues` |
 | `issue label` | H | Replaces the label set; labels are trimmed, deduped, and sorted, and one `labels` event is appended. | `POST /api/issues/:key/labels` | `set_issue_labels` |
 | `issue comment` | H+A | Appends a comment event; `--body-file` reads the body from a file and `--as-agent` attributes it to the token's agent. | `POST /api/issues/:key/comments` | `comment` |
@@ -96,7 +96,7 @@ agent-only tools reject a human credential with `forbidden_transition`.
 | `set_issue_labels` | H | Replaces an issue's label set, upserting project labels, and returns the issue. | `POST /api/issues/:key/labels` | `issue label` |
 | `submit_for_review` | A | Submits the caller's claimed issue for review with a summary and returns it. | `POST /api/issues/:key/review` | `review` |
 | `unblock_issue` | H | Clears an issue's blocked reason, appends an `unblocked` event, and returns the issue. | `POST /api/issues/:key/unblock` | `issue unblock` |
-| `update_issue` | H | Edits an issue's title, description, priority, spec flag, or feature relation and returns the issue. | `PATCH /api/issues/:key` | `issue edit`, `issue spec`, `issue unspec` |
+| `update_issue` | H | Edits an issue's title, description, priority, spec flag, parent, or feature relation and returns the issue. | `PATCH /api/issues/:key` | `issue edit`, `issue spec`, `issue unspec` |
 | `update_project` | H | Edits project fields, archive state, priority, or dates and returns the project. | `PATCH /api/projects/:key` | `project edit`, `project archive`, `project restore` |
 
 ## HTTP routes
