@@ -66,7 +66,7 @@ because a project key never changes; `archived: true` stays the reversible stop,
 and an archived project stays readable, with its issues writable but never in the
 ready queue. Project edits only touch `updated_at` and never write issue events.
 `PATCH /api/issues/:key` likewise rejects `project`, since an issue's project
-cannot change.
+cannot change, and accepts `parent` to reparent or clear an issue's parent.
 
 Passkeys use one implicit human identity: every registered credential belongs to
 that identity, there is no users table, and passkey registration or login does
@@ -142,8 +142,9 @@ A spec's legal moves are `todo -> in_progress`, `in_progress -> todo | done`, an
 `done -> todo`, for humans only. An agent or `git` move on a spec is
 `403 forbidden_transition`. A spec cannot enter `done` while a direct child is
 not `done` (`409 illegal_transition`, message lists the child keys); a new child
-under a `done` spec is `400 validation`, and reopening a child of a `done` spec
-is `409 illegal_transition`. Specs are excluded from `progress`/`byStatus`,
+or a reparented child under a `done` spec is `400 validation`, while clearing
+the parent or repeating the current parent stays allowed, and reopening a child
+of a `done` spec is `409 illegal_transition`. Specs are excluded from `progress`/`byStatus`,
 `GET /api/ready`, and claim selection, so `?status=in_review` never returns one.
 The GitHub webhook answers `200 {"ok":true,"ignored":true}` for a spec pull
 request and records no event.
@@ -195,8 +196,8 @@ related issues.
   clearing writes exactly one `feature` event with actor `human` and body
   `linked to F<n>` or `unlinked`. Repeating the same value is a no-op and
   writes no event. The empty-patch message is
-  `at least one of title, description, priority, spec, or feature is required`;
-  `feature` alone counts as supplied.
+  `at least one of title, description, priority, spec, feature, or parent is required`;
+  `feature` or `parent` alone counts as supplied.
 - `GET /api/issues?project=KEY&feature=<number>` filters by the related feature
   and requires `project`; with no `project` it is
   `400 validation feature filter requires project`.
@@ -211,6 +212,29 @@ tick.
 Project, feature, and issue `description` fields, and comment bodies, are
 markdown text stored verbatim; the web client renders them as markdown and
 never renders raw HTML.
+
+## Parents
+
+`PATCH /api/issues/:key` accepts `parent: "<KEY>"` to set an issue's parent or
+`parent: null` to clear it; an absent `parent` leaves the current parent alone.
+The parent key is canonicalized (`TAC-0001` becomes `TAC-1`), must name an
+issue in the same project, and is human only. A parent change appends no
+timeline event and returns the hydrated issue with the updated `parentId` and
+`parentKey`; the old and new parents' child lists both reflect the move.
+
+Self-parenting is `400 validation` with
+`issue "<KEY>" cannot be its own parent`; an unknown parent is
+`404 not_found` with `parent issue "<PARENT>" not found`; a parent in another
+project is `400 validation` with
+`parent issue "<PARENT>" is in project "<PARENT_PROJECT>", not "<PROJECT>"`; a
+parent that is the issue's own descendant is `400 validation` with
+`parent issue "<PARENT>" is a descendant of issue "<KEY>"`; and a parent that is
+a `done` spec is `400 validation` with
+`cannot add a child to spec "<KEY>" while it is done`. Repeating the current
+parent is a no-op that stays allowed even when that parent is a `done` spec,
+and clearing the parent is always allowed. Reparenting and spec
+completion/reopening serialize per project so concurrent operations cannot
+form a cycle or slip a child under a sealing spec.
 
 ## Labels and relations
 
@@ -261,7 +285,7 @@ Issues in archived projects are never ready.
 | `GET` | `/api/issues` | human or agent | `{ issues }`; optional `project` and `status` filters, plus `feature` which requires `project` |
 | `POST` | `/api/issues` | human or agent | `201 { issue }`; `{ project, title, description?, priority?, status?, parent?, spec?, feature? }`; `spec: true` is human-only and forces `todo` |
 | `GET` | `/api/issues/:key` | human or agent | `{ issue, events, children }` |
-| `PATCH` | `/api/issues/:key` | human only | `{ issue }`; `title`, `description`, `priority`, `spec`, `feature`; `spec` appends a `spec` event, `feature` appends a `feature` event, and `project` is rejected |
+| `PATCH` | `/api/issues/:key` | human only | `{ issue }`; `title`, `description`, `priority`, `spec`, `feature`, `parent`; `spec` appends a `spec` event, `feature` appends a `feature` event, parent changes append no event, `parent: null` clears the parent, and `project` is rejected |
 | `POST` | `/api/issues/:key/transition` | human or agent | `{ issue }` |
 | `POST` | `/api/issues/:key/review` | agent only | `{ issue }`; body `{ summary }`; submits a claimed issue for review, retains the claim, and appends a `review_submitted` event |
 | `POST` | `/api/issues/:key/comments` | human or agent | `{ event }` |

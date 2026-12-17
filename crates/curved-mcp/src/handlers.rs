@@ -505,6 +505,7 @@ pub async fn dispatch(
                     priority: input.priority,
                     spec: input.spec,
                     feature: input.feature,
+                    parent: None,
                     actor: Some(auth.service_actor.as_str().to_owned()),
                     agent: auth.agent_name.clone(),
                 },

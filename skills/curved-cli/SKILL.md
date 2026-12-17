@@ -198,8 +198,8 @@ array, or the moved feature, respectively.
   [--priority <1-4>] [--feature <F<n>|n|none>] [--actor <agent|human|git|system>]
   [--agent <name>]` edits title, description, priority, or the related feature;
   humans only. At least one field flag is required, or the command exits 1 with
-  `validation: at least one of title, description, priority, spec, or feature
-  is required` (`--feature` alone also satisfies the rule). `--feature none`
+  `validation: at least one of title, description, priority, spec, feature, or
+  parent is required` (`--feature` alone also satisfies the rule). `--feature none`
   clears the link and a number sets it; the change appends one `feature` event
   (`linked to F<n>` or `unlinked`), while repeating the current link writes no
   event, and a bad value is the usage error `--feature expects F<n>, got

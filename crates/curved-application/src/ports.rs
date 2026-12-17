@@ -116,6 +116,7 @@ pub struct LockedIssueRecord {
     pub project_key: String,
     pub status: Status,
     pub is_spec: bool,
+    pub parent_id: Option<i32>,
     pub claimed_by: Option<String>,
     pub blocked_reason: Option<String>,
     pub feature_id: Option<i32>,
@@ -166,6 +167,12 @@ pub struct UpdateIssueSpecInput {
 pub struct UpdateIssueFeatureInput {
     pub id: i32,
     pub feature_id: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdateIssueParentInput {
+    pub id: i32,
+    pub parent_id: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +226,11 @@ pub trait IssueRepository: Send + Sync {
     async fn find_by_key(&self, key: &str) -> Result<Option<IssueRecord>, PortError>;
     /// Direct children of an issue, ascending by number.
     async fn list_children(&self, parent_id: i32) -> Result<Vec<IssueRef>, PortError>;
+    /// Locks the project row that serializes hierarchy mutations (reparenting
+    /// and spec completion/reopening). False when the project key is unknown.
+    async fn lock_project_hierarchy(&self, project_key: &str) -> Result<bool, PortError>;
+    /// True when `candidate_id` is `ancestor_id` itself or lies in its subtree.
+    async fn is_in_subtree(&self, ancestor_id: i32, candidate_id: i32) -> Result<bool, PortError>;
     async fn lock_by_key(&self, key: &str) -> Result<Option<LockedIssueRecord>, PortError>;
     async fn list(&self, filter: ListIssuesFilter) -> Result<Vec<IssueRecord>, PortError>;
     async fn update_fields(
@@ -229,6 +241,8 @@ pub trait IssueRepository: Send + Sync {
     async fn update_spec(&self, input: UpdateIssueSpecInput) -> Result<(), PortError>;
     /// Sets or clears the related feature; the use case has already checked it.
     async fn update_feature(&self, input: UpdateIssueFeatureInput) -> Result<(), PortError>;
+    /// Sets or clears the parent without touching status or history.
+    async fn update_parent(&self, input: UpdateIssueParentInput) -> Result<(), PortError>;
     /// Sets status and claim column; a one-active-claim-per-project fence
     /// violation becomes `PortError::ActiveClaimConflict`.
     async fn update_status(&self, input: UpdateIssueStatusInput) -> Result<(), PortError>;
