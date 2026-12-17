@@ -108,7 +108,7 @@ const TOOL_DESCRIPTIONS: Record<string, string> = {
   unblock_issue:
     "Clear an issue's blocked reason and append an unblocked event. Requires a human credential.",
   update_issue:
-    "Edit an issue's title, description, priority, spec flag, or feature relation. Requires a human credential.",
+    "Edit an issue's title, description, priority, spec flag, parent, or feature relation. Requires a human credential.",
   update_project:
     "Edit project fields, archive state, priority, or dates. Requires a human credential.",
 };
@@ -354,6 +354,12 @@ const TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
       description: { type: "string" },
       priority: { type: "integer", minimum: 1, maximum: 4 },
       spec: { type: "boolean" },
+      parent: {
+        anyOf: [
+          { type: "string", pattern: ISSUE_KEY_PATTERN },
+          { type: "null" },
+        ],
+      },
       feature: {
         anyOf: [
           { type: "integer", minimum: 1 },
@@ -654,6 +660,10 @@ function mainSessionInput(): string[] {
     toolCall(29, "add_relation", { blocked: "TAC-4", blocking: "TAC-4" }),
     toolCall(30, "mark_blocked", { key: "TAC-4", reason: "no claim" }),
     toolCall(31, "nope"),
+    toolCall(32, "update_issue", {
+      key: "TAC-4",
+      parent: "TAC-5",
+    }),
   ];
 }
 
@@ -717,7 +727,7 @@ test(
       const mainCanonical = canonicalSession(main);
       mainCanonical.input = mainInput;
       sessions.main = mainCanonical;
-      assertFraming(main, Array.from({ length: 31 }, (_, index) => index + 1));
+      assertFraming(main, Array.from({ length: 32 }, (_, index) => index + 1));
       assert.equal(main.stderr, "");
       assert.equal(main.code, 0);
 
@@ -729,6 +739,31 @@ test(
           key: "TAC-1",
           description: "human edited",
         }),
+        toolCall(4, "update_issue", {
+          key: "TAC-1",
+          parent: "TAC-2",
+        }),
+        toolCall(5, "update_issue", {
+          key: "TAC-1",
+          description: "human edited again",
+        }),
+        toolCall(6, "update_issue", {
+          key: "TAC-1",
+          parent: null,
+        }),
+        toolCall(7, "update_issue", {
+          key: "TAC-1",
+          parent: "tac-2",
+        }),
+        toolCall(8, "update_issue", {
+          key: "TAC-1",
+          parent: 7,
+        }),
+        toolCall(9, "update_issue", {
+          key: "TAC-1",
+          parent: "TAC-1",
+        }),
+        toolCall(10, "get_issue", { key: "TAC-1" }),
       ];
       await resetParityDatabase(database);
       const humanSeed = await seedMain(database);
@@ -740,15 +775,15 @@ test(
       const humanCanonical = canonicalSession(human);
       humanCanonical.input = humanInput;
       sessions["human-token"] = humanCanonical;
-      assertFraming(human, [1, 2, 3]);
+      assertFraming(human, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       assert.equal(human.stderr, "");
       assert.equal(human.code, 0);
 
       const humanMessages = human.lines.map(parseMessage);
       assert.equal(
         human.lines.length,
-        3,
-        "human session must emit initialize, get_me, and update_issue lines",
+        10,
+        "human session must emit initialize plus one response per tool call",
       );
       assert.deepEqual(successPayload(messageAt(humanMessages, 1)), {
         actor: { type: "human", name: null },
@@ -761,6 +796,44 @@ test(
       assert.equal(humanUpdated.description, "human edited");
       assert.equal(humanUpdated.status, "todo");
       assert.equal(humanUpdated.priority, 1);
+      assert.equal(humanUpdated.parentKey, null);
+      assert.equal(humanUpdated.parentId, null);
+
+      const humanParentSet = successPayload(messageAt(humanMessages, 3));
+      assert.equal(humanParentSet.key, "TAC-1");
+      assert.equal(humanParentSet.parentKey, "TAC-2");
+      assert.equal(humanParentSet.parentId, 2);
+
+      const humanParentOmitted = successPayload(messageAt(humanMessages, 4));
+      assert.equal(humanParentOmitted.description, "human edited again");
+      assert.equal(humanParentOmitted.parentKey, "TAC-2");
+      assert.equal(humanParentOmitted.parentId, 2);
+
+      const humanParentCleared = successPayload(messageAt(humanMessages, 5));
+      assert.equal(humanParentCleared.key, "TAC-1");
+      assert.equal(humanParentCleared.parentKey, null);
+      assert.equal(humanParentCleared.parentId, null);
+
+      assertInputValidation(
+        messageAt(humanMessages, 6),
+        "update_issue",
+        `parent: issue key must match ${ISSUE_KEY_MESSAGE}`,
+      );
+      assertInputValidation(
+        messageAt(humanMessages, 7),
+        "update_issue",
+        "parent: Invalid input: expected string, received number",
+      );
+      assert.equal(
+        errorText(messageAt(humanMessages, 8)),
+        'validation: issue "TAC-1" cannot be its own parent',
+      );
+
+      const humanFetched = successPayload(messageAt(humanMessages, 9));
+      const humanFetchedIssue = humanFetched.issue as Record<string, unknown>;
+      assert.equal(humanFetchedIssue.key, "TAC-1");
+      assert.equal(humanFetchedIssue.parentKey, null);
+      assert.equal(humanFetchedIssue.parentId, null);
 
       const blankInput = [
         initialize(1, "2025-06-18"),
@@ -1045,6 +1118,10 @@ test(
         'forbidden_transition: agent "alice" may not block issue "TAC-4" claimed by "null"',
       );
       assert.match(errorText(at(30)), /^forbidden_transition: .+/);
+      assert.equal(
+        errorText(at(32)),
+        "forbidden_transition: this action is restricted to humans",
+      );
 
       // Exact validation text.
       assertInputValidation(

@@ -149,6 +149,16 @@ mod tests {
             .and_then(Value::as_object)
             .expect("update_issue properties");
         assert!(issue_properties["feature"]["anyOf"].is_array());
+        assert_eq!(
+            issue_properties["parent"]["anyOf"],
+            json!([
+                {
+                    "type": "string",
+                    "pattern": "^([A-Z][A-Z0-9]{1,9})-([0-9]{1,6})$"
+                },
+                { "type": "null" }
+            ])
+        );
     }
 
     #[test]
@@ -488,6 +498,44 @@ mod tests {
             errors.join(", "),
             "status: Invalid option: expected one of \"backlog\"|\"planned\"|\"in_progress\"|\"paused\"|\"completed\"|\"canceled\", \
              priority: Too small: expected number to be >=1"
+        );
+    }
+
+    #[test]
+    fn update_issue_validates_nullable_parent() {
+        let Ok(parsed) = validate::update_issue(&args(json!({"key": "TAC-1"}))) else {
+            panic!("omitted parent must pass");
+        };
+        assert_eq!(parsed.parent, None);
+
+        let Ok(parsed) = validate::update_issue(&args(json!({"key": "TAC-1", "parent": "TAC-2"})))
+        else {
+            panic!("valid parent key must pass");
+        };
+        assert_eq!(parsed.parent, Some(Some("TAC-2".to_owned())));
+
+        let Ok(parsed) = validate::update_issue(&args(json!({"key": "TAC-1", "parent": null})))
+        else {
+            panic!("parent null clears the parent");
+        };
+        assert_eq!(parsed.parent, Some(None));
+
+        let Err(errors) = validate::update_issue(&args(json!({"key": "TAC-1", "parent": "tac-2"})))
+        else {
+            panic!("invalid parent key must fail");
+        };
+        assert_eq!(
+            errors.join(", "),
+            "parent: issue key must match ^[A-Z][A-Z0-9]{1,9}-[0-9]{1,6}$"
+        );
+
+        let Err(errors) = validate::update_issue(&args(json!({"key": "TAC-1", "parent": 7})))
+        else {
+            panic!("non-string parent must fail");
+        };
+        assert_eq!(
+            errors.join(", "),
+            "parent: Invalid input: expected string, received number"
         );
     }
 
