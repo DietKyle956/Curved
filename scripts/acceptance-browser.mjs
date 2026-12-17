@@ -2,20 +2,20 @@
 //
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols or anchors | L<start>-<end>
-// config + selectors | METRICS, RUN_ID, CHROMIUM_CANDIDATES, STATUSES, SIGNIN_TOKEN, ENTER_KEY | L46-212
-// state + utilities | state, sleep, out, withTimeout, assert, readEnv, isMissingHelperError | L214-309
-// CDP client | Cdp | L315-497
-// page helpers | HELPER_SOURCE | L503-622
-// tabs + pages | Tab, openTab, enableVirtualAuthenticator | L628-833
-// chromium | launchChromium, findOnPath, resolveChromium, waitForDevTools, cleanup | L839-996
-// reporting | fail, success | L1002-1078
-// polling assertions | waitForBodyMatch, assertStatusTabs, waitForStableBox, readPaletteOptions, runPaletteAction, openNewIssueFromPalette, goToBoardFor | L1084-1505
-// sign-in only | signinOnlyFlow | L1519-1562
-// main: setup + projects | main, phase:"validate environment"@1565, phase:"sign in"@1615, phase:"check mobile board"@1621, phase:"archived project hidden from switcher"@1650, phase:"create project"@1745, phase:"edit project status"@1893, phase:"archive project for delete"@1991, phase:"delete project"@1999 | L1564-2015
-// main: project features | phase:"open seeded project overview"@2029, phase:"create throwaway project for feature cascade"@2171, phase:"delete project with feature"@2201, phase:"return to board"@2247 | L2016-2249
-// main: palette + issue | phase:"palette key search"@2255, phase:"close new issue dialog from new route"@2379, phase:"create issue"@2444, phase:"add block through relations dialog"@2575, phase:"remove blocker through relations dialog"@2625 | L2250-2667
-// main: realtime + passkeys | phase:"comment propagation"@2696, phase:"open parent from hierarchy"@2753, phase:"check spec detail"@2772, phase:"register passkey"@2830, phase:"passkey sign-in"@2890, phase:"delete passkey"@2903 | L2668-2982
-// entry point | line:"hard timeout after"@2989, line:"main().catch"@2992 | L2984-2994
+// config + selectors | METRICS, RUN_ID, CHROMIUM_CANDIDATES, STATUSES, SIGNIN_TOKEN, ENTER_KEY | L46-213
+// state + utilities | state, sleep, out, withTimeout, assert, readEnv, isMissingHelperError | L215-310
+// CDP client | Cdp | L316-498
+// page helpers | HELPER_SOURCE | L504-623
+// tabs + pages | Tab, openTab, enableVirtualAuthenticator | L629-834
+// chromium | launchChromium, findOnPath, resolveChromium, waitForDevTools, cleanup | L840-997
+// reporting | fail, success | L1003-1079
+// polling assertions | waitForBodyMatch, assertStatusTabs, waitForStableBox, readPaletteOptions, runPaletteAction, openNewIssueFromPalette, openIssueByKey, goToBoardFor | L1085-1523
+// sign-in only | signinOnlyFlow | L1537-1580
+// main: setup + projects | main, phase:"validate environment"@1583, phase:"sign in"@1633, phase:"check mobile board"@1639, phase:"archived project hidden from switcher"@1668, phase:"create project"@1763, phase:"edit project status"@1911, phase:"archive project for delete"@2009, phase:"delete project"@2017 | L1582-2033
+// main: project features | phase:"open seeded project overview"@2047, phase:"create throwaway project for feature cascade"@2189, phase:"delete project with feature"@2219, phase:"return to board"@2265 | L2034-2267
+// main: palette + issue | phase:"palette key search"@2273, phase:"close new issue dialog from new route"@2397, phase:"create issue"@2462, phase:"add block through relations dialog"@2607, phase:"remove blocker through relations dialog"@2657 | L2268-2699
+// main: realtime + passkeys | phase:"comment propagation"@2728, phase:"open parent from hierarchy"@2785, phase:"reject self parent through selector"@2805, phase:"change parent through selector"@2869, phase:"clear parent through selector"@2946, phase:"check spec detail"@2984, phase:"register passkey"@3042, phase:"passkey sign-in"@3102, phase:"delete passkey"@3115 | L2700-3197
+// entry point | line:"hard timeout after"@3204, line:"main().catch"@3207 | L3199-3209
 // Browser leg of the LAS-155 acceptance gate.
 //
 // A dependency-free Chromium driver over the DevTools Protocol. It signs in,
@@ -137,6 +137,7 @@ const NEW_ISSUE_SUBMIT = '[data-testid="new-issue-submit"]';
 const NEW_ISSUE_BLOCKED_BY = '[data-testid="new-issue-blocked-by"]';
 const NEW_ISSUE_PARENT = '[data-testid="new-issue-parent"]';
 const ISSUE_PARENT_ROW = '[data-testid="issue-parent-row"]';
+const ISSUE_PARENT_SELECT = '[data-testid="issue-parent-select"]';
 const ISSUE_CHILDREN_ROW = '[data-testid="issue-children-row"]';
 const ISSUE_DETAIL = '[data-testid="issue-detail"]';
 const ISSUE_DESCRIPTION_BODY = '[data-testid="issue-description"]';
@@ -1477,6 +1478,23 @@ async function openNewIssueFromPalette(tab) {
   await tab.waitFor(NEW_ISSUE_TITLE, 10_000);
 }
 
+/**
+ * Opens an issue detail by key through the palette's pushState navigation, so
+ * moving among issues keeps the current document and its live connections.
+ */
+async function openIssueByKey(tab, issueKey) {
+  await runPaletteAction(
+    tab,
+    issueKey.toLowerCase(),
+    `#palette-issue-${issueKey}`,
+  );
+  await tab.waitFor(
+    `[data-testid="issue-detail"][aria-label="Issue ${issueKey}"]`,
+    20_000,
+  );
+  await tab.waitFor(ISSUE_PARENT_SELECT, 10_000);
+}
+
 async function goToProjects(tab) {
   await runPaletteAction(tab, "projects", PALETTE_PROJECTS_OPTION);
   await tab.waitFor(PROJECTS_PAGE, 20_000);
@@ -2488,6 +2506,20 @@ async function main() {
     creationParentKey.length > 0,
     "new issue dialog offers no parent candidate; the seeded issues are missing",
   );
+  const creationParentCandidateCount = Number(
+    await tabA.evaluate(
+      `(() => {
+        const select = document.querySelector(${JSON.stringify(NEW_ISSUE_PARENT)});
+        return select === null
+          ? 0
+          : Array.from(select.options).filter((option) => option.value.length > 0).length;
+      })()`,
+    ),
+  );
+  assert(
+    creationParentCandidateCount >= 2,
+    `new issue dialog offered ${creationParentCandidateCount} parent candidate(s); the move-parent phase needs at least 2`,
+  );
   // The description is markdown too; the detail view below must render it as
   // elements instead of literal punctuation.
   const issueDescriptionSource =
@@ -2767,6 +2799,186 @@ async function main() {
     await sleep(50);
   }
 
+  // CRV-60: the detail hierarchy selector reparents and clears the parent.
+  // First prove a server guard failure surfaces an error toast and leaves the
+  // displayed parent untouched.
+  state.phase = "reject self parent through selector";
+  await openIssueByKey(tabA, issueKey);
+  await tabA.evaluate(
+    `(() => {
+      const select = document.querySelector(${JSON.stringify(ISSUE_PARENT_SELECT)});
+      if (select === null) {
+        return false;
+      }
+      const option = document.createElement("option");
+      option.value = ${JSON.stringify(issueKey)};
+      option.textContent = ${JSON.stringify(issueKey)} + " · self";
+      select.appendChild(option);
+      select.value = option.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    })()`,
+  );
+  const errorToastDeadline = Date.now() + 10_000;
+  let selfParentToast = null;
+  for (;;) {
+    const toasts = await tabA.evaluate(
+      `Array.from(document.querySelectorAll('[data-testid="toast"]')).map((toast) => ({
+        kind: toast.getAttribute("data-kind"),
+        text: String(toast.textContent || "").trim(),
+      }))`,
+    );
+    selfParentToast =
+      Array.isArray(toasts) &&
+      toasts.find(
+        (toast) =>
+          toast.kind === "error" && toast.text.includes("its own parent"),
+      );
+    if (selfParentToast) {
+      break;
+    }
+    assert(
+      Date.now() < errorToastDeadline,
+      `self-parent PATCH showed no error toast naming the guard (toasts ${JSON.stringify(toasts)})`,
+    );
+    await sleep(50);
+  }
+  const afterSelfRejectParentRow = String(await tabA.text(ISSUE_PARENT_ROW));
+  assert(
+    afterSelfRejectParentRow.includes(creationParentKey) &&
+      !afterSelfRejectParentRow.includes(issueKey),
+    `failed parent change altered parent row ${JSON.stringify(afterSelfRejectParentRow)}`,
+  );
+  // Remove the synthetic option so the next phase reads the real candidates.
+  await tabA.evaluate(
+    `(() => {
+      const select = document.querySelector(${JSON.stringify(ISSUE_PARENT_SELECT)});
+      if (select === null) {
+        return false;
+      }
+      for (const option of Array.from(select.options)) {
+        if (option.value === ${JSON.stringify(issueKey)}) {
+          option.remove();
+        }
+      }
+      select.value = ${JSON.stringify(creationParentKey)};
+      return true;
+    })()`,
+  );
+
+  state.phase = "change parent through selector";
+  const parentOptions = await tabA.evaluate(
+    `(() => {
+      const select = document.querySelector(${JSON.stringify(ISSUE_PARENT_SELECT)});
+      if (select === null) {
+        return null;
+      }
+      return Array.from(select.options).map((option) => ({
+        value: option.value,
+        text: String(option.textContent || "").trim(),
+      }));
+    })()`,
+  );
+  assert(
+    Array.isArray(parentOptions),
+    "issue parent selector options were not readable",
+  );
+  assert(
+    parentOptions.some(
+      (option) => option.value === "" && option.text === "No parent",
+    ),
+    `issue parent selector lacks No parent: ${JSON.stringify(parentOptions.slice(0, 5))}`,
+  );
+  assert(
+    !parentOptions.some((option) => option.value === issueKey),
+    `issue parent selector offered the current issue ${issueKey}`,
+  );
+  const currentParentOption = parentOptions.find(
+    (option) => option.value === creationParentKey,
+  );
+  assert(
+    currentParentOption !== undefined &&
+      currentParentOption.text.startsWith(`${creationParentKey} · `),
+    `issue parent selector current option ${JSON.stringify(currentParentOption)} for ${creationParentKey} is missing or mislabeled`,
+  );
+  const newParentOption = parentOptions.find(
+    (option) =>
+      option.value !== "" &&
+      option.value !== issueKey &&
+      option.value !== creationParentKey &&
+      !option.value.startsWith(creationParentKey) &&
+      !creationParentKey.startsWith(option.value),
+  );
+  assert(
+    newParentOption !== undefined,
+    `issue parent selector offers no alternative to ${creationParentKey}: ${JSON.stringify(parentOptions.slice(0, 8))}`,
+  );
+  const newParentKey = newParentOption.value;
+  await tabA.evaluate(
+    `(() => {
+      const select = document.querySelector(${JSON.stringify(ISSUE_PARENT_SELECT)});
+      if (select === null) {
+        return false;
+      }
+      select.value = ${JSON.stringify(newParentKey)};
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    })()`,
+  );
+  const movedParentRow = await waitForSelectorMatch(
+    tabA,
+    ISSUE_PARENT_ROW,
+    (text) =>
+      text.includes(newParentKey) && !text.includes(creationParentKey),
+    `parent row naming ${newParentKey} instead of ${creationParentKey}`,
+    10_000,
+  );
+  await openIssueByKey(tabA, newParentKey);
+  await tabA.waitFor(ISSUE_CHILDREN_ROW, 10_000);
+  const childRowSelector = `[data-testid="issue-child-${issueKey}"]`;
+  await tabA.waitFor(childRowSelector, 10_000);
+  const movedNewChildrenText = String(await tabA.text(ISSUE_CHILDREN_ROW));
+  await openIssueByKey(tabA, creationParentKey);
+  await tabA.waitFor(ISSUE_CHILDREN_ROW, 10_000);
+  await waitForSelectorGone(tabA, childRowSelector, 10_000);
+  const afterMoveOldChildrenText = String(await tabA.text(ISSUE_CHILDREN_ROW));
+
+  state.phase = "clear parent through selector";
+  await openIssueByKey(tabA, issueKey);
+  await tabA.evaluate(
+    `(() => {
+      const select = document.querySelector(${JSON.stringify(ISSUE_PARENT_SELECT)});
+      if (select === null) {
+        return false;
+      }
+      select.value = "";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    })()`,
+  );
+  const clearedParentRow = await waitForSelectorMatch(
+    tabA,
+    ISSUE_PARENT_ROW,
+    (text) => !text.includes(newParentKey) && text.includes("None"),
+    "parent row cleared to None",
+    10_000,
+  );
+  const clearedSelectValue = String(
+    await tabA.evaluate(
+      `document.querySelector(${JSON.stringify(ISSUE_PARENT_SELECT)})?.value ?? ""`,
+    ),
+  );
+  assert(
+    clearedSelectValue === "",
+    `cleared parent selector read ${JSON.stringify(clearedSelectValue)}, expected empty`,
+  );
+  await openIssueByKey(tabA, newParentKey);
+  await tabA.waitFor(ISSUE_CHILDREN_ROW, 10_000);
+  await waitForSelectorGone(tabA, childRowSelector, 10_000);
+  const afterClearParentChildrenText = String(
+    await tabA.text(ISSUE_CHILDREN_ROW),
+  );
+
   // CRV-13: a spec renders its badge, offers only the three-status graph, and
   // disables Done while a direct child is unfinished.
   state.phase = "check spec detail";
@@ -2973,6 +3185,9 @@ async function main() {
     `PASS browser: second-tab screenshot ${SCREENSHOT_SECOND_TAB} (${screenshotBBytes} bytes)`,
     `PASS browser: created issue ${issueKey} parent row names ${creationParentKey} (${JSON.stringify(createdParentText.trim())})`,
     `PASS browser: parent ${creationParentKey} children row lists ${issueKey} (${JSON.stringify(createdChildrenText.trim())})`,
+    `PASS browser: detail parent selector rejected self parent with error toast ${JSON.stringify(selfParentToast.text)} and left parent row naming ${creationParentKey}`,
+    `PASS browser: detail parent selector reparented ${issueKey} from ${creationParentKey} to ${newParentKey} (${JSON.stringify(movedParentRow.trim())}); new parent children row lists ${issueKey} (${JSON.stringify(movedNewChildrenText.trim())}); old parent children row omits it (${JSON.stringify(afterMoveOldChildrenText.trim())})`,
+    `PASS browser: detail parent selector cleared ${issueKey} parent (${JSON.stringify(clearedParentRow.trim())}); former parent ${newParentKey} children row omits ${issueKey} (${JSON.stringify(afterClearParentChildrenText.trim())})`,
     `PASS browser: markdown rendered as elements end to end; project preview ${PROJECT_DESCRIPTION_PREVIEW} and overview ${PROJECT_DESCRIPTION_BODY} each showed an h1, "Bold" strong, https://example.com link and 2 list items; feature ${FEATURE_DESCRIPTION_BODY} showed strong ${JSON.stringify(featureDescriptionBody.strongs.join(", "))} and code ${JSON.stringify(featureDescriptionBody.codes.join(", "))}; issue ${ISSUE_DESCRIPTION_BODY} showed h2 "Task details", strong ${JSON.stringify(issueDescriptionBody.strongs.join(", "))} and code ${JSON.stringify(issueDescriptionBody.codes.join(", "))}; comment ${COMMENT_BODY} showed strong ${JSON.stringify(commentBodyStrongs.join(", "))}; both preview toggles round-tripped to write mode`,
     `PASS browser: passkey registered as ${JSON.stringify(passkeyNickname)} through virtual authenticator ${authenticatorId} (${passkeyRows} passkey row(s) in the dialog)`,
     `PASS browser: passkey sign-in reached the board at ${passkeyPath}`,

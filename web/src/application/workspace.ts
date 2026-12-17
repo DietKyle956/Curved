@@ -4,20 +4,20 @@
 //
 // Section index - test/section-index.test.ts fails if an entry goes stale.
 // Format: label | declared symbols | L<start>-<end>
-// contract | AuthState, WorkspaceDeps, Workspace | L59-175
-// hook + state | useWorkspace, navigate, auth, projects, timeline, featuresLoadedKey | L177-236
-// toasts + session | notify, onUnauthorized, checkSession | L238-324
-// boot + projects | project, projectKeyFromRoute | L325-395
-// board + ready | refresh, load, onFocus | L396-458
-// detail + realtime | issueKey, onEventsChange | L459-520
-// navigation + create | run, openIssue, openNewIssue, createIssue | L521-656
-// project dialogs + delete | upsertProject, saveProject, archiveProject, restoreProject, deleteProject | L657-803
-// search + keyboard | selectProject, setQuery, setLabelFilter | L804-848
-// auth + passkeys | signIn, signInWithPasskey, loadPasskeys, addPasskey, removePasskey | L849-959
-// retries + palette | retrySession, retryProjects, retryDetail, togglePalette | L960-991
-// features | retryFeatures, createFeature, moveFeature | L992-1098
-// issue mutations | move, unblock, comment, updateIssue, setRelations | L1099-1207
-// exports | dismissToast, allLabels | L1208-1313
+// contract | AuthState, WorkspaceDeps, Workspace | L59-176
+// hook + state | useWorkspace, navigate, auth, projects, timeline, featuresLoadedKey | L178-237
+// toasts + session | notify, onUnauthorized, checkSession | L239-325
+// boot + projects | project, projectKeyFromRoute | L326-396
+// board + ready | refresh, load, onFocus | L397-459
+// detail + realtime | issueKey, onEventsChange | L460-521
+// navigation + create | run, openIssue, openNewIssue, createIssue | L522-657
+// project dialogs + delete | upsertProject, saveProject, archiveProject, restoreProject, deleteProject | L658-804
+// search + keyboard | selectProject, setQuery, setLabelFilter | L805-849
+// auth + passkeys | signIn, signInWithPasskey, loadPasskeys, addPasskey, removePasskey | L850-960
+// retries + palette | retrySession, retryProjects, retryDetail, togglePalette | L961-992
+// features | retryFeatures, createFeature, moveFeature | L993-1099
+// issue mutations | move, unblock, comment, updateIssue, setRelations | L1100-1209
+// exports | dismissToast, allLabels | L1210-1315
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -160,6 +160,7 @@ export interface Workspace {
       title?: string;
       description?: string;
       priority?: Priority;
+      parent?: string | null;
       feature?: number | null;
     },
   ): Promise<boolean>;
@@ -1124,6 +1125,7 @@ export function useWorkspace({
         title?: string;
         description?: string;
         priority?: Priority;
+        parent?: string | null;
         feature?: number | null;
       },
     ): Promise<boolean> =>
